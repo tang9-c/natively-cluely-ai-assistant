@@ -224,3 +224,16 @@ test('lexical retrieval accepts two-character alphanumeric abbreviations but ign
   assert.equal(eightD.chunks[0]?.sourceId, 'quality-system');
   assert.deepEqual(single.chunks, []);
 });
+
+test('non-positive topK selects no material even with matching sources and enough budget', async () => {
+  const retriever = new MaterialRagRetriever(null);
+  const sources = ['alpha', 'beta'].map(id => ({
+    id, scope: 'global', title: id, text: 'gear budget ' + id,
+    parentText: 'gear budget ' + id, sourcePriority: 1,
+  }));
+  for (const topK of [-1, 0, 1, 2]) {
+    const result = await retriever.retrieve({ query: 'gear budget', sources, topK, tokenBudget: 4000 });
+    assert.equal(result.chunks.length, Math.max(0, topK));
+    if (topK <= 0) assert.equal(result.formattedContext, '');
+  }
+});

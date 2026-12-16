@@ -144,6 +144,10 @@ export class MaterialRagRetriever {
         semanticQuery?: string;
         activeEmbeddingSpace?: string;
     }): Promise<MaterialRagContext> {
+        const topK = params.topK ?? DEFAULT_TOP_K;
+        if (topK <= 0) {
+            return { chunks: [], formattedContext: '', usedFallback: false, usedHybrid: false };
+        }
         const queryText = params.query.trim();
         const semanticQueryText = params.semanticQuery?.trim() || queryText;
         const queryWords = new Set(wordsOf(queryText));
@@ -218,7 +222,7 @@ export class MaterialRagRetriever {
 
         scored.sort((a, b) => this.rankingScore(b) - this.rankingScore(a));
         const deduped = this.deduplicate(scored);
-        const selected = this.enforceTokenBudget(deduped, params.tokenBudget ?? DEFAULT_TOKEN_BUDGET, params.topK ?? DEFAULT_TOP_K);
+        const selected = this.enforceTokenBudget(deduped, params.tokenBudget ?? DEFAULT_TOKEN_BUDGET, topK);
         const chunks = selected.map((candidate) => this.toChunk(candidate));
 
         return {
