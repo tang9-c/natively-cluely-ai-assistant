@@ -557,3 +557,25 @@ test('context assembly stays within low local latency budget for large active-mo
   assert.ok(block.length <= 41_500, `context block should stay near the 40k content cap, got ${block.length}`);
   assert.ok(elapsedMs < 25, `context assembly took ${elapsedMs.toFixed(2)}ms, expected <25ms`);
 });
+
+test('changing the template replaces only unmodified defaults with the new intent set', () => {
+  const manager = ModesManager.getInstance();
+  const { id } = manager.createMode({ name: 'Copy', templateType: 'sales' });
+  manager.updateMode(id, { templateType: 'lecture' });
+  assert.deepEqual(manager.getIntentKeywords(id), DEFAULT_INTENT_KEYWORDS_BY_TEMPLATE.lecture);
+});
+
+test('template edits preserve custom keywords unless replacements are supplied', () => {
+  const manager = ModesManager.getInstance();
+  const { id } = manager.createMode({ name: 'Copy', templateType: 'sales' });
+  const custom = [{ intent: 'sales_buying_signal', keywordsCsv: '马上采购' }];
+  manager.updateMode(id, { intentKeywords: custom });
+  manager.updateMode(id, { templateType: 'sales', name: 'Renamed' });
+  assert.deepEqual(manager.getIntentKeywords(id), custom);
+  assert.throws(() => manager.updateMode(id, { templateType: 'lecture' }), /自定义/);
+  assert.equal(manager.getModes().find(mode => mode.id === id).templateType, 'sales');
+  assert.deepEqual(manager.getIntentKeywords(id), custom);
+  const replacements = [{ intent: 'explain_concept', keywordsCsv: '解释术语' }];
+  manager.updateMode(id, { templateType: 'lecture', intentKeywords: replacements });
+  assert.deepEqual(manager.getIntentKeywords(id), replacements);
+});

@@ -367,9 +367,24 @@ export class ModesManager {
 
     public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; customContext?: string; intentKeywords?: IntentKeywordConfig[] }): void {
         const db = ModesManager.getDatabase();
+        let keywords = updates.intentKeywords;
+        if (updates.templateType && keywords === undefined) {
+            const current = db.getModes().find(mode => mode.id === id);
+            if (current && current.template_type !== updates.templateType) {
+                const defaults = DEFAULT_INTENT_KEYWORDS_BY_TEMPLATE[current.template_type] ?? [];
+                const saved = this.getIntentKeywords(id);
+                const unchanged = saved.length === defaults.length && saved.every(row =>
+                    defaults.some(item => item.intent === row.intent && item.keywordsCsv === row.keywordsCsv),
+                );
+                if (saved.length && !unchanged) {
+                    throw new Error('该模式含自定义意图词，请同时提供新模板的意图词或先恢复默认值。');
+                }
+                keywords = DEFAULT_INTENT_KEYWORDS_BY_TEMPLATE[updates.templateType];
+            }
+        }
         db.updateMode(id, updates);
-        if (updates.intentKeywords !== undefined) {
-            db.upsertIntentKeywords(id, sanitizeIntentKeywordRows(updates.intentKeywords));
+        if (keywords !== undefined) {
+            db.upsertIntentKeywords(id, sanitizeIntentKeywordRows(keywords));
         }
     }
 
