@@ -635,8 +635,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
 
   const [rollingSegments, setRollingSegments] = useState<NativeAudioTranscriptPayload[]>([]);
   const rollingTranscript = rollingSegments.map(segment => `${resolveSpeakerIdentity(segment).label}: ${segment.text}`).join('  ·  ');
-  const setRollingTranscript = (_text: string) => setRollingSegments([]); // For interviewer rolling text bar
-  const [isInterviewerSpeaking, setIsInterviewerSpeaking] = useState(false); // Track if actively speaking
   const [detectedEmotion, setDetectedEmotion] = useState<{
     emotion: TranscriptEmotion;
     emotionDegree?: TranscriptEmotionDegree;
@@ -1235,8 +1233,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         if (!mounted || !isActive) return;
         setSystemAudioWarning(null);
         setSystemAudioIssue(null);
-        setRollingTranscript('');
-        setIsInterviewerSpeaking(false);
+        setRollingSegments([]);
         micCaptureFailureRef.current = false;
       })
       .catch(() => {});
@@ -1252,8 +1249,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       setSystemAudioWarning(null);
       setSystemAudioIssue(null);
       setMeetingStartStatus(null);
-      setRollingTranscript('');
-      setIsInterviewerSpeaking(false);
+      setRollingSegments([]);
       micCaptureFailureRef.current = false;
     });
 
@@ -2057,14 +2053,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           }
 
           rollingItems.push(transcript);
-          setIsInterviewerSpeaking(!transcript.final);
-
-          if (transcript.final) {
-            // Clear speaking indicator after pause
-            setTimeout(() => {
-              setIsInterviewerSpeaking(false);
-            }, 3000);
-          }
         }
 
         if (rollingItems.length > 0) {
@@ -2073,7 +2061,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
             const normalized = { ...transcript, segmentId: id,
               text: transcript.canonicalText ?? transcript.text,
               rawSegmentIds: transcript.canonicalRawSegmentIds ?? transcript.rawSegmentIds };
-            const retained = items.filter(item => item.final && (!id || item.segmentId !== id));
+            const retained = items.filter(item =>
+              item.final ? !id || item.segmentId !== id : item.speaker !== transcript.speaker,
+            );
             return [...retained, normalized].slice(-120);
           }, previous));
         }
@@ -4589,7 +4579,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
               sttUserStatus !== 'connected' ? (
                 <RollingTranscript
                   text={showTranscript ? rollingTranscript : ''}
-                  isActive={isInterviewerSpeaking}
+                  isActive={rollingSegments.some(segment => !segment.final)}
                   surfaceStyle={showTranscript ? appearance.transcriptStyle : undefined}
                   interviewerChannel={{
                     status: interviewerSttIndicatorStatus,
