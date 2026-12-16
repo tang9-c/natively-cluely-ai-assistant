@@ -584,6 +584,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   } | null>(null);
   const sttUserStatusRef = useRef<'connected' | 'reconnecting' | 'failed'>('connected');
   const micCaptureFailureRef = useRef(false);
+  const activeQuickAction = useRef<{ kind: 'recap' | 'clarify' } | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [conversationContext, setConversationContext] = useState<string>('');
@@ -1769,6 +1770,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   useEffect(() => {
     const unsubscribe = window.electronAPI?.onSessionReset?.(() => {
       console.log('[NativelyInterface] Resetting session state...');
+      activeQuickAction.current = null;
       setMessages([]);
       setInputValue('');
       resetBusinessQuery();
@@ -2271,12 +2273,14 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     // STREAMING: Recap
     cleanups.push(
       window.electronAPI.onIntelligenceRecapToken((data) => {
+        if (activeQuickAction.current?.kind === 'clarify') return;
         queueToken('recap', data.token);
       }),
     );
 
     cleanups.push(
       window.electronAPI.onIntelligenceRecap((data) => {
+        if (activeQuickAction.current?.kind === 'clarify') return;
         flushToken();
         setIsProcessing(false);
         setMessages((prev) => {
@@ -2319,6 +2323,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
 
     cleanups.push(
       window.electronAPI.onIntelligenceError((data) => {
+        if ((data.mode === 'clarify' || data.mode === 'recap') &&
+            activeQuickAction.current && activeQuickAction.current.kind !== data.mode) return;
         if (data.requestId && activeRealtimeRequestIdRef.current && data.requestId !== activeRealtimeRequestIdRef.current) return;
         setIsProcessing(false);
         flushToken();
@@ -2373,10 +2379,12 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // orphaning the final 'clarify' event and leaving isProcessing=true forever.
   useEffect(() => {
     const cleanupToken = window.electronAPI.onIntelligenceClarifyToken((data) => {
+      if (activeQuickAction.current?.kind === 'recap') return;
       queueToken('clarify', data.token);
     });
 
     const cleanupFinal = window.electronAPI.onIntelligenceClarify((data) => {
+      if (activeQuickAction.current?.kind === 'recap') return;
       flushToken();
       setIsProcessing(false);
       setMessages((prev) => {
@@ -2626,47 +2634,39 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     }
   };
 
-  const handleRecap = async () => {
+  const runQuickAction = async (kind: 'recap' | 'clarify') => {
+    if (activeQuickAction.current?.kind === kind) return;
+    // The engine cancels the previous stream when a different action starts.
+    if (activeQuickAction.current && streamingIntentRef.current === activeQuickAction.current.kind) {
+      const interruptedId = streamingMsgIdRef.current;
+      flushToken();
+      setMessages(prev => prev.filter(message => message.id !== interruptedId));
+    }
+    const request = { kind };
+    activeQuickAction.current = request;
     setIsExpanded(true);
     setIsProcessing(true);
-    analytics.trackCommandExecuted('recap');
+    analytics.trackCommandExecuted(kind);
 
     try {
-      await window.electronAPI.generateRecap();
+      if (kind === 'recap') await window.electronAPI.generateRecap();
+      else await window.electronAPI.generateClarify();
     } catch (err) {
+      if (activeQuickAction.current !== request) return;
       setMessages((prev) => [
         ...prev,
-        {
-          id: genMessageId(),
-          role: 'system',
-          text: `Error: ${err}`,
-        },
+        { id: genMessageId(), role: 'system', text: `Error: ${err}` },
       ]);
     } finally {
-      setIsProcessing(false);
+      if (activeQuickAction.current === request) {
+        activeQuickAction.current = null;
+        setIsProcessing(false);
+      }
     }
   };
 
-  const handleClarify = async () => {
-    setIsExpanded(true);
-    setIsProcessing(true);
-    analytics.trackCommandExecuted('clarify');
-
-    try {
-      await window.electronAPI.generateClarify();
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: genMessageId(),
-          role: 'system',
-          text: `Error: ${err}`,
-        },
-      ]);
-    } finally {
-      setIsProcessing(false);
-    }
-  };
+  const handleRecap = () => runQuickAction('recap');
+  const handleClarify = () => runQuickAction('clarify');
 
   const handleCodeHint = async () => {
     setIsExpanded(true);
