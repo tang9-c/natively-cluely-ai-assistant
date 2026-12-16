@@ -414,6 +414,7 @@ import {
 import { localSttWorkerPool, type LocalSttWorkerLease } from './audio/LocalSttWorkerPool'
 import { TranscriptIpcBatcher } from './services/TranscriptIpcBatcher'
 import { LongMeetingRuntimeProbe } from './services/LongMeetingRuntimeProbe'
+import type { MeetingAudioStatus } from '../shared/meetingAudio'
 import type { NativeAudioTranscriptPayload } from '../shared/transcriptIpc'
 import type { LongMeetingBenchmarkPhase, LongMeetingBenchmarkSample } from '../shared/longMeetingBenchmark'
 
@@ -486,6 +487,7 @@ export class AppState {
   // Tracks remembered output device so reconfigureAudio can no-op when nothing changed.
   // Mirrors the existing _lastRequestedInputDeviceId for the input side.
   private _lastRequestedOutputDeviceId: string | undefined = undefined;
+  private _meetingOutputOverride = false;
   // Promise representing in-flight endMeeting background teardown (STT.stop +
   // intelligenceManager.stopMeeting + RAG cleanup). startMeeting() awaits this
   // before booting a new session so the shared STT instances are not torn down
@@ -2325,6 +2327,18 @@ export class AppState {
    * unchanged early-exit.
    */
   private checkSameInputOutputDevice(inputId?: string, outputId?: string): string | undefined {
+    if (outputId === 'sck') return undefined;
+    // Resolve defaults only for comparison. Pinning the resolved output would
+    // disable the default-output watcher when the headset disconnects.
+    if (process.platform === 'darwin' && (!inputId || !outputId)) {
+      try {
+        const native = loadNativeModule();
+        inputId ??= native?.getDefaultInputDeviceId?.();
+        outputId ??= native?.getDefaultOutputDeviceId?.();
+      } catch {
+        return undefined;
+      }
+    }
     if (!inputId || !outputId) return undefined;
 
     // Strip the macOS CoreAudio :input/:output suffix before any comparison —
@@ -2362,7 +2376,7 @@ export class AppState {
    */
   private pickFallbackInputDevice(conflictingName: string): { id: string; name: string } | undefined {
     try {
-      const inputs = AudioDevices.getInputDevices();
+      const inputs = AudioDevices.getInputDevices().filter(d => this.normalizeDeviceId(d.id));
       if (!inputs?.length) return undefined;
 
       const stripSuffix = (s: string) => s.replace(/:(input|output)$/i, '');
@@ -2396,33 +2410,21 @@ export class AppState {
     let wantedInput = requestedInput;
     const wantedOutput = this.normalizeDeviceId(outputDeviceId);
 
-    // Auto-fallback for the "same device on both sides" conflict (most common
-    // with AirPods used for both listening and the meeting mic). macOS won't
-    // tap a device while it's also the active microphone — the system audio
-    // capture would silently produce zero-filled buffers and the interviewer
-    // transcript would stay empty. Switch the mic to a non-conflicting input
-    // (built-in preferred) so the user can keep their headphones for audio
-    // output without touching system settings.
-    //
-    // This check runs BEFORE the skip-if-unchanged comparison so the skip
-    // path uses the post-fallback wantedInput. Otherwise a stale identical
-    // request could short-circuit a needed re-resolution (e.g., user
-    // unplugged the built-in fallback after the first reconfigure).
-    if (wantedInput && wantedOutput) {
-      const conflict = this.checkSameInputOutputDevice(wantedInput, wantedOutput);
-      if (conflict) {
-        const fallback = this.pickFallbackInputDevice(conflict);
-        if (fallback) {
-          console.warn(`[Main] I/O conflict detected (${conflict} on both sides). Auto-switching mic to "${fallback.name}".`);
-          wantedInput = this.normalizeDeviceId(fallback.id);
-          this.broadcast('audio-input-auto-switched', {
-            from: conflict,
-            to: fallback.name,
-            reason: 'same-device-conflict',
-          });
-        } else {
-          console.warn(`[Main] I/O conflict detected (${conflict}) but no alternate input available — system audio will likely be silent.`);
-        }
+    // Check before reusing captures: the physical devices behind "default"
+    // can change between meetings even when the saved preferences do not.
+    const conflict = this.checkSameInputOutputDevice(wantedInput, wantedOutput);
+    if (conflict) {
+      const fallback = this.pickFallbackInputDevice(conflict);
+      if (fallback) {
+        console.warn('[Main] I/O conflict detected. Switching to an alternate microphone.');
+        wantedInput = this.normalizeDeviceId(fallback.id);
+        this.broadcast('audio-input-auto-switched', {
+          from: conflict,
+          to: fallback.name,
+          reason: 'same-device-conflict',
+        });
+      } else {
+        console.warn('[Main] I/O conflict detected but no alternate microphone available.');
       }
     }
 
@@ -2719,7 +2721,7 @@ export class AppState {
         this.broadcast('audio-capture-failed', {
           channel, state, source: 'capture',
           message: state === 'failed'
-            ? channel === 'mic' ? '麦克风采集未恢复，请打开设置检查输入设备或权限。' : '系统音频采集未恢复，请打开设置检查输出设备或权限。'
+            ? channel === 'mic' ? '麦克风采集未恢复，请打开设置检查输入设备或权限。' : '未收到系统音频，线上参会者的声音可能漏录。请检查输出设备或权限。'
             : '',
           attempt: this._captureHealth[channel]?.attempts ?? 0,
           maxAttempts: 3,
@@ -2812,7 +2814,43 @@ export class AppState {
     try { await release; } finally { this._audioCaptureReleases.delete(release); }
   }
 
-  private async recoverAudioCapture(channel: 'system' | 'mic', capture: SystemAudioCapture | MicrophoneCapture, epoch: number): Promise<void> {
+  public getMeetingAudioStatus(): MeetingAudioStatus | null {
+    const health = this._captureHealth.system;
+    if (!this.isMeetingActive || !health) return null;
+    const selected = this._lastRequestedOutputDeviceId;
+    const current = this._lastObservedDefaultOutputId;
+    const coreAudio = process.platform === 'darwin' && selected !== 'sck'
+      && this.systemAudioCapture?.getBackendName() !== 'sck';
+    const now = Date.now();
+    const level = ({ peak, at }: { peak: number; at: number }) => at && now - at < 600 ? peak : 0;
+    return {
+      epoch: this._audioCaptureEpoch,
+      state: health.state,
+      mismatch: coreAudio && !!selected && !!current
+        && selected.replace(/:output$/i, '').toLowerCase() !== current.replace(/:output$/i, '').toLowerCase(),
+      canUseSck: coreAudio && health.state === 'failed',
+      mic: level(this._meetingAudioPeakDiagnostics.user),
+      system: level(this._meetingAudioPeakDiagnostics.interviewer),
+    };
+  }
+
+  public switchMeetingAudioOutput(epoch: number, target: 'default' | 'sck'): boolean {
+    const status = this.getMeetingAudioStatus();
+    if (!status || status.epoch !== epoch || (target !== 'default' && target !== 'sck')) return false;
+    if (target === 'default' ? !status.mismatch : !status.canUseSck) return false;
+
+    // This is a session override. The next meeting reads the saved speaker again.
+    this._meetingOutputOverride = true;
+    this._lastRequestedOutputDeviceId = target === 'default' ? undefined : 'sck';
+    this._captureHealth.system!.resetSession();
+    // An in-flight recovery reads the latest selection after releasing the old tap.
+    if (!this._audioRecoveryOwners.system) {
+      void this.recoverAudioCapture('system', this.systemAudioCapture, epoch);
+    }
+    return true;
+  }
+
+  private async recoverAudioCapture(channel: 'system' | 'mic', capture: SystemAudioCapture | MicrophoneCapture | null, epoch: number): Promise<void> {
     const owner = {};
     this._audioRecoveryOwners[channel] = owner;
     // A destroyed wrapper must never be eligible for pipeline reuse.
@@ -2822,7 +2860,8 @@ export class AppState {
       this._audioRecoveryOwners[channel] === owner &&
       (channel === 'system' ? this.systemAudioCapture : this.microphoneCapture) === null;
     try {
-      await this.releaseAudioCapture(capture);
+      if (capture) await this.releaseAudioCapture(capture);
+      else await Promise.all(this._audioCaptureReleases);
       while (isCurrent()) {
         await this.waitForAudioRelease(channel);
         if (!isCurrent()) return;
@@ -2875,12 +2914,8 @@ export class AppState {
    * the tap stays bound to the original device and captures silence — the
    * interviewer transcript suddenly stops with no obvious cause.
    *
-   * Production-grade fix: poll the platform default output id every few
-   * seconds while a meeting is active. When the id changes, recreate the
-   * SystemAudioCapture so the tap follows the new route. This only runs when
-   * we're using the default route (no explicit user-selected output device);
-   * if the user picked a specific device, we honor that choice and don't
-   * second-guess it.
+   * Track the default for the overlay even on a pinned route. Rebind
+   * automatically only when the user chose to follow the system default.
    *
    * Cost: one napi call (CoreAudio HAL property read) every 4s — negligible.
    */
@@ -2902,15 +2937,11 @@ export class AppState {
     } catch {
       this._lastObservedDefaultOutputId = '';
     }
-    console.log(`[DefaultOutputWatcher] Started. Initial default output: ${this._lastObservedDefaultOutputId || '(none)'}`);
+    console.log('[DefaultOutputWatcher] Started.');
 
     this._defaultOutputWatcherInterval = setInterval(() => {
       if (!this.isMeetingActive) return;
-      // Only watch when we're on the default route. If the user explicitly
-      // picked an output device, respect that choice.
-      if (this._lastRequestedOutputDeviceId) return;
       if (this._defaultOutputSwitchInProgress) return;
-      if (!this.systemAudioCapture) return;
 
       let currentId = '';
       try {
@@ -2922,8 +2953,10 @@ export class AppState {
       if (!currentId) return;
       if (currentId === this._lastObservedDefaultOutputId) return;
 
-      console.warn(`[DefaultOutputWatcher] Default output changed: ${this._lastObservedDefaultOutputId} → ${currentId}. Rebinding CoreAudio Tap.`);
       this._lastObservedDefaultOutputId = currentId;
+      // Keep the mismatch hint current even when the selected tap has failed.
+      if (this._lastRequestedOutputDeviceId || !this.systemAudioCapture) return;
+      console.warn('[DefaultOutputWatcher] Default output changed. Rebinding capture.');
       this.handleDefaultOutputChanged().catch(err => {
         console.error('[DefaultOutputWatcher] Failed to rebind tap:', err);
       });
@@ -3308,11 +3341,13 @@ export class AppState {
         return;
       }
       try {
-        // Check for audio configuration preference
-        if (metadata?.audio) {
-          await this.reconfigureAudio(metadata.audio.inputDeviceId, metadata.audio.outputDeviceId);
+        // A session-only SCK or default route must not leak into a metadata-free start.
+        if (metadata?.audio || this._meetingOutputOverride) {
+          await this.reconfigureAudio(metadata?.audio?.inputDeviceId, metadata?.audio?.outputDeviceId);
           if (this._isQuitting || !this.isMeetingActive || audioMeetingGeneration !== this.intelligenceManager.getSessionGeneration()) return;
         }
+
+        this._meetingOutputOverride = false;
 
         // LAZY INIT: Ensure pipeline is ready (if not reconfigured above)
         await this.setupSystemAudioPipeline();

@@ -1,5 +1,6 @@
 import FirstMeetingHint from './onboarding/FirstMeetingHint';
 import { resolveSpeakerIdentity } from '../../shared/speakerIdentity';
+import { MeetingAudioMonitor } from './meeting/MeetingAudioMonitor';
 import { LiveSpeakerIdentity } from './meeting/LiveSpeakerIdentity';
 import { animate, AnimatePresence, motion, useMotionValue, useTransform } from 'framer-motion';
 import {
@@ -1292,7 +1293,14 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     const unsub = window.electronAPI?.onAudioCaptureFailed?.((payload) => {
       const channel = payload.channel;
       const source = payload.source ?? 'capture';
-      if (payload.state === 'starting' || payload.state === 'recovering') return;
+      if (payload.state === 'starting' || payload.state === 'recovering') {
+        if (channel === 'system' && source === 'capture') {
+          if (payload.state === 'starting') clearAudioWarning(channel, source);
+          else setIsExpanded(true);
+          setSystemAudioIssue('等待系统音频恢复');
+        }
+        return;
+      }
       if (payload.state === 'healthy') {
         clearAudioWarning(channel, source);
         return;
@@ -4365,6 +4373,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                   <span>{llmRouteDisplayLabel}</span>
                 </div>
               </div>
+
+              <MeetingAudioMonitor />
 
               {meetingStartStatus?.phase === 'failed' && (
                 <div className="flex items-center justify-between mx-4 mt-3 mb-1 px-3.5 py-2.5 bg-red-500/10 border border-red-500/20 rounded-[12px] shadow-sm relative no-drag">

@@ -3466,6 +3466,16 @@ export function initializeIpcHandlers(appState: AppState): void {
     return appState.onboardingFixture?.devices ?? AudioDevices.getInputDevices();
   });
 
+  safeHandle('get-meeting-audio-status', (event) => {
+    if (event.sender !== appState.getWindowHelper().getOverlayWindow()?.webContents) return null;
+    return appState.getMeetingAudioStatus();
+  });
+
+  safeHandle('switch-meeting-audio-output', (event, epoch: number, target: 'default' | 'sck') => {
+    if (event.sender !== appState.getWindowHelper().getOverlayWindow()?.webContents) return false;
+    return appState.switchMeetingAudioOutput(epoch, target);
+  });
+
   safeHandle('get-output-devices', async () => {
     return appState.onboardingFixture?.outputs ?? AudioDevices.getOutputDevices();
   });

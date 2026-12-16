@@ -874,6 +874,16 @@ pub fn get_output_devices() -> Vec<AudioDeviceInfo> {
     }
 }
 
+/// Return the same name-based ID used by get_input_devices, without opening a stream.
+#[napi]
+pub fn get_default_input_device_id() -> String {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    cpal::default_host()
+        .default_input_device()
+        .and_then(|device| device.name().ok())
+        .unwrap_or_default()
+}
+
 /// Returns the platform-native ID of the current default output device.
 /// macOS: CoreAudio device UID. Windows: WASAPI device id (eMultimedia/eConsole role).
 /// Empty string on error or unsupported platform.

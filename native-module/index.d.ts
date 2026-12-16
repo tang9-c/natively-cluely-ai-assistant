@@ -138,6 +138,7 @@ export interface CapturedKey {
  */
 export declare function deactivateDodoKey(licenseKey: string, instanceId: string): Promise<unknown>
 
+export declare function getDefaultInputDeviceId(): string
 /**
  * Returns the platform-native ID of the current default output device.
  * macOS: CoreAudio device UID. Windows: WASAPI device id (eMultimedia/eConsole role).

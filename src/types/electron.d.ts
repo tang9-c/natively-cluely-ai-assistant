@@ -1,3 +1,4 @@
+import type { MeetingAudioStatus } from '../../shared/meetingAudio';
 import type { OnboardingAPI, MeetingStartResult } from '../../shared/onboarding';
 import type { AudioTestResult, AudioTestState } from '../../shared/onboarding';
 import type { MeetingEditRequest, MeetingEditResult, MeetingSummaryRetryResult } from '../../shared/meetingEdits';
@@ -810,6 +811,8 @@ export interface ElectronAPI extends OnboardingAPI {
   // @ipc-channel get-input-devices
   getInputDevices: () => Promise<Array<{ id: string; name: string }>>
   // @ipc-channel get-output-devices
+  getMeetingAudioStatus: () => Promise<MeetingAudioStatus | null>;
+  switchMeetingAudioOutput: (epoch: number, target: 'default' | 'sck') => Promise<boolean>;
   getOutputDevices: () => Promise<Array<{ id: string; name: string }>>
   // @ipc-channel set-recognition-language
   setRecognitionLanguage: (key: string) => Promise<{ success: boolean; error?: string }>

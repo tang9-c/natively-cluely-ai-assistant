@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.7.32] - 2026-12-16
+
+### Added
+
+- Show microphone and system audio levels separately in the meeting overlay and warn when system audio capture stalls.
+- On macOS, switch a mismatched speaker to the system default during a meeting or choose ScreenCaptureKit after capture fails. Both choices apply only to the current meeting.
+
+### Fixed
+
+- Check the physical devices behind default macOS audio selections for input and output conflicts. Skip the default alias when choosing a fallback microphone.
+- Allow system audio recovery after retries are exhausted without restarting the microphone.
+
 ## [2.7.31] - 2026-11-25
 
 ### Added

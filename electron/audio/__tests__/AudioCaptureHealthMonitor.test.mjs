@@ -94,13 +94,15 @@ function mainFixture() {
   const main=fs.readFileSync(new URL('electron/main.ts',root),'utf8');
   const ast=ts.createSourceFile('main.ts',main,ts.ScriptTarget.Latest,true);
   const cls=ast.statements.find(s=>ts.isClassDeclaration(s)&&s.name.text==='AppState');
-  const selected = ['setupAudioRecoveryHandler','setupMicRecoveryHandler','recoverAudioCapture','waitForAudioRelease','cancelAudioRecovery','wireMicCapture','wireSystemCapture','wireCaptureHealth','restartCapturesAfterResume','handleDefaultOutputChanged','reconfigureAudio','normalizeDeviceId','setupSystemAudioPipeline','_doReconfigureSttProvider','releaseAudioCapture'];
+  const selected = ['getMeetingAudioStatus','switchMeetingAudioOutput','checkSameInputOutputDevice','pickFallbackInputDevice','setupAudioRecoveryHandler','setupMicRecoveryHandler','recoverAudioCapture','waitForAudioRelease','cancelAudioRecovery','wireMicCapture','wireSystemCapture','wireCaptureHealth','restartCapturesAfterResume','handleDefaultOutputChanged','reconfigureAudio','normalizeDeviceId','setupSystemAudioPipeline','_doReconfigureSttProvider','releaseAudioCapture'];
   const methods=cls.members.filter(m=>selected.includes(m.name?.getText(ast))).map(m=>m.getText(ast)).join('\n');
   const code=ts.transpileModule(`class Main { ${methods} }`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const Monitor=fs.existsSync(monitorPath)?load('electron/audio/AudioCaptureHealthMonitor.ts','AudioCaptureHealthMonitor',{Date:{now:c.now},setTimeout:c.setTimeout,clearTimeout:c.clearTimeout}):class {};
-  const scope={require:id=>id==='./services/CredentialsManager'?{CredentialsManager:{getInstance:()=>({getSttProvider:()=> 'fictional-local'})}}:require(id),SystemAudioCapture:Capture,MicrophoneCapture:Capture,AudioCaptureHealthMonitor:Monitor,setTimeout:c.setTimeout,clearTimeout:c.clearTimeout,Date:{now:c.now},console:{log(){},warn(){},error(){}},isNativeAudioModuleUnavailable:()=>false,resolveMacScreenCaptureCapability:()=>control.permissionAwait ?? Promise.resolve({effectiveDenied:false}),isAudioCapturePermissionError:e=>/permission denied/i.test(e.message),redactForLog:x=>x};
+  const scope={process:{platform:'darwin'},loadNativeModule:()=>control.native,AudioDevices:{
+    getInputDevices:()=>control.inputs ?? [], getOutputDevices:()=>control.outputs ?? [],
+  },require:id=>id==='./services/CredentialsManager'?{CredentialsManager:{getInstance:()=>({getSttProvider:()=> 'fictional-local'})}}:require(id),SystemAudioCapture:Capture,MicrophoneCapture:Capture,AudioCaptureHealthMonitor:Monitor,setTimeout:c.setTimeout,clearTimeout:c.clearTimeout,Date:{now:c.now},console:{log(){},warn(){},error(){}},isNativeAudioModuleUnavailable:()=>false,resolveMacScreenCaptureCapability:()=>control.permissionAwait ?? Promise.resolve({effectiveDenied:false}),isAudioCapturePermissionError:e=>/permission denied/i.test(e.message),redactForLog:x=>x};
   const Main=new Function(...Object.keys(scope),`${code};return Main;`)(...Object.values(scope));
-  const app=new Main(); Object.assign(app,{isMeetingActive:true,_audioCaptureEpoch:0,_systemAudioRecoveryAttempts:0,_micRecoveryAttempts:0,_systemAudioRecoveryInProgress:false,_micRecoveryInProgress:false,_systemAudioConsecutiveFailures:0,_systemAudioSuccessfulRestarts:0,_audioRecoveryWaits:new Map(),_audioRecoveryOwners:{},_audioCaptureReleases:new Set(),_captureHealth:{},broadcast:(...args)=>broadcasts.push(args),broadcastDeviceSelection:p=>broadcasts.push(['device-selection-applied',p]),maybeBroadcastSckOutputRouteIgnored(){},checkSameInputOutputDevice:()=>null,recordMeetingAudioPeak(){},getOutputRouteDiagnostics:()=>({}),detectSameInputOutputDevice:()=>null});
+  const app=new Main(); Object.assign(app,{isMeetingActive:true,_audioCaptureEpoch:0,_systemAudioRecoveryAttempts:0,_micRecoveryAttempts:0,_systemAudioRecoveryInProgress:false,_micRecoveryInProgress:false,_systemAudioConsecutiveFailures:0,_systemAudioSuccessfulRestarts:0,_audioRecoveryWaits:new Map(),_audioRecoveryOwners:{},_audioCaptureReleases:new Set(),_captureHealth:{},broadcast:(...args)=>broadcasts.push(args),broadcastDeviceSelection:p=>broadcasts.push(['device-selection-applied',p]),maybeBroadcastSckOutputRouteIgnored(){},recordMeetingAudioPeak(){},getOutputRouteDiagnostics:()=>({}),detectSameInputOutputDevice:()=>null});
   app.scheduleAdaptiveLocalSttPreload=()=>{};
   app.createSTTProvider=()=>{if(control.sttFail)throw new Error('fictional STT init failure');const stt=new EventEmitter();Object.assign(stt,{start(){},stop(){},setSampleRate(){},setAudioChannelCount(){},write(){}});return stt;};
   app.systemAudioCapture=new Capture(); app.microphoneCapture=new Capture();
@@ -365,4 +367,92 @@ test('fix I4: automatic conflict fallback preserves the original requested input
   const confirmed=broadcasts.filter(([e,p])=>e==='device-selection-applied'&&p.kind==='input').at(-1)[1];
   assert.equal(confirmed.requested,'requested-mic');assert.equal(confirmed.actual,'fallback-mic');assert.equal(confirmed.fellBack,true);
   app.cancelAudioRecovery();
+});
+
+test('macOS resolves default headset routes without pinning the default output or falling back to itself', async () => {
+  for (const [input, output] of [['default', 'default'], ['Headset', 'default'], ['default', 'bt:output'], ['Headset', 'bt:output']]) {
+    const {app,control}=mainFixture();
+    control.native={getDefaultInputDeviceId:()=> 'Headset',getDefaultOutputDeviceId:()=> 'bt:output'};
+    control.outputs=[{id:'bt:output',name:'Headset'}];
+    control.inputs=[{id:'default',name:'Default Microphone'},{id:'Headset',name:'Headset'},{id:'USB Mic',name:'USB Mic'}];
+    await app.reconfigureAudio(input,output);
+    assert.equal(app.microphoneCapture.device,'USB Mic');
+    assert.equal(app._lastRequestedOutputDeviceId,output==='default'?undefined:output);
+    app.cancelAudioRecovery();
+  }
+});
+
+test('no alternate physical mic, SCK or unknown defaults leave microphone selection alone', async () => {
+  const {app,control,broadcasts}=mainFixture();
+  control.native={getDefaultInputDeviceId:()=> 'Headset',getDefaultOutputDeviceId:()=> 'bt:output'};
+  control.outputs=[{id:'bt:output',name:'Headset'}];
+  control.inputs=[{id:'default',name:'Default Microphone'},{id:'Headset',name:'Headset'}];
+  await app.reconfigureAudio('Headset','bt:output');
+  assert.equal(app.microphoneCapture.device,'Headset');
+  control.inputs.push({id:'USB Mic',name:'USB Mic'});
+  await app.reconfigureAudio('default','sck');
+  control.native={};
+  await app.reconfigureAudio('default','default');
+  assert.equal(broadcasts.some(([e])=>e==='audio-input-auto-switched'),false);
+  app.cancelAudioRecovery();
+});
+
+test('pinned speaker stalls while headphones are default: switch during retry without restarting mic', async () => {
+  const {app,c,instances}=mainFixture();
+  app._lastRequestedOutputDeviceId='BuiltInSpeakerDevice';
+  app._lastObservedDefaultOutputId='headphones:output';
+  app._meetingAudioPeakDiagnostics={user:{peak:0.4,at:Date.now()},interviewer:{peak:0,at:0}};
+  const mic=app.microphoneCapture;
+  assert.equal(app.getMeetingAudioStatus().mismatch,true);
+  await c.tick(7000);
+  mic.emit('heartbeat',100);
+  await c.tick(1000);
+  assert.equal(app.getMeetingAudioStatus().state,'recovering');
+  assert.equal(app.switchMeetingAudioOutput(0,'default'),true);
+  assert.equal(app.switchMeetingAudioOutput(0,'default'),false);
+  await c.tick(1500);
+  assert.equal(instances.length,3);
+  assert.equal(app.systemAudioCapture.device,undefined);
+  assert.equal(app.microphoneCapture,mic);
+  app.systemAudioCapture.emit('data',Buffer.alloc(640));
+  assert.equal(app.getMeetingAudioStatus().state,'healthy');
+  assert.equal(app.getMeetingAudioStatus().mismatch,false);
+  app.cancelAudioRecovery();
+});
+
+test('exhausted system recovery can restart on default or SCK, stale meetings cannot switch', async () => {
+  for (const target of ['default','sck']) {
+    const {app,c}=mainFixture();
+    app._lastRequestedOutputDeviceId='speaker';
+    app._lastObservedDefaultOutputId='headphones';
+    app._meetingAudioPeakDiagnostics={user:{peak:0,at:0},interviewer:{peak:0,at:0}};
+    app._captureHealth.system.attempts=3;
+    app.systemAudioCapture.emit('error',new Error('Capture raw callbacks stopped'));
+    assert.equal(app.getMeetingAudioStatus().state,'failed');
+    assert.equal(app.switchMeetingAudioOutput(1,target),false);
+    assert.equal(app.switchMeetingAudioOutput(0,'invalid'),false);
+    assert.equal(app.switchMeetingAudioOutput(0,target),true);
+    await c.tick(0); await c.tick(1500);
+    assert.equal(app.systemAudioCapture.device,target==='default'?undefined:'sck');
+    assert.equal(app._captureHealth.system.attempts,0);
+    app.cancelAudioRecovery();
+  }
+});
+
+test('manual route switch respects matching devices and cancels pending teardown on meeting end', async () => {
+  const {app,c,instances}=mainFixture();
+  app._lastRequestedOutputDeviceId='headset';
+  app._lastObservedDefaultOutputId='HEADSET:output';
+  app._meetingAudioPeakDiagnostics={user:{peak:0,at:0},interviewer:{peak:0,at:0}};
+  assert.equal(app.switchMeetingAudioOutput(0,'default'),false);
+  assert.equal(app.switchMeetingAudioOutput(0,'sck'),false);
+  app._lastObservedDefaultOutputId='speaker';
+  assert.equal(app.switchMeetingAudioOutput(0,'default'),true);
+  assert.equal(app._meetingOutputOverride,true);
+  app.isMeetingActive=false;
+  app._audioCaptureEpoch++;
+  app.cancelAudioRecovery();
+  await c.tick(2000);
+  assert.equal(instances.length,2);
+  assert.equal(app.getMeetingAudioStatus(),null);
 });

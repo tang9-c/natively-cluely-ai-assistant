@@ -20,7 +20,8 @@ function harness(method, screenFailure = screenFailures[0][1]) {
     start() { this.started = true; }
     async destroy() {}
   }
-  const Main = mainMethods([method], {
+  const Main = mainMethods(method === 'reconfigureAudio' ? [method, 'checkSameInputOutputDevice'] : [method], {
+    loadNativeModule: () => null,
     process: { platform: 'darwin', env: {} }, app: { isPackaged: true },
     console: { log() {}, warn() {}, error() {} },
     resolveMacScreenCaptureCapability: async () => { probes++; if (!screenFailure) throw new Error('Screen enumeration failed'); return screenFailure; },

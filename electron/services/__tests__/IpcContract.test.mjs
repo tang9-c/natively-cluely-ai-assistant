@@ -617,3 +617,21 @@ test('set-overlay-automatic-interactive is wired through main, preload, and rend
     /setOverlayAutomaticInteractive:\s*\(\s*interactive:\s*boolean,?\s*\)\s*=>\s*Promise<\{\s*success:\s*boolean;?\s*\}>/,
   );
 });
+
+test('meeting audio levels and session output switching are restricted to the overlay', async () => {
+  const { ipcHandler } = await import('./helpers/onboardingRuntime.mjs');
+  const sender = {};
+  const calls = [];
+  const appState = {
+    getWindowHelper: () => ({ getOverlayWindow: () => ({ webContents: sender }) }),
+    getMeetingAudioStatus: () => ({ epoch: 7 }),
+    switchMeetingAudioOutput: (...args) => { calls.push(args); return true; },
+  };
+  const read = ipcHandler('get-meeting-audio-status', { appState });
+  const change = ipcHandler('switch-meeting-audio-output', { appState });
+  assert.equal(read({ sender: {} }), null);
+  assert.equal(change({ sender: {} }, 7, 'sck'), false);
+  assert.equal(read({ sender }).epoch, 7);
+  assert.equal(change({ sender }, 7, 'default'), true);
+  assert.deepEqual(calls, [[7, 'default']]);
+});

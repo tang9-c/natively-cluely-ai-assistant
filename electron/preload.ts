@@ -1,3 +1,4 @@
+import type { MeetingAudioStatus } from '../shared/meetingAudio';
 import type { OnboardingAPI, MeetingStartResult } from '../shared/onboarding';
 import type { AudioTestResult, AudioTestState } from '../shared/onboarding';
 import type { MeetingEditRequest, MeetingEditResult, MeetingSummaryRetryResult } from '../shared/meetingEdits';
@@ -392,6 +393,8 @@ interface ElectronAPI extends OnboardingAPI {
   onSuggestionError: (callback: (error: { error: string }) => void) => () => void;
   generateSuggestion: (context: string, lastQuestion: string) => Promise<{ suggestion: string }>;
   getInputDevices: () => Promise<Array<{ id: string; name: string }>>;
+  getMeetingAudioStatus: () => Promise<MeetingAudioStatus | null>;
+  switchMeetingAudioOutput: (epoch: number, target: 'default' | 'sck') => Promise<boolean>;
   getOutputDevices: () => Promise<Array<{ id: string; name: string }>>;
   setRecognitionLanguage: (key: string) => Promise<{ success: boolean; error?: string }>;
   getAiResponseLanguages: () => Promise<Array<{ label: string; code: string }>>;
@@ -1600,6 +1603,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   getNativeAudioStatus: () => ipcRenderer.invoke('native-audio-status'),
   getInputDevices: () => ipcRenderer.invoke('get-input-devices'),
+  getMeetingAudioStatus: () => ipcRenderer.invoke('get-meeting-audio-status'),
+  switchMeetingAudioOutput: (epoch, target) => ipcRenderer.invoke('switch-meeting-audio-output', epoch, target),
   getOutputDevices: () => ipcRenderer.invoke('get-output-devices'),
   setRecognitionLanguage: (key: string) => ipcRenderer.invoke('set-recognition-language', key),
   getAiResponseLanguages: () => ipcRenderer.invoke('get-ai-response-languages'),
