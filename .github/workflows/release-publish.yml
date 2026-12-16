@@ -1,23 +1,14 @@
 # Aggregate distributable artifacts from the manual build-* workflows into a
 # single draft GitHub Release.
 #
-# Trigger: workflow_run on completion of any of the three build workflows.
-# Concurrency is keyed on the commit SHA so all three architectures settle
-# into the same release.
-#
+# Run manually on the same ref and commit as the builds to aggregate.
 # Tag format: v<package.json#version>-sha-<short-sha>, e.g. v2.7.0-sha-12c69499.
 # Maintainers review and publish the draft from https://github.com/<owner>/<repo>/releases.
 
 name: Release Publish
 
 on:
-  workflow_run:
-    workflows:
-      - Build Intel Mac
-      - Build ARM64 Mac
-      - Build Windows x64
-    types:
-      - completed
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -30,23 +21,17 @@ jobs:
     timeout-minutes: 15
 
     concurrency:
-      group: release-publish-${{ github.event.workflow_run.head_sha }}
+      group: release-publish-${{ github.sha }}
       cancel-in-progress: false
 
     steps:
-      - name: Skip when triggering build did not succeed
-        if: github.event.workflow_run.conclusion != 'success'
-        run: |
-          echo "Triggering workflow '${{ github.event.workflow_run.name }}' finished with '${{ github.event.workflow_run.conclusion }}' — skipping release publish."
-          exit 0
-
       - name: Checkout
         uses: actions/checkout@v5
 
       - name: Compute release tag from package.json + commit SHA
         id: tag
         env:
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           VERSION=$(node -p "require('./package.json').version")
           SHA_SHORT="${HEAD_SHA::7}"
@@ -58,7 +43,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           # Resolve the three build workflow IDs once and cache them on disk so
           # subsequent steps can iterate without re-querying or relying on
@@ -138,7 +123,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.sha }}
         run: |
           # Map of workflow display name → artifact name prefix.
           # Keep in sync with .github/workflows/build-*.yml upload-artifact names.
@@ -161,7 +146,7 @@ jobs:
               echo "${wf_name}: no artifact prefix registered, skipping"
               continue
             fi
-            run_id=$(gh api "repos/${REPO}/actions/workflows/${wf_id}/runs?head_sha=${HEAD_SHA}&status=completed&conclusion=success&per_page=1" \
+            run_id=$(gh api "repos/${REPO}/actions/workflows/${wf_id}/runs?head_sha=${HEAD_SHA}&status=success&per_page=1" \
               --jq '.workflow_runs[0].id // empty')
             if [ -z "${run_id}" ]; then
               echo "${wf_name}: no successful run at this SHA, skipping"
@@ -212,7 +197,7 @@ jobs:
       - name: Compose release body from RELEASE_TEMPLATE + commit info
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_SHA: ${{ github.sha }}
           REPO: ${{ github.repository }}
         run: |
           template=".github/RELEASE_TEMPLATE.md"

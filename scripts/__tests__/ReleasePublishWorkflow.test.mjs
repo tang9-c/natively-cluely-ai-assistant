@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { load } from 'js-yaml';
 
 const repoRoot = process.cwd();
 
@@ -13,19 +14,19 @@ function readWorkflow() {
   return readFileSync(path, 'utf8');
 }
 
+test('GitHub Actions workflows can only be dispatched manually', () => {
+  const dir = join(repoRoot, '.github', 'workflows');
+  for (const name of readdirSync(dir).filter(name => /\.ya?ml$/.test(name))) {
+    const { on } = load(readFileSync(join(dir, name), 'utf8'));
+    assert.deepEqual(Object.keys(on), ['workflow_dispatch'], name);
+  }
+});
+
 test('release-publish workflow exists and is well-formed', () => {
   const wf = readWorkflow();
   const template = readFileSync(join(repoRoot, '.github', 'RELEASE_TEMPLATE.md'), 'utf8');
 
   assert.match(wf, /^name:\s*Release Publish$/m, 'workflow must declare name "Release Publish"');
-
-  // Trigger: workflow_run listening to the three build workflows.
-  assert.match(wf, /on:\s*\n\s*workflow_run:/m, 'workflow must trigger on workflow_run');
-  assert.match(wf, /\bworkflows:\s*\n(?:\s+-\s+[^\n]+\n)+/m);
-  assert.match(wf, /^\s*-\s+Build Intel Mac\s*$/m);
-  assert.match(wf, /^\s*-\s+Build ARM64 Mac\s*$/m);
-  assert.match(wf, /^\s*-\s+Build Windows x64\s*$/m);
-  assert.match(wf, /types:\s*\n\s*-\s*completed/m);
 
   // Permissions required to create releases and query workflow runs.
   assert.match(wf, /contents:\s*write/);
@@ -43,7 +44,7 @@ test('release-publish workflow aggregates builds per commit SHA and creates a dr
   // Concurrency group must be keyed on the head SHA so concurrent builds converge.
   assert.match(
     wf,
-    /concurrency:\s*\n\s*group:\s*release-publish-\$\{\{\s*github\.event\.workflow_run\.head_sha\s*\}\}/m,
+    /concurrency:\s*\n\s*group:\s*release-publish-\$\{\{\s*github\.sha\s*\}\}/m,
     'concurrency group must be keyed on the triggering commit SHA'
   );
   assert.match(
@@ -73,8 +74,8 @@ test('release-publish workflow aggregates builds per commit SHA and creates a dr
   assert.match(wf, /cueup-arm64-mac-/);
   assert.match(wf, /cueup-windows-x64-/);
 
-  // Must skip when a build did not succeed.
-  assert.match(wf, /Skip when triggering build did not succeed/);
+  assert.doesNotMatch(wf, /github\.event\.workflow_run/);
+  assert.match(wf, /head_sha=\$\{HEAD_SHA\}&status=success&per_page=1/);
 
   // A release may initially contain only the first architecture to finish.
   // Later runs must still upload newly available architectures instead of
@@ -87,7 +88,7 @@ test('release-publish workflow aggregates builds per commit SHA and creates a dr
   assert.match(wf, /draft:\s*true/);
   assert.match(wf, /overwrite_files:\s*true/);
   assert.match(wf, /tag_name:\s*\$\{\{\s*steps\.tag\.outputs\.tag\s*\}\}/);
-  assert.match(wf, /HEAD_SHA: \$\{\{ github\.event\.workflow_run\.head_sha \}\}[\s\S]*REPO: \$\{\{ github\.repository \}\}/);
+  assert.match(wf, /HEAD_SHA: \$\{\{ github\.sha \}\}[\s\S]*REPO: \$\{\{ github\.repository \}\}/);
   assert.match(wf, /https:\/\/github\.com\/\$\{REPO\}\/commit\/\$\{HEAD_SHA\}/);
 
   // Must upload the canonical release artifacts.
@@ -198,7 +199,7 @@ test('release-publish workflow indexes /tmp/builds.json by .builds[]', () => {
 });
 
 test('release-publish polling treats "no runs at SHA" as "skip", not "wait"', () => {
-  // Regression guard: when release-publish is triggered by Windows x64 but
+  // Regression guard: when only Windows x64 was built and
   // the user never ran Intel/ARM64 Mac at this SHA, the API returns
   // status=null for those workflows. The polling loop used to treat null as
   // "still running" and block for the full 15-minute job timeout, producing

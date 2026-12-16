@@ -1,8 +1,6 @@
 name: System Audio Permissions
 
 on:
-  pull_request:
-  push:
   workflow_dispatch:
 
 concurrency:
