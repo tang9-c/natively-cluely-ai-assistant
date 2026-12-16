@@ -425,14 +425,15 @@ export const DynamicActionBar: React.FC<Props> = ({
     return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
   }, []);
 
-  // Keyboard: Tab accepts primary
+  const visible = useMemo(() => actions.slice(0, maxVisible), [actions, maxVisible]);
+
+  // Only accept a card the user can see.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
-      const visible = actionsRef.current
-        .filter((action) => !action.speakerConfirmation)
-        .slice(0, maxVisible);
-      if (visible.length === 0) return;
+      const primary = visible.find(action => !action.speakerConfirmation &&
+        action.uiStatus !== 'generating' && action.uiStatus !== 'cancelled' && action.uiStatus !== 'expired');
+      if (!primary) return;
       // Don't hijack Tab if focus is in an editable element — the user is typing.
       const target = e.target as HTMLElement | null;
       if (target) {
@@ -440,11 +441,11 @@ export const DynamicActionBar: React.FC<Props> = ({
         if (tag === 'input' || tag === 'textarea' || target.isContentEditable) return;
       }
       e.preventDefault();
-      void accept(visible[0]);
+      void accept(primary);
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [accept, maxVisible]);
+  }, [accept, visible]);
 
   useEffect(() => {
     if (!actions.some((a) => a.uiStatus === 'countdown')) return;
@@ -479,8 +480,6 @@ export const DynamicActionBar: React.FC<Props> = ({
     }, 5_000);
     return () => clearInterval(t);
   }, [staleAfterMs, actions.length, clearAutoTimer, reportDroppedOnce]);
-
-  const visible = useMemo(() => actions.slice(0, maxVisible), [actions, maxVisible]);
 
   useEffect(() => {
     if (visible.length === 0 || document.visibilityState !== 'visible') return;
