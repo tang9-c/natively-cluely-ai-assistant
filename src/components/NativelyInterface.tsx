@@ -700,15 +700,14 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // bottom of the conversation stays visually pinned as scrollMaxH grows.
   // iMessage does the same when its window resizes.
   const wasAtBottomRef = useRef<boolean>(true);
-  // Captures data from onCaptureAndProcess before the React state flush so
-  // handleWhatToSay() can access it even in React 18 concurrent mode (where
-  // a plain setTimeout(0) may fire before setAttachedContext flushes).
-  const pendingCaptureRef = useRef<{ path: string; preview: string; accessToken: string } | null>(null);
-
-  // Latent Context State (Screenshots attached but not sent)
-  const [attachedContext, setAttachedContext] = useState<Array<{ path: string; preview: string; accessToken: string }>>(
-    [],
-  );
+  // A shortcut can submit before React commits the screenshot preview.
+  type Attachment = { path: string; preview: string; accessToken: string };
+  const attachmentsRef = useRef<Attachment[]>([]);
+  const [attachedContext, renderAttachments] = useState<Attachment[]>([]);
+  const setAttachedContext = useCallback((next: Attachment[] | ((prev: Attachment[]) => Attachment[])) => {
+    attachmentsRef.current = typeof next === 'function' ? next(attachmentsRef.current) : next;
+    renderAttachments(attachmentsRef.current);
+  }, []);
 
   // Settings State with Persistence
   const [hideChatHidesWidget, setHideChatHidesWidget] = useState(() => {
@@ -1792,7 +1791,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     };
   }, [resetBusinessQuery]);
 
-  const handleScreenshotAttach = (data: { path: string; preview: string; accessToken: string }) => {
+  const handleScreenshotAttach = (data: Attachment) => {
     setIsExpanded(true);
     setAttachedContext((prev) => {
       // Prevent duplicates and cap at 5
@@ -2507,15 +2506,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     setCitationPreviewMessage(null);
     analytics.trackCommandExecuted('what_to_say');
 
-    // Capture and clear attached image context.
-    // Also merge in any screenshot from the capture-and-process shortcut that
-    // arrived via pendingCaptureRef before the React state flush (React 18 fix).
-    const pending = pendingCaptureRef.current;
-    let currentAttachments = attachedContext;
-    if (pending && !currentAttachments.some((s) => s.path === pending.path)) {
-      currentAttachments = [...currentAttachments, pending].slice(-5);
-    }
-
+    const currentAttachments = attachmentsRef.current;
     if (currentAttachments.length > 0) {
       setAttachedContext([]);
       // Show the attached image in chat
@@ -2673,7 +2664,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     setIsProcessing(true);
     analytics.trackCommandExecuted('code_hint');
 
-    const currentAttachments = attachedContext;
+    const currentAttachments = attachmentsRef.current;
     if (currentAttachments.length > 0) {
       setAttachedContext([]);
       // Show the attached image in chat
@@ -2716,7 +2707,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     setIsProcessing(true);
     analytics.trackCommandExecuted('brainstorm');
 
-    const currentAttachments = attachedContext;
+    const currentAttachments = attachmentsRef.current;
     if (currentAttachments.length > 0) {
       setAttachedContext([]);
       // Show the attached image in chat
@@ -2921,7 +2912,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         .finalizeMicSTT()
         .catch((err) => console.error('[NativelyInterface] Failed to send finalizeMicSTT:', err));
 
-      const currentAttachments = attachedContext;
+      const currentAttachments = attachmentsRef.current;
       setAttachedContext([]); // Clear context immediately on send
 
       const question = (
@@ -3068,11 +3059,11 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   };
 
   const handleManualSubmit = async () => {
-    if (!inputValue.trim() && attachedContext.length === 0) return;
+    if (!inputValue.trim() && attachmentsRef.current.length === 0) return;
     if (businessQueryRequestRef.current) return;
 
     const userText = inputValue;
-    const currentAttachments = attachedContext;
+    const currentAttachments = attachmentsRef.current;
     const businessSource = businessSources.find(({ id }) => id === selectedBusinessSource?.id)
       ?? selectedBusinessSource;
     if (businessSource && currentAttachments.length > 0) {
@@ -3825,30 +3816,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   useEffect(() => {
     if (!window.electronAPI.onCaptureAndProcess) return;
     const unsubscribe = window.electronAPI.onCaptureAndProcess((data) => {
-      setIsExpanded(true);
-
-      // Store screenshot in a stable ref BEFORE updating React state.
-      // This fixes the React 18 concurrent mode timing race where setTimeout(0)
-      // could fire before setAttachedContext had flushed, leaving handleWhatToSay
-      // with an empty attachedContext and causing silent failures.
-      pendingCaptureRef.current = data;
-
-      setAttachedContext((prev) => {
-        if (prev.some((s) => s.path === data.path)) return prev;
-        return [...prev, data].slice(-5);
-      });
-
-      // Use requestAnimationFrame so we wait for at least one paint cycle —
-      // more reliable than setTimeout(0) under React 18 concurrent scheduling.
-      // The ref guarantees handleWhatToSay has the screenshot regardless of
-      // whether the state update has flushed yet.
-      requestAnimationFrame(() => {
-        try {
-          handlersRef.current.handleWhatToSay();
-        } finally {
-          pendingCaptureRef.current = null;
-        }
-      });
+      handleScreenshotAttach(data);
+      void handlersRef.current.handleWhatToSay();
     });
     return unsubscribe;
   }, []);
