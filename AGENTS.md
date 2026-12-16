@@ -199,7 +199,8 @@ Respect `ProviderDataScopePolicy` in all LLM calls, post-call workflows, telemet
 
 ### CI 规则
 
-- 本地 CI 优先。先在本地执行适用的类型检查、测试和构建，说明未能验证的部分。
+- 本地 CI 优先执行代码检查、类型检查和测试，说明未能验证的部分。
+- 构建和打包统一在 GitHub Actions 上完成。
 - 所有 GitHub Actions 工作流只允许 `workflow_dispatch`。仅在用户明确要求时手动启动或重跑，禁止自动触发或串联执行。
 - 三个平台的构建和 Release Publish 分别手动触发。汇总草稿时选择与构建相同的提交，推送代码和构建完成都不会触发发布。
 
