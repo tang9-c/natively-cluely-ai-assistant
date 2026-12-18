@@ -45,7 +45,7 @@ export interface OptimizeOptions {
   format?: 'jpeg' | 'webp' | 'png';       // override profile default
   quality?: number;                       // override profile default (jpeg/webp)
   maxBytes?: number;                      // hard cap; default 3.5 MB
-  cacheKey?: string;                      // typically the perceptual hash
+  cacheKey?: string;                      // full image content hash
   retain?: boolean;                       // keep an owned temp path alive until release()
 }
 
@@ -212,7 +212,7 @@ export class ImageOptimizer {
 
     if (cacheKey && this.cache.has(cacheKey)) {
       const cached = this.cache.get(cacheKey)!;
-      const result = { ...cached, cacheHit: true };
+      const result = { ...cached, path: cached.ownsFile ? cached.path : sourcePath, cacheHit: true };
       if (opts.retain) this.retain(result);
       return result;
     }

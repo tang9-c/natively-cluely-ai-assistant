@@ -108,7 +108,7 @@ export interface VisionInvocationParams {
 
 export interface RunFallbackParams {
   imagePath: string;
-  cacheKey?: string;                              // typically perceptual hash for optimizer cache
+  cacheKey?: string;                              // full image content hash for optimizer cache
   mode: VisionMode;
   providers: VisionProviderConfig[];              // order matters — callers preorder
   systemPrompt: string;

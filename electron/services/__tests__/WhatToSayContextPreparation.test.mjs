@@ -358,3 +358,36 @@ test('explicit business source passes only the typed question to the shared serv
   assert.equal(calls.materialFactory, 0);
   assert.equal(calls.screenFactory, 0);
 });
+
+test('screen readiness cache detects replacement at the same path', async t => {
+  const { createRequire } = await import('node:module');
+  const { SettingsManager } = createRequire(modulePath)('../SettingsManager');
+  t.mock.method(SettingsManager, 'getInstance', () => ({
+    getScreenUnderstandingMode: () => 'vision_first',
+    getTechnicalInterviewVisionFirst: () => false,
+  }));
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'screen-context-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'screen.png');
+  const { prepareWhatToSayContext, WhatToSayContextPreparationService } = await loadHelper();
+  WhatToSayContextPreparationService.getInstance()._resetCachesForTest();
+  let reads = 0;
+  const { input } = baseInput({
+    imagePaths: [file], userDataDir: dir, validateImagePath: () => ({ isValid: true }),
+    modeEvent: { productContract: { outputType: 'spoken_response', contextNeedDecision: decision({ screen: 'required' }) } },
+    screenUnderstandingServiceFactory: () => ({
+      async understand() {
+        reads++;
+        return { status: 'available', capturedAt: Date.now(), extractedText: await fs.readFile(file, 'utf8') };
+      },
+    }),
+  });
+  for (const value of ['first', 'first', 'other']) {
+    await fs.writeFile(file, value);
+    const result = await prepareWhatToSayContext(input);
+    assert.equal(result.screenContext?.extractedText, value);
+  }
+  assert.equal(reads, 2);
+});

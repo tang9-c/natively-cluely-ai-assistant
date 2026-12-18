@@ -4155,6 +4155,8 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (paths.length === 0) return { paths, release: async () => {} };
     try {
       const { getImageOptimizer } = require('./services/screen/ImageOptimizer');
+      const { ImageHashService } = require('./services/screen/ImageHashService');
+      const imageHashService = new ImageHashService();
       const optimizer = getImageOptimizer();
       const optimized: string[] = [];
       const leases: any[] = [];
@@ -4163,7 +4165,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           const out = await optimizer.optimize(p, {
             profile,
             provider: 'openai',
-            cacheKey: p,
+            cacheKey: await imageHashService.computeHash(p),
             retain: true,
           });
           optimized.push(out.path);
