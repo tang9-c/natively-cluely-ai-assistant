@@ -25,6 +25,7 @@ const credentials = {
   getCustomProviders: () => [],
 };
 const { buildVisionProviders } = load('../screen/VisionProviderRegistry.ts', {
+  '../../llm/DoubaoModelConstants': load('../../llm/DoubaoModelConstants.ts', {}),
   '../CredentialsManager': { CredentialsManager: { getInstance: () => credentials } },
 });
 const inputs = { mode: 'vision_first', localOnly: false, scopeAllowsScreenshots: true };
@@ -53,6 +54,7 @@ test('processing startup connects the active helper to vision before the first s
 test('Doubao vision uses the LLM credential independently of the speech credential', t => {
   const doubao = () => buildVisionProviders(inputs).find(p => p.id === 'doubao');
   assert.equal(doubao().isConfigured, true);
+  assert.equal(doubao().modelId, 'doubao-seed-2-0-lite-260428');
   t.mock.method(credentials, 'getDoubaoLlmApiKey', () => undefined);
   t.mock.method(credentials, 'getDoubaoApiKey', () => 'speech-only');
   assert.equal(doubao().isConfigured, false);

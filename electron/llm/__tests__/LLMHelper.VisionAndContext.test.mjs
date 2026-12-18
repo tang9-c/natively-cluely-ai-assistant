@@ -205,3 +205,31 @@ describe('LLMHelper vision + context utilities (PR3.3)', () => {
     }
   });
 });
+
+test('Doubao vision upgrades retired Lite in preanalysis and streaming without changing text or custom endpoints', async t => {
+  const { LLMHelper } = cjsRequire(helperPath);
+  const helper = new LLMHelper();
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'doubao-vision-'));
+  const file = path.join(dir, 'image.png');
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(file, Buffer.from('89504e470d0a1a0a', 'hex'));
+  const requests = [];
+  helper.doubaoClient = { chat: { completions: { create: async body => {
+    requests.push(body);
+    return body.stream ? [] : { choices: [{ message: { content: 'ok' } }] };
+  } } } };
+  const retired = 'doubao-seed-2-0-lite-260215';
+  const current = 'doubao-seed-2-0-lite-260428';
+  helper.setModel(retired);
+  await helper.runVisionRequest('doubao', 'read', 'system', file);
+  await helper.streamWithDoubao('read', undefined, [file]).next();
+  await helper.generateWithDoubao('text only');
+  helper.setModel('ep-test-vision');
+  await helper.runVisionRequest('doubao', 'read', 'system', file);
+  assert.deepEqual(requests.map(r => r.model), [current, current, retired, 'ep-test-vision']);
+  for (const request of requests.slice(0, 2)) {
+    assert.equal(request.messages.at(-1).content[1].type, 'image_url');
+  }
+});

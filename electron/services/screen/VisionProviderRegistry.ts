@@ -13,6 +13,7 @@
 // without booting the whole LLM stack.
 
 import fs from 'node:fs/promises';
+import { DOUBAO_VISION_MODEL } from '../../llm/DoubaoModelConstants';
 import { llmFetch } from '../../llm/LlmHttpTransport';
 import type {
   VisionProviderConfig,
@@ -64,7 +65,7 @@ function doubao(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): 
   return {
     id: 'doubao',
     displayName: 'Doubao',
-    modelId: 'doubao-seed-2-0-lite-260215',
+    modelId: getActiveLLMHelper()?.getDoubaoVisionModel?.() ?? DOUBAO_VISION_MODEL,
     isLocal: false,
     isConfigured: !!apiKey,
     supportsVision: !!apiKey,
@@ -273,7 +274,7 @@ export function isOllamaVisionModel(modelId: string): boolean {
  * per-provider payload shape are handled in one place.
  */
 async function callLLMHelperVision(providerId: string, params: VisionInvocationParams): Promise<string> {
-  const helper = await getActiveLLMHelper();
+  const helper = getActiveLLMHelper();
   if (!helper) throw new Error('LLMHelper not initialized');
   return helper.runVisionRequest(providerId, params.userPrompt, params.systemPrompt, params.optimized.path);
 }
@@ -332,7 +333,7 @@ async function callOllamaVision(baseUrl: string, model: string, params: VisionIn
  * it via a global accessor function set up there. If the accessor is missing,
  * return null and let the caller fail closed.
  */
-async function getActiveLLMHelper(): Promise<any | null> {
+function getActiveLLMHelper(): any | null {
   const g = global as any;
   if (typeof g.__nativelyGetLLMHelper === 'function') {
     try {
