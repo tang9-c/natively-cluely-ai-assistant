@@ -52,6 +52,8 @@ export class ProcessingHelper {
 
       this.llmHelper = new LLMHelper(apiKey, false, undefined, undefined, groqApiKey, openaiApiKey, claudeApiKey, doubaoApiKey)
     }
+    // Bind only the application helper, never temporary embedding clients.
+    void this.llmHelper.initModelVersionManager()
   }
 
   /**
