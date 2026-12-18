@@ -47,13 +47,13 @@ test('overview displays speech provider names without duplicating internal provi
 
 test('friendly AI input resolves to provider model IDs and custom IDs remain untouched', () => {
   const models = load('src/utils/modelUtils.ts');
-  assert.equal(models.resolveAiModelInput('doubao', 'Doubao Seed 2.0 Lite'), 'doubao-seed-2-0-lite-260215');
+  assert.equal(models.resolveAiModelInput('doubao', 'Doubao Seed 2.0 Lite'), 'doubao-seed-2-0-lite-260428');
   assert.equal(models.resolveAiModelInput('codex-cli', 'ChatGPT 5.5'), 'gpt-5.5');
   assert.equal(models.resolveAiModelInput('doubao', 'ep-custom-123'), 'ep-custom-123');
   assert.equal(models.getAiModelDisplayName('codex-cli', 'my-model.v2'), 'my-model.v2');
   assert.equal(models.getModelDisplayName('codex-cli:my-model.v2'), 'my-model.v2');
   assert.equal(models.resolveAiModelInput('codex-cli', 'codex-cli:gpt-5.4'), 'gpt-5.4');
-  assert.equal(models.resolveAiModelInput('doubao', '  Doubao Seed 2.0 Lite  '), 'doubao-seed-2-0-lite-260215');
+  assert.equal(models.resolveAiModelInput('doubao', '  Doubao Seed 2.0 Lite  '), 'doubao-seed-2-0-lite-260428');
   assert.equal(models.getCodexCliModelId('codex-cli:gpt-5.4', 'gpt-5.5'), 'gpt-5.4');
   assert.equal(models.getCodexCliModelId('codex-cli', 'gpt-5.5'), 'gpt-5.5');
 });

@@ -26,7 +26,7 @@ import { applyQCloudInputBudget, QCLOUD_MEETING_SUMMARY_SAFE_CHUNK_CHARS, QCLOUD
 import { qcloudBackgroundScheduler } from "./llm/QCloudBackgroundScheduler"
 import { normalizeQCloudSkillError } from "./llm/QCloudSkillError"
 import { GeminiPromptCache } from "./llm/GeminiPromptCache"
-import { DOUBAO_PRO_MODEL, DOUBAO_PRO_PROVIDER_LABEL, DOUBAO_VISION_MODEL } from "./llm/DoubaoModelConstants"
+import { DOUBAO_STRUCTURED_MODEL, DOUBAO_STRUCTURED_PROVIDER_LABEL, DOUBAO_CHAT_MODEL, resolveDoubaoModel } from "./llm/DoubaoModelConstants"
 import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, ProviderScopeError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
 import { buildChatSystemPrompt, type ChatPromptOptions } from "./llm/chatPromptAssembly"
 import {
@@ -66,10 +66,6 @@ const GEMINI_PRO_MODEL = "gemini-3.1-pro-preview"
 const GROQ_MODEL = "llama-3.3-70b-versatile"
 const OPENAI_MODEL = "gpt-5.4"
 const CLAUDE_MODEL = "claude-sonnet-4-6"
-const DOUBAO_MODEL = "doubao-seed-2-0-lite-260215"
-// Doubao Pro tier — used for structured generation (research dossiers, etc.)
-// where the Lite tier's per-token throughput cannot complete the prompt within
-// the per-provider budget. Streaming chat and vision continue to use Lite.
 const DOUBAO_BASE_URL = "https://ark.cn-beijing.volces.com/api/v3"
 const MAX_OUTPUT_TOKENS = 65536
 const OPENAI_COMPAT_MAX_COMPLETION_TOKENS = 12288
@@ -110,6 +106,7 @@ export interface StructuredGenerationTimingEvent {
 }
 
 interface ProviderRequestOptions {
+  structuredOutput?: boolean;
   maxOutputTokens?: number;
   timeoutMs?: number;
   qcloudModel?: string;
@@ -278,7 +275,7 @@ export class LLMHelper {
     if (doubaoApiKey) {
       this.doubaoApiKey = doubaoApiKey
       this.doubaoClient = new OpenAI({ fetch: llmFetch, apiKey: doubaoApiKey, baseURL: DOUBAO_BASE_URL })
-      console.log(`[LLMHelper] Doubao client initialized with model: ${DOUBAO_MODEL}`)
+      console.log(`[LLMHelper] Doubao client initialized with model: ${DOUBAO_CHAT_MODEL}`)
     }
 
     if (useOllama) {
@@ -575,7 +572,7 @@ export class LLMHelper {
   }
   // ---------------------------
 
-  private currentModelId: string = DOUBAO_MODEL;
+  private currentModelId: string = DOUBAO_CHAT_MODEL;
 
   // Tripped when local Groq returns 401 (invalid key). Prevents re-trying every chat
   // turn for the rest of the session — saves ~200-500ms per turn. Reset on key update
@@ -612,6 +609,7 @@ export class LLMHelper {
     this.useOllama = false;
     this.customProvider = null;
     this.activeCurlProvider = null;
+    targetModelId = resolveDoubaoModel(targetModelId);
     this.currentModelId = targetModelId;
 
     // Update specific model props if needed
@@ -621,12 +619,13 @@ export class LLMHelper {
     console.log(`[LLMHelper] Switched to Model: ${targetModelId}`);
   }
 
-  public getDoubaoVisionModel(modelId?: string): string {
+  private getDoubaoModel(modelId?: string): string {
     const selected = modelId || this.currentModelId;
-    // Saved Lite 260215 selections point to a closed Ark endpoint.
-    return selected === "doubao-seed-2-0-lite-260215" || !this.isDoubaoModel(selected)
-      ? DOUBAO_VISION_MODEL
-      : selected;
+    return this.isDoubaoModel(selected) ? resolveDoubaoModel(selected) : DOUBAO_CHAT_MODEL;
+  }
+
+  public getDoubaoVisionModel(modelId?: string): string {
+    return this.getDoubaoModel(modelId);
   }
 
   /**
@@ -647,7 +646,7 @@ export class LLMHelper {
 
     const model = imagePaths?.length
       ? this.getDoubaoVisionModel(modelId)
-      : modelId || (this.isDoubaoModel(this.currentModelId) ? this.currentModelId : DOUBAO_MODEL);
+      : this.getDoubaoModel(modelId);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -671,6 +670,9 @@ export class LLMHelper {
     const response = await this.doubaoClient.chat.completions.create({
       model,
       messages,
+      // Seed can spend the entire structured output budget on reasoning (e.g. 256 tokens).
+      ...(options.structuredOutput && model === DOUBAO_STRUCTURED_MODEL
+        ? { thinking: { type: 'disabled' } } : {}),
       max_completion_tokens: this.clampOpenAiCompatMaxCompletionTokens(model, options.maxOutputTokens),
     }, options.timeoutMs || options.abortSignal ? {
       ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}),
@@ -692,7 +694,7 @@ export class LLMHelper {
 
     const model = imagePaths?.length
       ? this.getDoubaoVisionModel(modelId)
-      : modelId || (this.isDoubaoModel(this.currentModelId) ? this.currentModelId : DOUBAO_MODEL);
+      : this.getDoubaoModel(modelId);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -2086,7 +2088,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         undefined,
         undefined,
         this.currentModelId,
-        requestOptions,
+        { ...requestOptions, structuredOutput: true },
       );
     } else if (this.isGroqModel(this.currentModelId)) {
       providerName = `Groq (${this.currentModelId})`;
@@ -2301,12 +2303,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       });
     }
 
-    // Priority 5: Doubao Pro (Lite tier cannot complete research-sized structured
-    // generation within the per-provider budget — see debug session 2026-06-21).
+    // Priority 5: Doubao structured generation.
     if (this.doubaoClient) {
       providers.push({
-        name: DOUBAO_PRO_PROVIDER_LABEL,
-        execute: () => this.generateWithDoubao(message, undefined, undefined, DOUBAO_PRO_MODEL, {
+        name: DOUBAO_STRUCTURED_PROVIDER_LABEL,
+        execute: () => this.generateWithDoubao(message, undefined, undefined, DOUBAO_STRUCTURED_MODEL, {
+          structuredOutput: true,
           maxOutputTokens,
           timeoutMs: perProviderTimeoutMs,
           dataScopes: options.dataScopes,
@@ -3607,7 +3609,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         providers.push({ name: `Gemini Pro (${textGeminiPro})`, execute: () => this.streamWithGeminiModel(userContent, textGeminiPro, undefined, geminiSystemForCache) });
       }
       if (this.doubaoClient) {
-        providers.push({ name: `Doubao (${DOUBAO_MODEL})`, execute: () => this.streamWithDoubao(userContent, openaiSystemPrompt, undefined) });
+        providers.push({ name: `Doubao (${DOUBAO_CHAT_MODEL})`, execute: () => this.streamWithDoubao(userContent, openaiSystemPrompt, undefined) });
       }
     }
 

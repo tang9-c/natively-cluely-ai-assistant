@@ -2,6 +2,7 @@
  * CredentialsManager - Device-bound encrypted storage for API keys and service account paths
  */
 
+import { DOUBAO_CHAT_MODEL, resolveDoubaoModel } from '../llm/DoubaoModelConstants';
 import { app } from 'electron';
 import { randomUUID } from 'crypto';
 import fs from 'fs';
@@ -15,7 +16,7 @@ import type {
     BusinessSystemKnowledgeSourcePublic,
 } from './business-system/BusinessSystemTypes';
 
-export const DEFAULT_CHAT_MODEL_ID = 'doubao-seed-2-0-lite-260215';
+export const DEFAULT_CHAT_MODEL_ID = DOUBAO_CHAT_MODEL;
 
 export interface CustomProvider {
     id: string;
@@ -277,7 +278,7 @@ export class CredentialsManager {
         return this.credentials.aiResponseLanguage || 'Chinese';
     }
     public getDefaultModel(): string {
-        return this.credentials.defaultModel || DEFAULT_CHAT_MODEL_ID;
+        return resolveDoubaoModel(this.credentials.defaultModel || DEFAULT_CHAT_MODEL_ID);
     }
 
     public getNativelyApiKey(): string | undefined {
@@ -500,7 +501,8 @@ export class CredentialsManager {
 
     public getPreferredModel(provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'doubao'): string | undefined {
         const key = `${provider}PreferredModel` as keyof StoredCredentials;
-        return this.credentials[key] as string | undefined;
+        const model = this.credentials[key] as string | undefined;
+        return provider === 'doubao' && model ? resolveDoubaoModel(model) : model;
     }
 
     public setPreferredModel(provider: 'gemini' | 'groq' | 'openai' | 'claude' | 'doubao', modelId: string): void {

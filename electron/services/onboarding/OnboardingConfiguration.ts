@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import type { OnboardingCheck, OnboardingSnapshot, ValidationTarget } from '../../../shared/onboarding';
+import { RETIRED_DOUBAO_CHAT_MODEL } from '../../llm/DoubaoModelConstants';
 import { DEFAULT_CHAT_MODEL_ID } from '../CredentialsManager';
 import type { CredentialsManager, StoredCredentials } from '../CredentialsManager';
 import { SENSEVOICE_DEFAULT_MODEL_ID } from '../../audio/sensevoice/types';
@@ -131,7 +132,7 @@ export function createOnboardingService(sources: ConfigurationSources): Onboardi
             if (settings.hasLoadError() || credentials.hasLoadError()) throw new Error('configuration_unavailable');
             const raw = credentials.getAllCredentials();
             return { hasNonDemoMeeting: database.hasNonDemoMeeting(), hasSavedServiceConfiguration:
-                !!raw.sttProvider && raw.sttProvider !== 'none' || !!raw.defaultModel && raw.defaultModel !== DEFAULT_CHAT_MODEL_ID
+                !!raw.sttProvider && raw.sttProvider !== 'none' || !!raw.defaultModel && raw.defaultModel !== DEFAULT_CHAT_MODEL_ID && raw.defaultModel !== RETIRED_DOUBAO_CHAT_MODEL
                 || Object.entries(raw).some(([key, value]) => key.endsWith('ApiKey') && !!value)
                 || !!raw.googleServiceAccountPath || !!raw.customProviders?.length || !!raw.curlProviders?.length
                 || settings.get('codexCliEnabled') === true || !!settings.get('codexCliPath') && settings.get('codexCliPath') !== 'codex'

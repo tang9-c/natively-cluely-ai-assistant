@@ -22,7 +22,7 @@ function configureSelectedProvider(llm, provider, modelOverride) {
   if (provider === 'doubao') {
     const key = process.env.DOUBAO_LLM_API_KEY || process.env.DOUBAO_API_KEY;
     if (!key) throw new Error('missing_doubao_key');
-    const model = modelOverride || 'doubao-seed-2-0-lite-260215';
+    const model = modelOverride || 'doubao-seed-2-0-lite-260428';
     llm.setDoubaoApiKey(key);
     llm.setModel(model);
     return;

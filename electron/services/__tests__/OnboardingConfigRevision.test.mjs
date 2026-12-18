@@ -294,7 +294,7 @@ test('QCLOUD shared key availability follows the stored key independently of sel
     assert.doesNotMatch(JSON.stringify(check), /shared-fixture-key/);
   }
   assert.equal(h.credentials.getSttProvider(), 'local-sensevoice');
-  assert.equal(h.credentials.getDefaultModel(), 'doubao-seed-2-0-lite-260215');
+  assert.equal(h.credentials.getDefaultModel(), 'doubao-seed-2-0-lite-260428');
   h.credentials.setSttLanguage('chinese');
   assert.equal(f.readOnboardingConfiguration(h, 'stt').languageKey, 'chinese');
   assert.equal(h.service.getSnapshot().checks.stt.languageKey, 'chinese');

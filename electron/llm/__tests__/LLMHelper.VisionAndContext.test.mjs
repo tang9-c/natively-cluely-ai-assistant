@@ -206,7 +206,7 @@ describe('LLMHelper vision + context utilities (PR3.3)', () => {
   });
 });
 
-test('Doubao vision upgrades retired Lite in preanalysis and streaming without changing text or custom endpoints', async t => {
+test('Doubao upgrades retired Lite for preanalysis, streaming and text without changing custom endpoints', async t => {
   const { LLMHelper } = cjsRequire(helperPath);
   const helper = new LLMHelper();
   const fs = await import('node:fs/promises');
@@ -228,7 +228,7 @@ test('Doubao vision upgrades retired Lite in preanalysis and streaming without c
   await helper.generateWithDoubao('text only');
   helper.setModel('ep-test-vision');
   await helper.runVisionRequest('doubao', 'read', 'system', file);
-  assert.deepEqual(requests.map(r => r.model), [current, current, retired, 'ep-test-vision']);
+  assert.deepEqual(requests.map(r => r.model), [current, current, current, 'ep-test-vision']);
   for (const request of requests.slice(0, 2)) {
     assert.equal(request.messages.at(-1).content[1].type, 'image_url');
   }

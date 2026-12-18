@@ -9,6 +9,7 @@ import {
 import { useShortcuts, ShortcutConfig } from '../../hooks/useShortcuts';
 import { useResolvedTheme } from '../../hooks/useResolvedTheme';
 import { isMac, getModifierSymbol } from '../../utils/platformUtils';
+import { DEFAULT_CHAT_MODEL_ID } from '../../utils/modelUtils';
 import { getSpeechProviderLabel } from '../../utils/settingsDisplay';
 import cueUpIcon from '../icon.png';
 
@@ -1064,7 +1065,7 @@ export const HelpSettings: React.FC = () => {
                                     <button onClick={() => { (window as any).electronAPI?.openExternal('https://console.volcengine.com/ark') }} className="text-accent-primary hover:underline text-[10px] flex items-center gap-1"><ExternalLink size={10} /> 获取密钥</button>
                                 </h5>
                                 <p className="text-[11px] opacity-80 mb-2">未配置时的聊天默认模型是 <strong>Doubao Seed 2.0 Lite</strong>，调用仍需对应服务凭据。也可填写 Doubao Embedding Endpoint ID 用于策略允许的云端向量处理。</p>
-                                <span className={kbdClass}>doubao-seed-2-0-lite-260215</span>
+                                <span className={kbdClass}>{DEFAULT_CHAT_MODEL_ID}</span>
                             </div>
 
                             <div className="p-3 rounded-xl border bg-bg-item-surface border-border-subtle hover:border-border-muted transition-colors">
