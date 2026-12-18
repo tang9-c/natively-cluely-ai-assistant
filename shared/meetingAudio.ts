@@ -4,5 +4,6 @@ export interface MeetingAudioStatus {
   mismatch: boolean;
   canUseSck: boolean;
   mic: number;
+  micSilent: boolean;
   system: number;
 }

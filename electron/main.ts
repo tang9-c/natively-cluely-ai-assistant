@@ -511,6 +511,8 @@ export class AppState {
   private _meetingHasMicTranscript: boolean = false;
   private _meetingHasAnyTranscript: boolean = false;
   private _meetingEchoTranscriptDiagnostics: Partial<Record<MeetingAudioSpeaker, MeetingEchoTranscriptDiagnostic>> = {};
+  private _micSilent = false;
+  private _micMeterSample?: { peak: number; at: number };
   private _meetingAudioPeakDiagnostics: Record<MeetingAudioSpeaker, { peak: number; at: number }> = {
     interviewer: { peak: 0, at: 0 },
     user: { peak: 0, at: 0 },
@@ -1221,7 +1223,7 @@ export class AppState {
 
   private recordMeetingAudioPeak(speaker: MeetingAudioSpeaker, chunk: Buffer, now: number = Date.now()): void {
     let peak = 0;
-    const stride = Math.max(2, (chunk.length >> 6) & ~1);
+    const stride = speaker === 'user' ? 2 : Math.max(2, (chunk.length >> 6) & ~1);
     for (let i = 0; i + 1 < chunk.length; i += stride) {
       const sample = chunk.readInt16LE(i);
       const abs = sample < 0 ? -sample : sample;
@@ -1756,9 +1758,13 @@ export class AppState {
     let lastChunkAt = 0;
     // Preserve the 12-second zero-fill observation without inferring a permission failure.
     const ZEROFILL_OBSERVATION_MS = 12000;
-    let firstChunkAt = 0;
-    let zerofillLatched = false;
-    let zerofillTriggered = false;
+    let zeroSince: number | undefined;
+    capture.on('start', () => {
+      if (this.microphoneCapture !== capture) return;
+      zeroSince = undefined;
+      this._micMeterSample = undefined;
+      this._micSilent = false;
+    });
     capture.on('data', (chunk: Buffer) => {
       if (!this.isMeetingActive || this.microphoneCapture !== capture || !this._captureHealth.mic?.isCapturing || chunk.length < 2) return;
       const now = Date.now();
@@ -1778,28 +1784,24 @@ export class AppState {
         console.log(`${prefix}User STT rate locked from first mic chunk: ${rate}Hz`);
       }
 
-      if (!zerofillLatched && !zerofillTriggered) {
-        if (firstChunkAt === 0) firstChunkAt = now;
-        let peak = 0;
-        const stride = Math.max(2, (chunk.length >> 5) & ~1);
-        for (let i = 0; i + 1 < chunk.length; i += stride) {
-          const s = chunk.readInt16LE(i);
-          const a = s < 0 ? -s : s;
-          if (a > peak) { peak = a; if (peak > 8) break; }
-        }
-        if (peak > 8) {
-          zerofillLatched = true;
-        } else if (now - firstChunkAt >= ZEROFILL_OBSERVATION_MS) {
-          zerofillTriggered = true;
-          console.warn(`${prefix}Mic chunks all zero-filled for ${ZEROFILL_OBSERVATION_MS / 1000}s — TCC denial or device-mute suspected.`);
-          // Zero keepalives are expected during quiet periods; permission needs OS evidence.
+      this.recordMeetingAudioPeak('user', chunk, now);
+      // Native VAD also sends zero keepalives during normal pauses.
+      if (this._meetingAudioPeakDiagnostics.user.peak > 0) {
+        // Keep the last signal until the meter expires it. Zero keepalives
+        // arrive faster than the overlay polls and can hide short speech.
+        this._micMeterSample = this._meetingAudioPeakDiagnostics.user;
+        zeroSince = undefined;
+        this._micSilent = false;
+      } else {
+        zeroSince ??= now;
+        if (!this._micSilent && now - zeroSince >= ZEROFILL_OBSERVATION_MS) {
+          this._micSilent = true;
           if (process.platform === 'darwin' && systemPreferences.getMediaAccessStatus('microphone') === 'denied') {
             capture.emit('error', new Error('Microphone permission denied'));
           }
         }
       }
 
-      this.recordMeetingAudioPeak('user', chunk, now);
       this.googleSTT_User?.write(chunk);
     });
     capture.on('sample_rate_changed', (rate: number) => {
@@ -2829,7 +2831,8 @@ export class AppState {
       mismatch: coreAudio && !!selected && !!current
         && selected.replace(/:output$/i, '').toLowerCase() !== current.replace(/:output$/i, '').toLowerCase(),
       canUseSck: coreAudio && health.state === 'failed',
-      mic: level(this._meetingAudioPeakDiagnostics.user),
+      mic: this._micMeterSample ? level(this._micMeterSample) : 0,
+      micSilent: this._micSilent && !!this._captureHealth.mic?.isCapturing,
       system: level(this._meetingAudioPeakDiagnostics.interviewer),
     };
   }
