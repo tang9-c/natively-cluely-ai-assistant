@@ -94,15 +94,15 @@ function mainFixture() {
   const main=fs.readFileSync(new URL('electron/main.ts',root),'utf8');
   const ast=ts.createSourceFile('main.ts',main,ts.ScriptTarget.Latest,true);
   const cls=ast.statements.find(s=>ts.isClassDeclaration(s)&&s.name.text==='AppState');
-  const selected = ['getMeetingAudioStatus','switchMeetingAudioOutput','checkSameInputOutputDevice','pickFallbackInputDevice','setupAudioRecoveryHandler','setupMicRecoveryHandler','recoverAudioCapture','waitForAudioRelease','cancelAudioRecovery','wireMicCapture','wireSystemCapture','wireCaptureHealth','restartCapturesAfterResume','handleDefaultOutputChanged','reconfigureAudio','normalizeDeviceId','setupSystemAudioPipeline','_doReconfigureSttProvider','releaseAudioCapture'];
+  const selected = ['recordMeetingAudioPeak','getMeetingAudioStatus','switchMeetingAudioOutput','checkSameInputOutputDevice','pickFallbackInputDevice','setupAudioRecoveryHandler','setupMicRecoveryHandler','recoverAudioCapture','waitForAudioRelease','cancelAudioRecovery','wireMicCapture','wireSystemCapture','wireCaptureHealth','restartCapturesAfterResume','handleDefaultOutputChanged','reconfigureAudio','normalizeDeviceId','setupSystemAudioPipeline','_doReconfigureSttProvider','releaseAudioCapture'];
   const methods=cls.members.filter(m=>selected.includes(m.name?.getText(ast))).map(m=>m.getText(ast)).join('\n');
   const code=ts.transpileModule(`class Main { ${methods} }`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const Monitor=fs.existsSync(monitorPath)?load('electron/audio/AudioCaptureHealthMonitor.ts','AudioCaptureHealthMonitor',{Date:{now:c.now},setTimeout:c.setTimeout,clearTimeout:c.clearTimeout}):class {};
-  const scope={process:{platform:'darwin'},loadNativeModule:()=>control.native,AudioDevices:{
+  const scope={systemPreferences:{getMediaAccessStatus:()=> 'granted'},process:{platform:'darwin'},loadNativeModule:()=>control.native,AudioDevices:{
     getInputDevices:()=>control.inputs ?? [], getOutputDevices:()=>control.outputs ?? [],
   },require:id=>id==='./services/CredentialsManager'?{CredentialsManager:{getInstance:()=>({getSttProvider:()=> 'fictional-local'})}}:require(id),SystemAudioCapture:Capture,MicrophoneCapture:Capture,AudioCaptureHealthMonitor:Monitor,setTimeout:c.setTimeout,clearTimeout:c.clearTimeout,Date:{now:c.now},console:{log(){},warn(){},error(){}},isNativeAudioModuleUnavailable:()=>false,resolveMacScreenCaptureCapability:()=>control.permissionAwait ?? Promise.resolve({effectiveDenied:false}),isAudioCapturePermissionError:e=>/permission denied/i.test(e.message),redactForLog:x=>x};
   const Main=new Function(...Object.keys(scope),`${code};return Main;`)(...Object.values(scope));
-  const app=new Main(); Object.assign(app,{isMeetingActive:true,_audioCaptureEpoch:0,_systemAudioRecoveryAttempts:0,_micRecoveryAttempts:0,_systemAudioRecoveryInProgress:false,_micRecoveryInProgress:false,_systemAudioConsecutiveFailures:0,_systemAudioSuccessfulRestarts:0,_audioRecoveryWaits:new Map(),_audioRecoveryOwners:{},_audioCaptureReleases:new Set(),_captureHealth:{},broadcast:(...args)=>broadcasts.push(args),broadcastDeviceSelection:p=>broadcasts.push(['device-selection-applied',p]),maybeBroadcastSckOutputRouteIgnored(){},recordMeetingAudioPeak(){},getOutputRouteDiagnostics:()=>({}),detectSameInputOutputDevice:()=>null});
+  const app=new Main(); Object.assign(app,{isMeetingActive:true,_audioCaptureEpoch:0,_systemAudioRecoveryAttempts:0,_micRecoveryAttempts:0,_systemAudioRecoveryInProgress:false,_micRecoveryInProgress:false,_systemAudioConsecutiveFailures:0,_systemAudioSuccessfulRestarts:0,_audioRecoveryWaits:new Map(),_audioRecoveryOwners:{},_audioCaptureReleases:new Set(),_captureHealth:{},broadcast:(...args)=>broadcasts.push(args),broadcastDeviceSelection:p=>broadcasts.push(['device-selection-applied',p]),maybeBroadcastSckOutputRouteIgnored(){},_meetingAudioPeakDiagnostics:{user:{peak:0,at:0},interviewer:{peak:0,at:0}},getOutputRouteDiagnostics:()=>({}),detectSameInputOutputDevice:()=>null});
   app.scheduleAdaptiveLocalSttPreload=()=>{};
   app.createSTTProvider=()=>{if(control.sttFail)throw new Error('fictional STT init failure');const stt=new EventEmitter();Object.assign(stt,{start(){},stop(){},setSampleRate(){},setAudioChannelCount(){},write(){}});return stt;};
   app.systemAudioCapture=new Capture(); app.microphoneCapture=new Capture();
@@ -455,4 +455,35 @@ test('manual route switch respects matching devices and cancels pending teardown
   await c.tick(2000);
   assert.equal(instances.length,2);
   assert.equal(app.getMeetingAudioStatus(),null);
+});
+
+test('mic detects sparse PCM, warns on sustained zeros after speech and clears on recovery or reuse', async () => {
+  const { app, c } = mainFixture();
+  const mic = app.microphoneCapture;
+  const silent = Buffer.alloc(640);
+  const voice = Buffer.alloc(640);
+  voice.writeInt16LE(-16384, 2);
+  const send = chunk => mic.emit('data', chunk);
+  app._captureHealth.system.stop();
+  send(voice);
+  assert.equal(app.getMeetingAudioStatus().mic, 0.5);
+  for (let i = 0; i <= 12; i++) {
+    mic.emit('heartbeat', (i + 1) * 48000);
+    send(silent);
+    assert.equal(app.getMeetingAudioStatus().micSilent, i === 12);
+    assert.equal(app.getMeetingAudioStatus().mic, i === 0 ? 0.5 : 0);
+    await c.tick(1000);
+  }
+  assert.equal(app._captureHealth.mic.state, 'healthy');
+  send(voice);
+  assert.equal(app.getMeetingAudioStatus().micSilent, false);
+  send(silent);
+  await c.tick(5000);
+  await mic.stop();
+  mic.start();
+  send(silent);
+  await c.tick(7000);
+  send(silent);
+  assert.equal(app.getMeetingAudioStatus().micSilent, false);
+  app.cancelAudioRecovery();
 });

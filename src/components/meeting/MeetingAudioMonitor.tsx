@@ -36,6 +36,7 @@ export function MeetingAudioMonitor() {
           <meter className="w-12" min={0} max={1} value={Math.sqrt(status[channel])} />
         </label>
       ))}
+      {status.micSilent && <span role="status">暂未检测到麦克风声音，若正在说话，请检查静音开关和输入设备。</span>}
       {status.state === 'recovering' && <span role="status" className="text-status-warning">系统音频中断，正在重试</span>}
       {status.state === 'failed' && <span role="alert" className="text-status-error">系统音频已停止，可能漏录对方发言</span>}
       {status.mismatch && (
