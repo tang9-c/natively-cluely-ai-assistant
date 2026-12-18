@@ -206,9 +206,18 @@ test('highly compressed small PNG falls back to original when re-encoding grows 
   assert.equal(out.byteSize, srcStat.size);
   assert.equal(out.originalByteSize, srcStat.size);
   assert.equal(out.ownsFile, false);
+
+  // A cached original is borrowed. The previous path may no longer exist.
+  const moved = path.join(dir, 'moved.png');
+  await fs.rename(src, moved);
+  const cached = await optimizer.optimize(moved, {
+    profile: 'fast', provider: 'openai', format: 'jpeg', quality: 90, cacheKey: 'small-compressed',
+  });
+  assert.equal(cached.cacheHit, true);
+  assert.equal(cached.path, moved);
+  await fs.rename(moved, src);
   await optimizer.cleanup(out);
   await fs.access(src);
-
   await optimizer.cleanupAll();
 });
 

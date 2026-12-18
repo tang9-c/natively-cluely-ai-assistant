@@ -26,6 +26,7 @@ import {
     type UploadedMaterialSearchService,
 } from '../knowledge/UploadedMaterialContextContributionService';
 import { SettingsManager } from '../SettingsManager';
+import { ImageHashService } from '../screen/ImageHashService';
 import { getScreenUnderstandingService } from '../screen/ScreenUnderstandingService';
 import {
     buildRealtimeContextPlan,
@@ -440,8 +441,12 @@ export function resolveBusinessQueryText(input: {
     return compact(input.question) || undefined;
 }
 
-function getScreenCacheKey(paths: string[]): string {
-    return hashKey(paths.join('\n'));
+const imageHashService = new ImageHashService();
+
+async function getScreenCacheKey(paths: string[]): Promise<string | undefined> {
+    // ScreenUnderstandingService analyzes the last validated image.
+    const digest = await imageHashService.computeHash(paths[paths.length - 1]);
+    return digest && hashKey(JSON.stringify([paths, digest]));
 }
 
 function validateImagePaths(input: WhatToSayContextPreparationInput): string[] | { error: string } | undefined {
@@ -497,8 +502,8 @@ async function prepareScreenContext(input: {
         return { screenContextStatus: 'not_available' };
     }
 
-    const cacheKey = getScreenCacheKey(paths);
-    const cached = input.service.readScreenResult(cacheKey, input.now());
+    const cacheKey = await getScreenCacheKey(paths);
+    const cached = cacheKey && input.service.readScreenResult(cacheKey, input.now());
     if (cached) {
         return {
             screenContext: cached.status === 'available' ? toScreenContext(cached) : undefined,
@@ -544,7 +549,7 @@ async function prepareScreenContext(input: {
             },
         });
         input.timings.screenMs = measure(input.now, startedAt);
-        input.service.writeScreenResult(cacheKey, sur, input.now());
+        if (cacheKey) input.service.writeScreenResult(cacheKey, sur, input.now());
         return {
             screenContext: sur.status === 'available' ? toScreenContext(sur) : undefined,
             screenContextStatus: sur.status === 'available'

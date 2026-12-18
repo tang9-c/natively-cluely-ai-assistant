@@ -70,7 +70,6 @@ async function makeService({ hash = 'hash-1' } = {}) {
   const service = new ScreenUnderstandingService(optimizer);
   service.imageHashService = {
     computeHash: async () => hash,
-    quickHash: async () => hash,
   };
   return { service, optimizer };
 }
@@ -335,4 +334,55 @@ test('non-vision or unconfigured providers are skipped without invocation', asyn
   assert.equal(notConfigured.calls.length, 0);
   assert.equal(result.attempts[0].skipReason, 'no_vision');
   assert.equal(result.attempts[1].skipReason, 'not_configured');
+});
+
+test('different screenshots with identical average hashes invalidate both vision caches', async () => {
+  const { default: sharp } = await import('sharp');
+  const Service = await loadService();
+  const service = new Service();
+  const first = path.join(screenshotDir, 'red.png');
+  const second = path.join(screenshotDir, 'blue.png');
+  // Both solid images produce the same 16x16 average hash.
+  for (const [file, background] of [[first, 'red'], [second, 'blue']]) {
+    await sharp({ create: { width: 256, height: 128, channels: 3, background } }).png().toFile(file);
+  }
+  const seen = [];
+  const provider = fakeProvider({
+    async invoke({ optimized }) {
+      const pixel = await sharp(optimized.path).resize(1, 1).raw().toBuffer();
+      const color = pixel[0] > pixel[2] ? 'red' : 'blue';
+      seen.push(color);
+      return color;
+    },
+  });
+  const read = (instance, imagePath) => instance.understand(baseRequest({
+    imagePaths: [imagePath], providerPolicy: { __providersOverride: [provider] },
+  }));
+  const a = await read(service, first);
+  const b = await read(service, second);
+  assert.notEqual(a.imageHash, b.imageHash);
+  await read(service, second);
+  assert.deepEqual(seen, ['red', 'blue']);
+  await read(new Service(), first);
+  await fs.copyFile(first, second);
+  const replaced = await read(service, second);
+  assert.equal(replaced.imageHash, a.imageHash);
+  const sameContent = await read(service, first);
+  assert.equal(sameContent.imagePath, first);
+  assert.deepEqual(sameContent.imagePaths, [first]);
+  assert.deepEqual(seen, ['red', 'blue', 'red', 'red']);
+});
+
+test('failed content hashing bypasses result and optimizer caches', async () => {
+  const Service = await loadService();
+  const optimizer = new FakeOptimizer();
+  const service = new Service(optimizer);
+  const hash = service.imageHashService.computeHash.bind(service.imageHashService);
+  service.imageHashService.computeHash = () => hash(path.join(screenshotDir, 'missing.png'));
+  const provider = fakeProvider();
+  const request = baseRequest({ providerPolicy: { __providersOverride: [provider] } });
+  await service.understand(request);
+  await service.understand(request);
+  assert.equal(provider.calls.length, 2);
+  assert.ok(optimizer.calls.every(call => call.opts.cacheKey === undefined));
 });

@@ -6,7 +6,7 @@
 //   request
 //   → resolve image paths (or capture if missing)
 //   → validate paths (defense-in-depth — IPC handler also validates)
-//   → perceptual hash for cache/dedupe
+//   → full content hash for cache/dedupe
 //   → build provider list via buildVisionProviders() — order depends on mode
 //   → runVisionFallback() — first non-empty success wins
 //   → classify result into a ScreenUnderstandingResult
@@ -188,22 +188,12 @@ export class ScreenUnderstandingService {
       return this.buildUnavailable({ request, warnings, started });
     }
 
-    // Hash for cache.
-    let imageHash: string | undefined;
-    try {
-      imageHash = await this.imageHashService.computeHash(validPaths[validPaths.length - 1]);
-    } catch {
-      try {
-        imageHash = await this.imageHashService.quickHash(validPaths[validPaths.length - 1]);
-      } catch {
-        imageHash = undefined;
-      }
-    }
-
-    // Cache lookup — same image within 5 min → reuse.
+    // If the file cannot be hashed, bypass both caches rather than guessing.
+    const latestPath = validPaths[validPaths.length - 1];
+    const imageHash = await this.imageHashService.computeHash(latestPath);
     if (imageHash) {
       const cached = this.cacheLookup(imageHash);
-      if (cached) return cached;
+      if (cached) return { ...cached, imagePaths: validPaths, imagePath: latestPath };
     }
 
     // Build the provider list per mode. Production callers inject this via
@@ -235,7 +225,6 @@ export class ScreenUnderstandingService {
     const { systemPrompt, userPrompt, isTechnical } = await this.buildPrompts(request);
 
     // Run the chain.
-    const latestPath = validPaths[validPaths.length - 1];
     const result = await runVisionFallback({
       imagePath: latestPath,
       cacheKey: imageHash,
