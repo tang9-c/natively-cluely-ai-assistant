@@ -1808,7 +1808,9 @@ export class IntelligenceEngine extends EventEmitter {
                 return null;
             }
 
-            if (!fullAnswer || fullAnswer.trim().length < 5) {
+            // A direct screenshot answer can be a short code (e.g. four digits).
+            const minAnswerLength = imagePaths?.length && !isDynamicActionUsage ? 1 : 5;
+            if (!fullAnswer || fullAnswer.trim().length < minAnswerLength) {
                 if (isDynamicActionUsage) {
                     throw new Error('dynamic_action_generation_failed');
                 }

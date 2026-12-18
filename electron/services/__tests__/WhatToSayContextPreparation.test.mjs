@@ -378,7 +378,8 @@ test('screen readiness cache detects replacement at the same path', async t => {
     imagePaths: [file], userDataDir: dir, validateImagePath: () => ({ isValid: true }),
     modeEvent: { productContract: { outputType: 'spoken_response', contextNeedDecision: decision({ screen: 'required' }) } },
     screenUnderstandingServiceFactory: () => ({
-      async understand() {
+      async understand({ providerPolicy }) {
+        if (!providerPolicy.allowScreenshots) return { status: 'failed', failureReason: 'scope_blocked' };
         reads++;
         return { status: 'available', capturedAt: Date.now(), extractedText: await fs.readFile(file, 'utf8') };
       },
@@ -389,5 +390,10 @@ test('screen readiness cache detects replacement at the same path', async t => {
     const result = await prepareWhatToSayContext(input);
     assert.equal(result.screenContext?.extractedText, value);
   }
+  assert.equal(reads, 2);
+  const blocked = await prepareWhatToSayContext({ ...input, providerScopes: { screenshots: false } });
+  assert.equal(blocked.visionFailureReason, 'scope_blocked');
+  assert.equal(blocked.screenContext, undefined);
+  assert.equal((await prepareWhatToSayContext(input)).screenContext?.extractedText, 'other');
   assert.equal(reads, 2);
 });

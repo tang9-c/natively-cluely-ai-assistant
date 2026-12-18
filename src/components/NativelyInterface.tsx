@@ -4262,7 +4262,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                   const visionFailed =
                     screenContextStatus === 'failed' || !!latestVisionFailureReason;
                   const visionSucceeded =
-                    (latestUsedImageInput || screenContextStatus === 'available') && !visionFailed;
+                    latestUsedImageInput && !visionFailed;
+                  const preanalysisOnly = !latestUsedImageInput && screenContextStatus === 'available';
                   const failureLabelMap: Record<string, string> = {
                     no_vision_provider: '未配置视觉服务',
                     all_vision_failed: '视觉识别失败',
@@ -4308,7 +4309,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                             ? failureTitle
                             : visionSucceeded
                               ? providerTitle
-                              : '状态：当前没有附带截图；点击截图快捷键后，本轮回答才会使用屏幕内容。'
+                              : preanalysisOnly ? '截图预分析已完成，最终回答未直接使用图片' : '状态：当前没有附带截图；点击截图快捷键后，本轮回答才会使用屏幕内容。'
                       }
                     >
                       <Monitor className="h-3 w-3 opacity-70" />
@@ -4319,7 +4320,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                             ? failureLabel
                             : visionSucceeded
                               ? providerLabel
-                              : '无屏幕上下文'}
+                              : preanalysisOnly ? '仅完成截图预分析' : '无屏幕上下文'}
                       </span>
                     </div>
                   );

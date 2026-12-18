@@ -502,7 +502,8 @@ async function prepareScreenContext(input: {
         return { screenContextStatus: 'not_available' };
     }
 
-    const cacheKey = await getScreenCacheKey(paths);
+    // Never reuse an earlier screenshot summary after screenshot access is revoked.
+    const cacheKey = input.providerScopes?.screenshots === false ? undefined : await getScreenCacheKey(paths);
     const cached = cacheKey && input.service.readScreenResult(cacheKey, input.now());
     if (cached) {
         return {

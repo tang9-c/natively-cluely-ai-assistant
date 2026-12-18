@@ -5143,7 +5143,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   }
 
   public getCapabilities(): ModelCapabilities {
-    return getModelCapabilities(this.getCurrentModel(), this.useOllama);
+    const model = this.getCurrentModel();
+    const effectiveModel = !this.useOllama && this.isDoubaoModel(model) ? this.getDoubaoVisionModel(model) : model;
+    return getModelCapabilities(effectiveModel, this.useOllama);
   }
 
   /**

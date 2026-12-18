@@ -2,6 +2,7 @@
 // Routes prompt tier (full vs tiny) and context budgets based on the active model.
 // Cloud + large local models -> 'full' prompts. Small local models -> 'tiny' prompts.
 
+import { DOUBAO_VISION_MODEL } from './DoubaoModelConstants';
 import type { TranscriptTurn } from './transcriptCleaner';
 import {
   QCLOUD_CHAT_MODEL,
@@ -118,7 +119,8 @@ export function getModelCapabilities(modelId: string, isOllama: boolean): ModelC
     };
   }
 
-  if (isCloudIdentifier(id)) {
+  const doubaoVision = id === DOUBAO_VISION_MODEL;
+  if (doubaoVision || isCloudIdentifier(id)) {
     const b = TIER_BUDGETS['cloud'];
     const qcloudModel = getQCloudCapabilityId(id);
     if (qcloudModel) {
@@ -135,7 +137,7 @@ export function getModelCapabilities(modelId: string, isOllama: boolean): ModelC
         name: id || 'natively',
       };
     }
-    const supportsImages = lower.startsWith('gemini-') || lower.startsWith('claude-')
+    const supportsImages = doubaoVision || lower.startsWith('gemini-') || lower.startsWith('claude-')
       || lower.startsWith('gpt-4o') || lower.startsWith('gpt-4.1') || lower.startsWith('gpt-5')
       || lower === 'natively' || lower.startsWith('natively-');
     return {
