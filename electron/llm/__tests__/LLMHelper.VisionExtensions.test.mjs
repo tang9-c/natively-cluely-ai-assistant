@@ -238,3 +238,13 @@ describe('LLMHelper initModelVersionManager and fit helpers (PR3.5)', () => {
     assert.ok(trimmed.length <= turns.length);
   });
 });
+
+test('vision blocks screenshots before adapters can inline image bytes', async () => {
+  const { LLMHelper } = cjsRequire(helperPath);
+  const helper = new LLMHelper();
+  helper.getProviderScopePolicy = () => ({ screenshots: false });
+  await assert.rejects(
+    helper.runVisionRequest('gemini_flash', 'describe', 'system', 'missing.png'),
+    { name: 'ProviderScopeError', deniedScopes: ['screenshots'] },
+  );
+});

@@ -409,6 +409,8 @@ export class LLMHelper {
     systemPrompt: string,
     imagePath: string,
   ): Promise<string> {
+    // Some vision adapters inline the image before reaching the provider.
+    assertProviderDataScopes(providerId, ['screenshots'], this.getProviderScopePolicy());
     switch (providerId) {
       case 'doubao':
         return this.generateWithDoubao(userPrompt, systemPrompt, [imagePath]);

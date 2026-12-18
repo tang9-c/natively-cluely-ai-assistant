@@ -37,7 +37,7 @@ export function buildVisionProviders(inputs: VisionProviderBuildInputs): VisionP
   const credentials = CredentialsManager.getInstance();
   const providers: VisionProviderConfig[] = [];
 
-  const cloudAllowed = inputs.mode !== 'private_vision';
+  const cloudAllowed = !inputs.localOnly && inputs.mode !== 'private_vision';
 
   if (cloudAllowed) {
     providers.push(doubao(credentials, inputs));
@@ -54,13 +54,13 @@ export function buildVisionProviders(inputs: VisionProviderBuildInputs): VisionP
   providers.push(codex(credentials, inputs));
   providers.push(custom(credentials, inputs));
 
-  return providers.filter(p => p !== null) as VisionProviderConfig[];
+  return providers.filter(p => cloudAllowed || p.isLocal);
 }
 
 // ─── Provider builders ────────────────────────────────────────────────────
 
 function doubao(creds: CredentialsManager, _inputs: VisionProviderBuildInputs): VisionProviderConfig {
-  const apiKey = creds.getDoubaoApiKey();
+  const apiKey = creds.getDoubaoLlmApiKey();
   return {
     id: 'doubao',
     displayName: 'Doubao',
