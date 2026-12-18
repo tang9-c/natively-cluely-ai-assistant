@@ -75,7 +75,7 @@ describe('LLMHelper provider generation methods (PR3.2)', () => {
       chat: {
         completions: {
           create: async (body) => {
-            assert.equal(body.model, 'doubao-1-5-pro-32k-250115');
+            assert.equal(body.model, 'doubao-seed-2-0-lite-260428');
             return { choices: [{ message: { content: 'doubao-ok' } }] };
           },
         },

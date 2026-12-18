@@ -127,7 +127,7 @@ test('QCLOUD speech names, Chinese display and credential help agree with Settin
 });
 
 test('friendly model names and transcript policy round-trip through both entry points', async ({ page }) => {
-  await page.evaluate(async () => { await window.electronAPI.setDoubaoLlmApiKey('fixture-only'); await window.electronAPI.setDefaultModel('doubao-seed-2-0-lite-260215'); });
+  await page.evaluate(async () => { await window.electronAPI.setDoubaoLlmApiKey('fixture-only'); await window.electronAPI.setDefaultModel('doubao-seed-2-0-lite-260428'); });
   await page.getByRole('button', { name: '开始设置', exact: true }).click(); await nav(page, /AI 提供商/).click();
   await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('Doubao Seed 2.0 Lite');
   await page.getByRole('button', { name: '返回原设置', exact: true }).click();
@@ -138,7 +138,7 @@ test('friendly model names and transcript policy round-trip through both entry p
   await settings.getByRole('button', { name: '初始设置', exact: true }).click();
   await expect(page.getByLabel('允许 AI 使用转写内容', { exact: true })).toHaveValue('deny');
   await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('Doubao Seed 2.0 Lite');
-  expect((await page.evaluate(() => window.electronAPI.getDefaultModel())).model).toBe('doubao-seed-2-0-lite-260215');
+  expect((await page.evaluate(() => window.electronAPI.getDefaultModel())).model).toBe('doubao-seed-2-0-lite-260428');
   expect((await page.evaluate(() => window.electronAPI.getProviderDataScopes())).transcript).toBe(false);
 });
 

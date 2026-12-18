@@ -44,7 +44,7 @@ describe('LLMHelper chatWithGemini dispatch (PR3.1)', () => {
 
     assert.equal(result, 'doubao-says-hi');
     assert.ok(captured, 'doubao client should have been called');
-    assert.equal(captured.model, 'doubao-1-5-pro-32k-250115');
+    assert.equal(captured.model, 'doubao-seed-2-0-lite-260428');
   });
 
   test('routes to OpenAI when currentModelId is a gpt-* model', async () => {

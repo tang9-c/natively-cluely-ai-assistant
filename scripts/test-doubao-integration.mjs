@@ -19,7 +19,7 @@ const DOUBAO_LLM_KEY = process.env.DOUBAO_LLM_API_KEY || process.env.DOUBAO_API_
 const DOUBAO_STT_KEY = process.env.DOUBAO_API_KEY;
 const DOUBAO_EMBEDDING_KEY = process.env.DOUBAO_LLM_API_KEY || process.env.DOUBAO_API_KEY;
 
-const LLM_MODEL = 'doubao-seed-2-0-lite-260215';
+const LLM_MODEL = 'doubao-seed-2-0-lite-260428';
 const STT_MODEL = 'volc.seedasr.sauc.duration';
 // Use endpoint ID (ep-xxx) for embedding, NOT the model name
 const EMBEDDING_MODEL = process.env.DOUBAO_EMBEDDING_MODEL || 'doubao-embedding-large-text-250515';

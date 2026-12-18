@@ -225,13 +225,9 @@ describe('LLMHelper structured generation', () => {
     assert.equal(groqCalls, 0, 'Groq must not be invoked from generateContentStructured');
   });
 
-  // Phase 4.1 (debug session): regression guard for the company-research
-  // structured-generation path. The Lite Doubao model can't complete a
-  // research-sized prompt within the 35s per-provider budget; switching to
-  // the Pro tier is the documented fix.
-  test('generateContentStructured() routes company-research to Doubao Pro model', async () => {
+  test('generateContentStructured() routes company-research to configured Doubao structured model', async () => {
     const { LLMHelper } = cjsRequire(helperPath);
-    const { DOUBAO_PRO_MODEL } = cjsRequire(doubaoConstantsPath);
+    const { DOUBAO_STRUCTURED_MODEL } = cjsRequire(doubaoConstantsPath);
     const helper = new LLMHelper();
     let capturedBody = null;
     helper.doubaoClient = {
@@ -255,8 +251,8 @@ describe('LLMHelper structured generation', () => {
     assert.ok(capturedBody, 'Doubao client was not called');
     assert.equal(
       capturedBody.model,
-      DOUBAO_PRO_MODEL,
-      'company-research must route to the Doubao Pro model, not the Lite tier',
+      DOUBAO_STRUCTURED_MODEL,
+      'company-research must route to the configured Doubao structured model',
     );
   });
 

@@ -400,7 +400,7 @@ test('getDefaultModel() returns the documented fallback when no default is set',
   const mgr = CredentialsManager.getInstance();
   mgr.init();
   // The fallback model id is the well-known default for the chat pipeline.
-  assert.match(mgr.getDefaultModel(), /doubao-seed-2-0-lite-260215/);
+  assert.match(mgr.getDefaultModel(), /doubao-seed-2-0-lite-260428/);
 });
 
 test('getSttLanguage() and getAiResponseLanguage() return documented defaults', () => {
@@ -459,4 +459,18 @@ test('getDoubaoAucApiKey() reuses the doubao key (current single-key design)', (
   mgr.setDoubaoAucApiKey('doubao-auc-key-2');
   assert.equal(mgr.getDoubaoApiKey(), 'doubao-auc-key-2');
   assert.equal(mgr.getDoubaoAucApiKey(), 'doubao-auc-key-2');
+});
+
+test('retired Doubao selections resolve without rewriting saved credentials', () => {
+  const file = path.join(tmpUserData, 'credentials.enc');
+  const raw = JSON.stringify({
+    defaultModel: 'doubao-seed-2-0-lite-260215',
+    doubaoPreferredModel: 'doubao-1-5-pro-32k-250115',
+  });
+  fs.writeFileSync(file, raw);
+  const mgr = loadManager().getInstance();
+  mgr.init();
+  assert.equal(mgr.getDefaultModel(), 'doubao-seed-2-0-lite-260428');
+  assert.equal(mgr.getPreferredModel('doubao'), 'doubao-seed-2-0-lite-260428');
+  assert.equal(fs.readFileSync(file, 'utf8'), raw);
 });

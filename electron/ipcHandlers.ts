@@ -2,7 +2,7 @@ import { llmFetch } from './llm/LlmHttpTransport';
 import { registerOnboardingHandlers } from './services/onboarding/registerOnboardingHandlers';
 import { createOnboardingReadinessReader } from './services/onboarding/OnboardingReadiness';
 import { readOnboardingConfiguration } from './services/onboarding/OnboardingConfiguration';
-import { CredentialsManager } from './services/CredentialsManager';
+import { CredentialsManager, DEFAULT_CHAT_MODEL_ID } from './services/CredentialsManager';
 import { validationErrorCode, requestSelectedAiModel } from './services/onboarding/OnboardingValidation';
 // ipcHandlers.ts
 
@@ -2112,7 +2112,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         groqPreferredModel: creds.groqPreferredModel || undefined,
         openaiPreferredModel: creds.openaiPreferredModel || undefined,
         claudePreferredModel: creds.claudePreferredModel || undefined,
-        doubaoPreferredModel: creds.doubaoPreferredModel || undefined,
+        doubaoPreferredModel: CredentialsManager.getInstance().getPreferredModel('doubao') || undefined,
         doubaoEmbeddingModel: creds.doubaoEmbeddingModel || undefined,
       };
     } catch (error: any) {
@@ -3284,7 +3284,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           );
         } else if (provider === 'doubao') {
           await requestSelectedAiModel(provider, CredentialsManager.getInstance().getDefaultModel().startsWith('doubao-')
-            ? CredentialsManager.getInstance().getDefaultModel() : 'doubao-seed-2-0-lite-260215', apiKey);
+            ? CredentialsManager.getInstance().getDefaultModel() : DEFAULT_CHAT_MODEL_ID, apiKey);
           return { success: true };
 
         }
@@ -3424,7 +3424,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { model: cm.getDefaultModel() };
     } catch (error: any) {
       console.error('Error getting default model:', error);
-      return { model: 'doubao-seed-2-0-lite-260215' };
+      return { model: DEFAULT_CHAT_MODEL_ID };
     }
   });
 
