@@ -3898,7 +3898,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             citations: [],
             screenContextStatus,
             imageCount: validatedImagePaths?.length || 0,
-            usedImageInput: Boolean(validatedImagePaths?.length),
+            usedImageInput: false,
           };
         }
 
@@ -3929,7 +3929,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             citations: [],
             screenContextStatus,
             imageCount: validatedImagePaths?.length || 0,
-            usedImageInput: Boolean(validatedImagePaths?.length),
+            usedImageInput: false,
           };
         }
 
@@ -3989,9 +3989,13 @@ export function initializeIpcHandlers(appState: AppState): void {
             citations,
             statusCode: 'no-result',
             imageCount: validatedImagePaths?.length || 0,
-            usedImageInput: Boolean(validatedImagePaths?.length),
+            usedImageInput: false,
           };
         }
+        const usedImageInput = Boolean(
+          validatedImagePaths?.length && providerScopes?.screenshots !== false &&
+          whatToAnswerTrace?.contextUsed?.screenContext && whatToAnswerTrace.status === 'generated'
+        );
         const uploadedDocumentRagUsed = citations.some((citation) => citation.sourceType === 'uploaded_material');
         const mergedContextUsed = {
           currentTranscript: Boolean(whatToAnswerTrace?.contextUsed?.currentTranscript ?? true),
@@ -4075,7 +4079,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             degradedReason: traceUnavailableReasons.join(','),
             citations,
             imageCount: validatedImagePaths?.length || 0,
-            usedImageInput: Boolean(validatedImagePaths?.length),
+            usedImageInput,
           };
         }
         return {
@@ -4092,7 +4096,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           visionAttempts,
           visionFailureReason,
           imageCount: validatedImagePaths?.length || 0,
-          usedImageInput: Boolean(validatedImagePaths?.length),
+          usedImageInput,
         };
       } catch (error: any) {
         console.error('[IPC] generate-what-to-say error:', redactForLog([error]));
