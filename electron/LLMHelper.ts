@@ -26,7 +26,7 @@ import { applyQCloudInputBudget, QCLOUD_MEETING_SUMMARY_SAFE_CHUNK_CHARS, QCLOUD
 import { qcloudBackgroundScheduler } from "./llm/QCloudBackgroundScheduler"
 import { normalizeQCloudSkillError } from "./llm/QCloudSkillError"
 import { GeminiPromptCache } from "./llm/GeminiPromptCache"
-import { DOUBAO_PRO_MODEL, DOUBAO_PRO_PROVIDER_LABEL } from "./llm/DoubaoModelConstants"
+import { DOUBAO_PRO_MODEL, DOUBAO_PRO_PROVIDER_LABEL, DOUBAO_VISION_MODEL } from "./llm/DoubaoModelConstants"
 import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, ProviderScopeError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
 import { buildChatSystemPrompt, type ChatPromptOptions } from "./llm/chatPromptAssembly"
 import {
@@ -621,6 +621,14 @@ export class LLMHelper {
     console.log(`[LLMHelper] Switched to Model: ${targetModelId}`);
   }
 
+  public getDoubaoVisionModel(modelId?: string): string {
+    const selected = modelId || this.currentModelId;
+    // Saved Lite 260215 selections point to a closed Ark endpoint.
+    return selected === "doubao-seed-2-0-lite-260215" || !this.isDoubaoModel(selected)
+      ? DOUBAO_VISION_MODEL
+      : selected;
+  }
+
   /**
    * Generate response from Doubao (OpenAI-compatible API)
    */
@@ -637,7 +645,9 @@ export class LLMHelper {
 
     await this.rateLimiters.openai.acquire(options.abortSignal); // Reuse OpenAI rate limiter
 
-    const model = modelId || (this.isDoubaoModel(this.currentModelId) ? this.currentModelId : DOUBAO_MODEL);
+    const model = imagePaths?.length
+      ? this.getDoubaoVisionModel(modelId)
+      : modelId || (this.isDoubaoModel(this.currentModelId) ? this.currentModelId : DOUBAO_MODEL);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -680,7 +690,9 @@ export class LLMHelper {
 
     await this.rateLimiters.openai.acquire(); // Reuse OpenAI rate limiter
 
-    const model = modelId || (this.isDoubaoModel(this.currentModelId) ? this.currentModelId : DOUBAO_MODEL);
+    const model = imagePaths?.length
+      ? this.getDoubaoVisionModel(modelId)
+      : modelId || (this.isDoubaoModel(this.currentModelId) ? this.currentModelId : DOUBAO_MODEL);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -3569,7 +3581,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         providers.push({ name: `Groq (meta-llama/llama-4-scout-17b-16e-instruct)`, execute: () => this.streamWithGroqMultimodal(userContent, imagePaths!, openaiSystemPrompt) });
       }
       if (this.doubaoClient) {
-        providers.push({ name: `Doubao (${DOUBAO_MODEL})`, execute: () => this.streamWithDoubao(userContent, openaiSystemPrompt, imagePaths) });
+        providers.push({ name: `Doubao (${this.getDoubaoVisionModel()})`, execute: () => this.streamWithDoubao(userContent, openaiSystemPrompt, imagePaths) });
       }
     } else {
       // TEXT-ONLY PROVIDER ORDER: [Natively] -> Groq -> Codex CLI -> OpenAI -> Claude -> Gemini Flash -> Gemini Pro
