@@ -329,6 +329,9 @@ const UpdateModal: React.FC<UpdateModalProps> = ({
                                         </p>
                                     ) : (
                                         <div className="space-y-5 px-1">
+                                            {parsedNotes?.summary && (
+                                                <p className="text-[13px] text-white/80 leading-relaxed pl-1">{parsedNotes.summary}</p>
+                                            )}
                                             {parsedNotes?.sections?.map((section, idx) => {
                                                 if (section.items.length === 0) return null;
                                                 if (section.title === 'Summary') return null;

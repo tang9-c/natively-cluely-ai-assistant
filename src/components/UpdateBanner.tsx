@@ -17,10 +17,7 @@ const UpdateBanner: React.FC = () => {
             setUpdateInfo(info);
             setErrorMessage(null);
             setStatus('idle'); // Reset from any prior error/state before showing update info
-            // If parsed notes are included in the info object (from our backend change)
-            if (info.parsedNotes) {
-                setParsedNotes(info.parsedNotes);
-            }
+            setParsedNotes(info.parsedNotes ?? null);
             setIsVisible(true);
         });
 
