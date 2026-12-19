@@ -15,7 +15,8 @@
  *
  *   Whisper / Distil-Whisper path (slow, batch-architected models):
  *     - Tick every 1500ms while a segment is open (after 800ms of audio)
- *     - Apply LocalAgreement-2: only commit text where two overlapping
+ *     - Show revisable Han text immediately for Chinese. Otherwise
+ *       apply LocalAgreement-2: only commit text where two overlapping
  *       inferences agree (longest common prefix). Stabilizes flicker.
  *     - First interim emit ~1.5–2.5s after speech starts.
  *
@@ -127,6 +128,7 @@ export class LocalWhisperSTT extends BaseSTT {
     // "stable" interim. The lastEmittedText is what we've already shown.
     private lastPartialText = '';
     private lastEmittedText = '';
+    private chinesePreviewVisible = false;
     private streamingTaskInFlight = false;
     private streamingTaskId: string | null = null;
 
@@ -236,6 +238,7 @@ export class LocalWhisperSTT extends BaseSTT {
         this.isDrainingFinals = false;
         this.drainingFinalsInFlight = 0;
         this._isActive = true;
+        this.chinesePreviewVisible = false;
         this.vad = new VadProcessor(this.resolveVadOptions());
         this.spawnWorker();
         this.startStreamingLoop();
@@ -310,6 +313,11 @@ export class LocalWhisperSTT extends BaseSTT {
             const id = this.vad.currentSegmentId();
             if (id !== this.trackedSegmentId) {
                 this.trackedSegmentId = id;
+                // Idle polling can back off to 12s, longer than a whole utterance.
+                if (this.streamingNextDelayMs > this.streamingIntervalBaseMs && !this.streamingTaskInFlight) {
+                    this.stopStreamingLoop();
+                    this.startStreamingLoop();
+                }
                 this.segmentOpenedAt = performance.now();
                 this.firstPartialEmittedForSegment = 0;
             }
@@ -461,20 +469,19 @@ export class LocalWhisperSTT extends BaseSTT {
         const cleaned = filterHallucination(text);
         if (!cleaned) return;
 
-        // Streaming-class models (Moonshine) produce stable, deterministic
-        // output — emit each partial directly. Skipping LA-2's two-pass
-        // confirmation cuts an entire tick of latency (~750ms) off the
-        // first-text time. The trade-off is occasional flicker on the last
-        // word as the model refines, but partial transcripts already carry
-        // confidence=0.7 to signal "may change" to consumers.
-        if (this.skipAgreement) {
+        // Chinese passes can revise the first character even when the rest
+        // agrees. Show the latest hypothesis and let the final replace it.
+        const chinesePreview = this.language.startsWith('zh') && /\p{Script=Han}/u.test(cleaned);
+        if (this.skipAgreement || chinesePreview) {
             // Skip duplicate emits when the model produces identical text
             // for consecutive ticks (stable utterance, no new audio).
             if (cleaned !== this.lastEmittedText) {
                 this.lastEmittedText = cleaned;
+                this.chinesePreviewVisible = chinesePreview;
                 this.recordFirstPartialLatencyOnce();
                 this.emit('transcript', {
                     text: cleaned.trim(),
+                    ...(chinesePreview ? { previewOnly: true } : {}),
                     isFinal: false,
                     confidence: 0.7,
                 });
@@ -556,11 +563,12 @@ export class LocalWhisperSTT extends BaseSTT {
         const len = Math.min(a.length, b.length);
         let i = 0;
         while (i < len && a[i] === b[i]) i++;
-        // Snap back to a word boundary ONLY when we've split mid-word — i.e.
-        // both sides of position i are non-whitespace. Without this guard the
-        // snap-back walked through the entire prefix and produced ''.
-        if (i < a.length && /\S/.test(a[i]) && i > 0 && /\S/.test(a[i - 1])) {
-            while (i > 0 && /\S/.test(a[i - 1])) i--;
+        // Han characters do not require whitespace. Only roll back an
+        // unfinished word, stopping at a Han character or punctuation.
+        const word = /[\p{Letter}\p{Number}]/u;
+        const han = /\p{Script=Han}/u;
+        if (i < a.length && word.test(a[i]) && !han.test(a[i])) {
+            while (i > 0 && word.test(a[i - 1]) && !han.test(a[i - 1])) i--;
         }
         return a.slice(0, i);
     }
@@ -659,10 +667,7 @@ export class LocalWhisperSTT extends BaseSTT {
                 // agreement baseline is reset on every final dispatch and the
                 // taskId is invalidated, so a late partial would otherwise
                 // corrupt the next segment.
-                if (msg.taskId !== this.streamingTaskId) {
-                    this.streamingTaskInFlight = false;
-                    return;
-                }
+                if (msg.taskId !== this.streamingTaskId) return;
                 this.handleStreamingPartial(msg.text);
             } else if (msg.type === 'result') {
                 void this.completeFinalResult(msg.taskId, msg.text);
@@ -749,6 +754,16 @@ export class LocalWhisperSTT extends BaseSTT {
             this.completedFinals.delete(id);
             if (segment && completed.generation !== this.speakerVerificationAnnotator?.getGenerationToken?.()) delete segment.speakerVerification;
             if (segment) this.emit('transcript', segment);
+            if (this.chinesePreviewVisible && this._isActive) {
+                // A late final replaces this channel's preview in the overlay.
+                // Restore a newer hypothesis, or clear an empty/failed final.
+                if (segment ? this.lastEmittedText : !this.lastEmittedText) {
+                    this.emit('transcript', {
+                        text: this.lastEmittedText, isFinal: false, previewOnly: true, confidence: 0.7,
+                    });
+                }
+                this.chinesePreviewVisible = !!this.lastEmittedText;
+            }
             this.drainingFinalsInFlight = Math.max(0, this.drainingFinalsInFlight - 1);
         }
         if (!this._isActive && this.isDrainingFinals && this.drainingFinalsInFlight === 0 && this.pendingAudio.length === 0 && this.worker) {
