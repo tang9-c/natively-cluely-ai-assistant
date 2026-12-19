@@ -31,6 +31,7 @@ import type { SpeakerVerificationMetadata } from '../services/speaker/speakerVer
 export interface TranscriptSegment {
     text: string;
     isFinal: boolean;
+    previewOnly?: boolean;
     confidence: number;
     speakerId?: string;
     speakerLabel?: string;

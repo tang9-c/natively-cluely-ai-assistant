@@ -1473,7 +1473,7 @@ export class AppState {
 
       if ((speaker === 'user' ? this.googleSTT_User : this.googleSTT) !== stt) return;
       // SessionTracker promotes pending interims on stop. These previews are display-only.
-      if (!segment.isFinal && ['doubao-auc', 'qcloud-stt', 'local-sensevoice'].includes(sttProvider)) {
+      if (!segment.isFinal && (segment.previewOnly || ['doubao-auc', 'qcloud-stt', 'local-sensevoice'].includes(sttProvider))) {
         this.transcriptIpcBatcher.enqueue(transcriptPayload);
         return;
       }

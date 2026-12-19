@@ -15,6 +15,7 @@
  * natively as a true dynamic ESM import at runtime.
  */
 import { parentPort } from 'worker_threads';
+import { decodeSimplifiedChinese } from './chineseDecoder';
 
 const LANG_MAP: Record<string, string | null> = {
   'auto': null,
@@ -331,15 +332,18 @@ parentPort.on('message', async (msg: any) => {
 
       // Use the pre-tokenized prompt cache populated by setPrompt messages.
       // Skip for Moonshine (cached IDs are null in that case anyway).
-      if (cachedPromptIds && cachedPromptIds.length > 0 && !isMoonshineModel(loadedModelId)) {
+      const simplified = msg.language === 'zh-CN' && language === 'chinese' && !isMoonshineModel(loadedModelId);
+      if (!simplified && cachedPromptIds && cachedPromptIds.length > 0 && !isMoonshineModel(loadedModelId)) {
         opts.prompt_ids = cachedPromptIds;
       }
 
-      const result = await pipe(msg.audio, opts);
+      const text = simplified
+        ? await decodeSimplifiedChinese(pipe, msg.audio, opts, cachedPromptIds)
+        : (await pipe(msg.audio, opts)).text;
       parentPort!.postMessage({
         type: streaming ? 'partial' : 'result',
         taskId: msg.taskId,
-        text: result.text ?? '',
+        text: text ?? '',
       });
     } catch (e: any) {
       parentPort!.postMessage({
