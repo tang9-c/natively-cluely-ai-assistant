@@ -1,6 +1,8 @@
 
 import { net } from "electron";
 
+export const releaseRepository = { owner: 'tang9-c', repo: 'natively-cluely-ai-assistant' };
+
 export interface ReleaseNoteSection {
     title: string;
     items: string[];
@@ -44,9 +46,6 @@ export class ReleaseNotesManager {
     // 10 minutes — keeps the cache useful for repeated UI lookups in a single
     // session but ensures autoUpdater-triggered fetches don't read stale data.
     private static readonly CACHE_TTL_MS = 10 * 60 * 1000;
-    private readonly repoOwner = "tang9-c";
-    private readonly repoName = "natively-cluely-ai-assistant";
-
     private constructor() { }
 
     public static getInstance(): ReleaseNotesManager {
@@ -54,6 +53,12 @@ export class ReleaseNotesManager {
             ReleaseNotesManager.instance = new ReleaseNotesManager();
         }
         return ReleaseNotesManager.instance;
+    }
+
+    public async fetchUpdateNotes(info: { version: string; tag?: string }): Promise<ParsedReleaseNotes | null> {
+        if (info.tag && extractReleaseSemver(info.tag) !== info.version) return null;
+        const notes = await this.fetchReleaseNotes(info.tag || 'latest', true);
+        return notes && extractReleaseSemver(notes.version) === info.version ? notes : null;
     }
 
     public async fetchReleaseNotes(version: string, forceRefresh = false): Promise<ParsedReleaseNotes | null> {
@@ -70,20 +75,12 @@ export class ReleaseNotesManager {
         console.log(`[ReleaseNotesManager] Fetching release notes for ${version}...`);
 
         try {
-            // We'll fetch the 'latest' release and check if it matches the version we are updating to.
-            // If the update is not 'latest' (e.g. strict version), we might need to search specific tags,
-            // but for now 'latest' is the standard flow for auto-updates.
-            // However, to be safe and robust, let's try to fetch by tag if possible, or just latest.
-            // GitHub API: GET /repos/{owner}/{repo}/releases/tags/{tag}
-            // If version starts with 'v', use it, else add 'v'.
-            // If version is 'latest', fetch from /releases/latest
-            // Otherwise, fetch by tag
             let url = "";
             if (version === 'latest') {
-                url = `https://api.github.com/repos/${this.repoOwner}/${this.repoName}/releases/latest`;
+                url = `https://api.github.com/repos/${releaseRepository.owner}/${releaseRepository.repo}/releases/latest`;
             } else {
                 const tag = version.startsWith('v') ? version : `v${version}`;
-                url = `https://api.github.com/repos/${this.repoOwner}/${this.repoName}/releases/tags/${tag}`;
+                url = `https://api.github.com/repos/${releaseRepository.owner}/${releaseRepository.repo}/releases/tags/${encodeURIComponent(tag)}`;
             }
 
             const response = await this.makeRequest(url);
@@ -103,7 +100,7 @@ export class ReleaseNotesManager {
                     const downloadUrl = typeof asset?.browser_download_url === 'string'
                         ? asset.browser_download_url
                         : '';
-                    const validUrlPrefix = `https://github.com/${this.repoOwner}/${this.repoName}/releases/download/`;
+                    const validUrlPrefix = `https://github.com/${releaseRepository.owner}/${releaseRepository.repo}/releases/download/`;
                     if (!name || !downloadUrl.startsWith(validUrlPrefix)) return [];
                     return [{ name, downloadUrl, size: Number(asset?.size) || 0 }];
                 })
@@ -122,7 +119,6 @@ export class ReleaseNotesManager {
 
     private parseReleaseNotes(body: string, version: string, url: string, assets: ReleaseAsset[]): ParsedReleaseNotes {
         console.log(`[ReleaseNotesManager] Parsing body for ${version}. Length: ${body.length}`);
-        const allowedHeaders = ['Summary', "What's New", "Improvements", "Fixes", "Technical"];
         const sectionAliases: Record<string, string> = {
             '发布摘要': 'Summary',
             '新增功能': "What's New",
@@ -133,51 +129,36 @@ export class ReleaseNotesManager {
         const bulletSections = ["What's New", "Improvements", "Fixes", "Technical"];
 
         const sections: ReleaseNoteSection[] = [];
-        let summary = "";
-
-        // Normalize newlines
-        const normalizedBody = body.replace(/\r\n/g, "\n");
-
-        // Split by H2 headers (## )
-        const rawSections = normalizedBody.split(/^## /m);
+        const [intro, ...rawSections] = body.replace(/\r\n/g, '\n').split(/^## +/m);
+        const plain = (line: string) => line.replace(/\*\*/g, '').trim();
+        let summary = plain(intro).split(/\n\s*\n/)[0].replace(/\n/g, ' ');
 
         for (const raw of rawSections) {
-            const sectionText = raw.trim();
-            if (!sectionText) continue;
-
-            const lines = sectionText.split('\n');
-            const rawTitle = lines[0].trim();
-            const title = sectionAliases[rawTitle] ?? rawTitle;
-
-            // STRICTNESS: Only process allowed headers
-            if (!allowedHeaders.includes(title)) {
+            const [heading, ...lines] = raw.trim().split('\n');
+            const title = sectionAliases[heading.trim()] ?? heading.trim();
+            if (title === 'Summary') {
+                summary = plain(lines.join(' '));
                 continue;
             }
+            const legacy = bulletSections.includes(title);
+            if (!legacy && (!/[\u4e00-\u9fff]/.test(title) || /下载|安装|构建信息/.test(title))) continue;
 
-            const contentLines = lines.slice(1);
-            const content = contentLines.join('\n').trim();
-
-            if (title === 'Summary') {
-                // Summary: Capture text content (single line description)
-                summary = content.replace(/\n/g, ' ').trim();
-                console.log(`[ReleaseNotesManager] Found Summary: "${summary.substring(0, 50)}..."`);
-            } else if (bulletSections.includes(title)) {
-                // Bullet Sections: Capture ONLY lines starting with - or *
-                const items: string[] = [];
-                for (const line of contentLines) {
-                    const trimmedLine = line.trim();
-                    if (trimmedLine.startsWith('- ') || trimmedLine.startsWith('* ')) {
-                        items.push(trimmedLine.substring(2).trim());
-                    }
-                }
-
-                if (items.length > 0) {
-                    sections.push({ title, items });
-                    console.log(`[ReleaseNotesManager] Found Section: "${title}" (${items.length} items)`);
-                } else {
-                    console.warn(`[ReleaseNotesManager] Section "${title}" found but no valid bullet points extracted.`);
+            const items: string[] = [];
+            for (const [index, line] of lines.entries()) {
+                const text = plain(line);
+                if (!text) continue;
+                if (/^[-*] /.test(text)) {
+                    items.push(text.slice(2).trim());
+                } else if (!legacy && text.startsWith('|')) {
+                    // Skip Markdown table headers and separators.
+                    if (/^\s*\|\s*:?-{3}/.test(lines[index + 1] ?? '') || /^[|\s:-]+$/.test(text)) continue;
+                    const cells = text.split('|').map(cell => cell.trim()).filter(Boolean);
+                    if (cells.length) items.push(cells.join('：'));
+                } else if (!legacy) {
+                    items.push(text);
                 }
             }
+            if (items.length) sections.push({ title, items });
         }
 
         return {
@@ -201,13 +182,13 @@ export class ReleaseNotesManager {
                     return;
                 }
 
-                let data = '';
+                const chunks: Buffer[] = [];
                 response.on('data', (chunk) => {
-                    data += chunk.toString();
+                    chunks.push(chunk);
                 });
 
                 response.on('end', () => {
-                    resolve(data);
+                    resolve(Buffer.concat(chunks).toString('utf8'));
                 });
 
                 response.on('error', (err) => {

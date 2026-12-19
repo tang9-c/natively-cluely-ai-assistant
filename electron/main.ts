@@ -405,6 +405,7 @@ import { deriveFirstRunStartDecision, supportsInMeetingValidation } from '../sha
 import type { OnboardingMeetingEvent, OnboardingStep } from '../shared/onboarding';
 import { SettingsManager } from "./services/SettingsManager"
 import { setVerboseLoggingFlag } from "./verboseLog"
+import { CueUpGitHubProvider } from "./update/CueUpGitHubProvider"
 import { extractReleaseSemver, ReleaseNotesManager, selectMacDmgAsset } from "./update/ReleaseNotesManager"
 import { OllamaManager } from './services/OllamaManager'
 import {
@@ -872,6 +873,9 @@ export class AppState {
   }
 
   private setupAutoUpdater(): void {
+    if (process.platform === 'win32') {
+      autoUpdater.setFeedURL({ provider: 'custom', updateProvider: CueUpGitHubProvider })
+    }
     autoUpdater.autoDownload = false
     autoUpdater.autoInstallOnAppQuit = false  // Manual install only via button
 
@@ -892,7 +896,7 @@ export class AppState {
       // notified about a new version: a stale cached body from the previous
       // version would render misleading release notes in the UI.
       const releaseManager = ReleaseNotesManager.getInstance();
-      const notes = await releaseManager.fetchReleaseNotes(info.version, true);
+      const notes = await releaseManager.fetchUpdateNotes(info);
 
       // Notify renderer that an update is available with parsed notes if available
       this.broadcast("update-available", {
