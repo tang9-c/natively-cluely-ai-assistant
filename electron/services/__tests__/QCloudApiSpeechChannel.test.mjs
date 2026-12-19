@@ -349,3 +349,67 @@ test('preload and renderer types include internal QCLOUD API speech channel id',
   assert.match(preload, /\|\s*'qcloud-stt'/);
   assert.match(dts, /\|\s*'qcloud-stt'/);
 });
+
+test('QCLOUD uses local snapshots before speech end and uploads the full audio only once', async t => {
+  const { RestSTT } = await loadRestSTT();
+  const events = [], uploads = [], sizes = [];
+  let released = false;
+  const stt = new RestSTT('qcloud-stt', 'test', undefined, undefined, {
+    acquireLocalPreview: () => ({
+      isReady: true,
+      transcribe: async samples => {
+        sizes.push(samples.length);
+        return { text: '<|zh|>临时' };
+      },
+      release: () => { released = true; },
+    }),
+  });
+  stt.uploadAudio = async wav => { uploads.push(wav); return '云端定稿'; };
+  stt.on('transcript', e => events.push([e.text, e.isFinal]));
+  stt.setSampleRate(48000);
+  stt.setAudioChannelCount(2);
+  stt.start();
+  t.after(() => stt.stop());
+  stt.write(Buffer.alloc(192000, 5));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, [['临时', false]]);
+  assert.equal(uploads.length, 0);
+  stt.write(Buffer.alloc(192000, 5));
+  await new Promise(resolve => setImmediate(resolve));
+  await stt.drainFinals();
+  stt.stop();
+  assert.equal(released, true);
+  assert.deepEqual(sizes, [16000, 32000]);
+  assert.deepEqual(uploads.map(wav => wav.length), [64044]);
+  assert.deepEqual(events, [['临时', false], ['云端定稿', true]]);
+});
+
+for (const mode of ['missing', 'init-error', 'inference-error', 'late']) {
+  test('QCLOUD retains final when local preview is ' + mode, async t => {
+    const { RestSTT } = await loadRestSTT();
+    const events = [];
+    const pending = Promise.withResolvers();
+    const stt = new RestSTT('qcloud-stt', 'test', undefined, undefined, {
+      acquireLocalPreview: () => {
+        if (mode === 'missing') return undefined;
+        if (mode === 'init-error') throw new Error('failed');
+        return {
+          isReady: true, release() {},
+          transcribe: async () => {
+            if (mode === 'inference-error') throw new Error('failed');
+            return pending.promise;
+          },
+        };
+      },
+    });
+    stt.uploadAudio = async () => '定稿';
+    stt.on('transcript', e => events.push([e.text, e.isFinal]));
+    stt.start();
+    t.after(() => stt.stop());
+    stt.write(Buffer.alloc(32000, 5));
+    await stt.drainFinals();
+    pending.resolve({ text: '迟到' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(events, [['定稿', true]]);
+  });
+}

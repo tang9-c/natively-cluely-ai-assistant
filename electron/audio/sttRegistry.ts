@@ -11,6 +11,9 @@
  */
 
 import { DoubaoStreamingPreview } from './DoubaoStreamingPreview';
+import { localSttWorkerPool } from './LocalSttWorkerPool';
+import { isSenseVoiceModelCached } from './sensevoice/modelManager';
+import { createSenseVoiceWorkerConfig, LocalSenseVoiceSTT } from './sensevoice/LocalSenseVoiceSTT';
 import { BaseSTT } from './BaseSTT';
 import { GoogleSTT } from './GoogleSTT';
 import { RestSTT, type RestSttProvider } from './RestSTT';
@@ -145,7 +148,12 @@ export const STT_REGISTRY: Record<SttProviderId, RegistryEntry | undefined> = {
     }),
     factory: (key, speaker, extra?: Record<string, string | undefined>) => {
       const speakerSeparationMode = extra?.speakerSeparationMode === 'off' ? 'off' : 'auto';
-      return new RestSTT('qcloud-stt', key, undefined, undefined, { speaker, speakerSeparationMode });
+      return new RestSTT('qcloud-stt', key, undefined, undefined, {
+        speaker, speakerSeparationMode,
+        acquireLocalPreview: () => isSenseVoiceModelCached()
+          ? localSttWorkerPool.acquire(createSenseVoiceWorkerConfig(), speaker === 'user' ? 'mic' : 'system')
+          : undefined,
+      });
     },
   },
 
@@ -172,7 +180,6 @@ export const STT_REGISTRY: Record<SttProviderId, RegistryEntry | undefined> = {
   'local-sensevoice': {
     name: 'LocalSenseVoiceSTT',
     factory: (_key, speaker) => {
-      const { LocalSenseVoiceSTT } = require('./sensevoice/LocalSenseVoiceSTT');
       let termCorrection: SenseVoiceTermCorrectionConfig = { enabled: true, terms: [] };
       try {
         termCorrection = SettingsManager.getInstance().getLocalSenseVoiceTermCorrectionConfig();

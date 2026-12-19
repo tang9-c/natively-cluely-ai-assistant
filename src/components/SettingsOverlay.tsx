@@ -2406,7 +2406,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                                                 id: 'qcloud-stt',
                                                                 label: getSpeechProviderLabel('qcloud-stt'),
                                                                 badge: '已保存',
-                                                                desc: '复用 QCLOUD API Key · 中文优先大模型 · 支持说话人分离',
+                                                                desc: 'QCLOUD 定稿和说话人分离，安装本地 SenseVoice 后可显示临时字幕',
                                                                 color: 'blue',
                                                                 icon: <Cloud size={14} className="text-blue-500" />,
                                                             }] : []),
