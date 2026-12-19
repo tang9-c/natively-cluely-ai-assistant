@@ -10,6 +10,7 @@
  *   - fallback: provider to use when the key is missing (defaults to GoogleSTT)
  */
 
+import { DoubaoStreamingPreview } from './DoubaoStreamingPreview';
 import { BaseSTT } from './BaseSTT';
 import { GoogleSTT } from './GoogleSTT';
 import { RestSTT, type RestSttProvider } from './RestSTT';
@@ -132,7 +133,7 @@ export const STT_REGISTRY: Record<SttProviderId, RegistryEntry | undefined> = {
     }),
     factory: (key, speaker, extra?: Record<string, string | undefined>) => {
       const speakerSeparationMode = extra?.speakerSeparationMode === 'off' ? 'off' : 'auto';
-      return new RestSTT('doubao-auc', key, undefined, undefined, { speaker, speakerSeparationMode });
+      return new RestSTT('doubao-auc', key, undefined, undefined, { speaker, speakerSeparationMode, preview: new DoubaoStreamingPreview() });
     },
   },
 

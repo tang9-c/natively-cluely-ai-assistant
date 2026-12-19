@@ -39,3 +39,22 @@ test('a previous final cannot extinguish the next utterance', async ({ page }) =
   await page.clock.fastForward(4000);
   await expect(indicator).toBeVisible();
 });
+
+test('empty preview clears only the failed channel and leaves no live indicator', async ({ page }) => {
+  await openOverlay(page);
+  const bar = page.locator('.overlay-transcript-surface');
+  const send = (speaker: string, text: string, final = false) =>
+    page.evaluate(item => window.overlayTest.emit('onNativeAudioTranscriptBatch', { items: [item] }),
+      { speaker, text, final });
+  await send('user', 'saved', true);
+  await send('user', 'pending');
+  await send('interviewer', 'other');
+  await expect(bar).toContainText('pending');
+  await send('user', '');
+  await expect(bar).not.toContainText('pending');
+  await expect(bar).toContainText('saved');
+  await expect(bar).toContainText('other');
+  await send('interviewer', '');
+  await expect(bar).not.toContainText('other');
+  await expect(bar.locator('.animate-pulse')).toHaveCount(0);
+});
