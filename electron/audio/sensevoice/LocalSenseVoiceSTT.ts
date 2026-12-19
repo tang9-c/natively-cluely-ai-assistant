@@ -1,3 +1,4 @@
+import { SenseVoicePreview } from './SenseVoicePreview';
 import { BaseSTT, type TranscriptSegment } from '../BaseSTT';
 import {
   LocalSttWorkerPool,
@@ -115,6 +116,8 @@ export class LocalSenseVoiceSTT extends BaseSTT {
   private vad: VadProcessor | null = null;
   private worker: LocalSttWorkerLease | null = null;
   private workerReady = false;
+  private preview?: SenseVoicePreview;
+  private previewVisible = false;
   private taskCounter = 0;
   private pendingAudio: PendingAudioSegment[] = [];
   private pendingAudioByTaskId = new Map<string, PendingAudioSegment>();
@@ -182,7 +185,10 @@ export class LocalSenseVoiceSTT extends BaseSTT {
       numThreads: this.numThreads,
       providerPlan: this.providerPlan,
     });
+    // A rapid restart supersedes any still-draining lease.
+    void this.worker?.release();
     this._isActive = true;
+    this.previewVisible = false;
     this.hardwareDiagnostics = {};
     this.workerReady = false;
     this.pendingAudio = [];
@@ -206,6 +212,12 @@ export class LocalSenseVoiceSTT extends BaseSTT {
     this._isActive = false;
     this.finalize();
     this.vad = null;
+    this.preview = undefined;
+    this.releaseAfterFinals();
+  }
+
+  private releaseAfterFinals(): void {
+    if (this._isActive || this.pendingAudio.length || this.inFlightTasks || this.inFlightAnnotations) return;
     const worker = this.worker;
     this.worker = null;
     this.workerReady = false;
@@ -227,6 +239,13 @@ export class LocalSenseVoiceSTT extends BaseSTT {
       pendingAudio: this.pendingAudio.length,
     });
     segments.forEach(segment => this.dispatchFinal(segment.samples));
+    if (!this.pendingAudio.length && !this.inFlightTasks && !this.inFlightAnnotations) {
+      this.preview?.update(this.vad.openSpeechDurationMs(), () => this.vad?.peekOpenSegment()?.samples,
+        this._languageKey, text => {
+          this.previewVisible = true;
+          this.emit('transcript', { text: this.applyTermCorrection(text), isFinal: false, confidence: 0 });
+        });
+    }
     this.resetGapFlushTimer();
   }
 
@@ -317,6 +336,7 @@ export class LocalSenseVoiceSTT extends BaseSTT {
       providerPlan: this.providerPlan,
     }), this.channelLabel === 'system' ? 'system' : 'mic');
     this.worker = worker;
+    this.preview = new SenseVoicePreview(worker);
     debugLog('worker-spawn', {
       modelId: this.modelId,
       channel: this.channelLabel || '(unset)',
@@ -324,14 +344,17 @@ export class LocalSenseVoiceSTT extends BaseSTT {
     });
 
     worker.on('message', (message) => {
-      void this.handleWorkerMessage(message);
+      if (this.worker !== worker) return;
+      void this.handleWorkerMessage(message).finally(() => this.releaseAfterFinals());
     });
     worker.on('error', (error) => {
+      if (this.worker !== worker) return;
       debugLog('worker-error', { message: error.message });
       this.emit('error', error);
       this.pendingAudio = [];
       this.inFlightTasks = 0;
       this.inFlightAnnotations = 0;
+      this.releaseAfterFinals();
     });
     worker.on('exit', (code) => {
       debugLog('worker-exit', { code, active: this._isActive });
@@ -390,6 +413,7 @@ export class LocalSenseVoiceSTT extends BaseSTT {
           this.flushPendingAudio();
           return;
         }
+        const worker = this.worker;
         this.inFlightAnnotations += 1;
         this.flushPendingAudio();
         const segment: TranscriptSegment = {
@@ -408,9 +432,11 @@ export class LocalSenseVoiceSTT extends BaseSTT {
         } catch {
           // Optional identity failures cannot discard recognized text.
         } finally {
-          this.inFlightAnnotations = Math.max(0, this.inFlightAnnotations - 1);
-          this.completeTranscriptTask(message.taskId, segment, pendingTask.generation);
-          this.flushPendingAudio();
+          if (worker === this.worker) {
+            this.inFlightAnnotations = Math.max(0, this.inFlightAnnotations - 1);
+            this.completeTranscriptTask(message.taskId, segment, pendingTask.generation);
+            this.flushPendingAudio();
+          }
         }
       } else {
         this.pendingAudioByTaskId.delete(message.taskId);
@@ -453,7 +479,10 @@ export class LocalSenseVoiceSTT extends BaseSTT {
       if (completed.segment) {
         completed.segment.text = this.applyTermCorrection(completed.segment.text);
         this.emit('transcript', completed.segment);
+      } else if (this.previewVisible && this._isActive) {
+        this.emit('transcript', { text: '', isFinal: false, confidence: 0 });
       }
+      this.previewVisible = false;
     }
   }
 
@@ -476,6 +505,7 @@ export class LocalSenseVoiceSTT extends BaseSTT {
 
   private dispatchFinal(samples: Float32Array): void {
     if (samples.length === 0) return;
+    this.preview?.reset();
     debugLog('queue-final', {
       sampleCount: samples.length,
       pendingBefore: this.pendingAudio.length,

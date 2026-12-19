@@ -178,6 +178,10 @@ export class VadProcessor {
     return seg;
   }
 
+  openSpeechDurationMs(): number {
+    return this.inSpeech && this.speechFrameCount >= this.minSpeechFrames ? this.speechDurationMs : 0;
+  }
+
   isInSpeech(): boolean {
     return this.inSpeech;
   }
