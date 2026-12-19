@@ -19,6 +19,7 @@ import {
     QCLOUD_STT_QUERY_ENDPOINT,
     QCLOUD_STT_SUBMIT_ENDPOINT,
 } from '../llm/QCloudLlmConstants';
+import type { DoubaoStreamingPreview } from './DoubaoStreamingPreview';
 import { BaseSTT } from './BaseSTT';
 import {
     extractDoubaoAucTranscript,
@@ -35,6 +36,7 @@ export type RestSttProvider = 'groq' | 'openai' | 'elevenlabs' | 'azure' | 'ibmw
 export type SpeakerSeparationMode = 'auto' | 'off';
 
 interface RestSttOptions {
+    preview?: DoubaoStreamingPreview;
     speakerSeparationMode?: SpeakerSeparationMode;
     enableDdc?: boolean;
     speaker?: 'interviewer' | 'user';
@@ -293,6 +295,10 @@ export class RestSTT extends BaseSTT {
     private flushPending = false;  // Bug #2 fix: queue flush when upload in progress
     private currentUploadPromise: Promise<void> | null = null;
     private segmentSequence = 0;
+    private generation = 0;
+    private previewOffset = 0;
+    private previewBytes = 0;
+    private previewText = '';
     private previousTranscriptTail = '';
 
     // Audio config (must match SystemAudioCapture output)
@@ -316,6 +322,7 @@ export class RestSTT extends BaseSTT {
      * Update API key (e.g., when user saves a new key)
      */
     setApiKey(apiKey: string): void {
+        if (this.apiKey !== apiKey) this.options.preview?.finish();
         this.apiKey = apiKey;
         this.config = PROVIDER_CONFIGS[this.provider](apiKey, this.region, this._languageKey, this.options);
         console.log(`[RestSTT] API key updated for ${this.provider}`);
@@ -363,6 +370,9 @@ export class RestSTT extends BaseSTT {
 
         console.log(`[RestSTT] Starting (${this.provider})...`);
         this._isActive = true;
+        this.generation++;
+        this.resetPreview();
+        this.flushPending = false;
         this.chunks = [];
         this.totalBufferedBytes = 0;
 
@@ -382,6 +392,7 @@ export class RestSTT extends BaseSTT {
 
         console.log(`[RestSTT] Stopping (${this.provider})...`);
         this._isActive = false;
+        this.options.preview?.finish();
 
         if (this.safetyNetTimer) {
             clearInterval(this.safetyNetTimer);
@@ -399,6 +410,37 @@ export class RestSTT extends BaseSTT {
         if (!this._isActive) return;
         this.chunks.push(audioData);
         this.totalBufferedBytes += audioData.length;
+
+        const preview = this.options.preview;
+        if (!preview) return;
+        this.previewBytes += audioData.length;
+        if (this.totalBufferedBytes < MIN_BUFFER_BYTES ||
+            this.calculatePcmDurationMs(this.previewBytes, this._sampleRate, this._numChannels) < 200) return;
+
+        const raw = Buffer.concat(this.chunks.slice(this.previewOffset));
+        this.previewOffset = this.chunks.length;
+        this.previewBytes = 0;
+        // Keep pauses once speech starts so SAUC sees natural word boundaries.
+        if (!preview.active && this.isSilent(raw)) return;
+        const pcm = this._sampleRate === 16000 && this._numChannels === 1 ? raw : this.resampleTo16kHz(raw);
+        preview.write(this.apiKey.trim(), pcm, text => this.updatePreview(text));
+    }
+
+    private updatePreview(text: string): void {
+        if (!this._isActive || text === this.previewText) return;
+        this.previewText = text;
+        this.emitPreview(text);
+    }
+
+    private emitPreview(text: string): void {
+        this.emit('transcript', { text, isFinal: false, confidence: 0 });
+    }
+
+    private resetPreview(): void {
+        this.options.preview?.finish();
+        this.previewOffset = 0;
+        this.previewBytes = 0;
+        this.previewText = '';
     }
 
     /**
@@ -478,6 +520,9 @@ export class RestSTT extends BaseSTT {
             }, SAFETY_NET_INTERVAL_MS);
         }
 
+        const generation = this.generation;
+        const hadPreview = !!this.previewText;
+        this.resetPreview();
         // Grab current buffer and reset
         const currentChunks = this.chunks;
         this.chunks = [];
@@ -499,6 +544,7 @@ export class RestSTT extends BaseSTT {
         const level = this.measurePcm16Level(rawPcm);
         const silenceThreshold = this.getSilenceRmsThreshold();
         if (level.rms < silenceThreshold) {
+            if (hadPreview) this.emitPreview('');
             console.log(`[RestSTT] Skipping silent buffer`, {
                 provider: this.provider,
                 speaker: this.options.speaker,
@@ -525,9 +571,11 @@ export class RestSTT extends BaseSTT {
         const wavBuffer = this.addWavHeader(pcm16k, TARGET_RATE);
 
         this.isUploading = true;
+        let emittedFinal = false;
         const uploadStartedAt = Date.now();
         const uploadPromise = (async () => {
             const transcript = await this.uploadAudio(wavBuffer);
+            if (generation !== this.generation) return;
             const uploadCompletedAt = Date.now();
             const outputText = this.extractOutputTextForDiagnostics(transcript);
             this.emitQualityDiagnostic({
@@ -547,9 +595,10 @@ export class RestSTT extends BaseSTT {
                 duplicateBoundaryDetected: this.detectDuplicateBoundary(outputText),
                 status: 'completed',
             });
-            await this.emitUploadResult(transcript, pcm16k);
+            emittedFinal = await this.emitUploadResult(transcript, pcm16k, generation);
         })()
             .catch(err => {
+                if (generation !== this.generation) return;
                 this.emitQualityDiagnostic({
                     provider: this.provider,
                     speaker: this.options.speaker || 'interviewer',
@@ -577,6 +626,13 @@ export class RestSTT extends BaseSTT {
                 this.isUploading = false;
                 if (this.currentUploadPromise === uploadPromise) {
                     this.currentUploadPromise = null;
+                }
+
+                // A final replaces the same channel's partial in the renderer.
+                // Restore a newer preview, or clear a failed/empty segment.
+                if (generation === this.generation && this._isActive) {
+                    if (emittedFinal && this.previewText) this.emitPreview(this.previewText);
+                    if (!emittedFinal && hadPreview && !this.previewText) this.emitPreview('');
                 }
 
                 // Bug #2 fix: if a flush was requested while we were uploading, process it now
@@ -645,22 +701,25 @@ export class RestSTT extends BaseSTT {
     private async emitUploadResult(
         transcript: string | DoubaoAucTranscriptionResult,
         pcm16k: Buffer,
-    ): Promise<void> {
+        generation = this.generation,
+    ): Promise<boolean> {
         if (typeof transcript === 'string') {
             if (transcript && transcript.trim().length > 0) {
                 console.log(`[RestSTT] Transcript received`, { length: transcript.trim().length });
                 const speakerVerification = await this.speakerVerificationAnnotator?.annotate(buffer16ToFloat32(pcm16k));
+                if (generation !== this.generation) return false;
                 this.emit('transcript', {
                     text: transcript.trim(),
                     isFinal: true,
                     confidence: 1.0,
                     ...(speakerVerification ? { speakerVerification } : {}),
                 });
+                return true;
             }
-            return;
+            return false;
         }
 
-        if (!transcript || !Array.isArray(transcript.utterances)) return;
+        if (!transcript || !Array.isArray(transcript.utterances)) return false;
         const aligned = this.diarizationAligner.align({
             utterances: transcript.utterances,
             emitAfterMs: 0,
@@ -674,6 +733,7 @@ export class RestSTT extends BaseSTT {
                 return { utterance, speakerVerification };
             }));
 
+        if (generation !== this.generation) return false;
         for (const { utterance, speakerVerification } of annotatedUtterances) {
             const diarizationMetadata = utterance.providerSpeakerId && utterance.speakerId && utterance.speakerLabel
                 ? {
@@ -703,6 +763,7 @@ export class RestSTT extends BaseSTT {
                 ...emotionMetadata,
             });
         }
+        return annotatedUtterances.length > 0;
     }
 
     private slicePcm16kByTime(pcm16k: Buffer, startMs?: number, endMs?: number): Float32Array {

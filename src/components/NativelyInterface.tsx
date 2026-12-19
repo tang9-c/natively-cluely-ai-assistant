@@ -2040,6 +2040,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
             continue; // Safety check for any other speaker types
           }
 
+          if (!transcript.final && !transcript.text.trim()) {
+            rollingItems.push(transcript);
+            continue;
+          }
           setSttNotConfigured(false);
           if (transcript.speaker === 'user') {
             setHasUserTranscript(true);
@@ -2065,6 +2069,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
             const retained = items.filter(item =>
               item.final ? !id || item.segmentId !== id : item.speaker !== transcript.speaker,
             );
+            if (!transcript.final && !transcript.text.trim()) return retained;
             return [...retained, normalized].slice(-120);
           }, previous));
         }

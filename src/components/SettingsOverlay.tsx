@@ -2410,7 +2410,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({ isOpen, onClose, init
                                                                 color: 'blue',
                                                                 icon: <Cloud size={14} className="text-blue-500" />,
                                                             }] : []),
-                                                            { id: 'doubao-auc', label: getSpeechProviderLabel('doubao-auc'), badge: hasStoredDoubaoKey ? '已保存' : null, desc: '复用 Doubao API Key；AUC 大模型，支持说话人分离', color: 'orange', icon: <Mic size={14} /> },
+                                                            { id: 'doubao-auc', label: getSpeechProviderLabel('doubao-auc'), badge: hasStoredDoubaoKey ? '已保存' : null, desc: 'AUC 定稿和说话人分离，临时字幕使用另计费的 SAUC，未开通时仅定稿', color: 'orange', icon: <Mic size={14} /> },
                                                             { id: 'local-sensevoice', label: getSpeechProviderLabel('local-sensevoice'), badge: null, desc: '中文优先的本地语音转写', color: 'green', icon: <Cpu size={14} /> },
                                                         ]}
                                                     />

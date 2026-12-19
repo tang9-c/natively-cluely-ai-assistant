@@ -128,7 +128,7 @@ export const STT_PROVIDERS: Record<SttProviderId, SttProviderConfig> = {
     'doubao-auc': {
         id: 'doubao-auc',
         name: 'Doubao AUC (BigModel)',
-        description: 'Doubao AUC BigModel API via ByteDance OpenSpeech (Base64 audio upload)',
+        description: 'Doubao AUC finals with separately metered SAUC streaming previews',
         endpoint: 'https://openspeech.bytedance.com/api/v3/auc/bigmodel',
         model: 'volc.seedasr.auc',
         uploadType: 'multipart',
