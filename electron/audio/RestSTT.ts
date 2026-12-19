@@ -19,6 +19,8 @@ import {
     QCLOUD_STT_QUERY_ENDPOINT,
     QCLOUD_STT_SUBMIT_ENDPOINT,
 } from '../llm/QCloudLlmConstants';
+import { SenseVoicePreview } from './sensevoice/SenseVoicePreview';
+import type { LocalSttWorkerLease } from './LocalSttWorkerPool';
 import type { DoubaoStreamingPreview } from './DoubaoStreamingPreview';
 import { BaseSTT } from './BaseSTT';
 import {
@@ -37,6 +39,7 @@ export type SpeakerSeparationMode = 'auto' | 'off';
 
 interface RestSttOptions {
     preview?: DoubaoStreamingPreview;
+    acquireLocalPreview?: () => LocalSttWorkerLease | undefined;
     speakerSeparationMode?: SpeakerSeparationMode;
     enableDdc?: boolean;
     speaker?: 'interviewer' | 'user';
@@ -296,6 +299,8 @@ export class RestSTT extends BaseSTT {
     private currentUploadPromise: Promise<void> | null = null;
     private segmentSequence = 0;
     private generation = 0;
+    private localPreviewWorker?: LocalSttWorkerLease;
+    private localPreview?: SenseVoicePreview;
     private previewOffset = 0;
     private previewBytes = 0;
     private previewText = '';
@@ -372,6 +377,14 @@ export class RestSTT extends BaseSTT {
         this._isActive = true;
         this.generation++;
         this.resetPreview();
+        if (this.options.acquireLocalPreview) {
+            try {
+                this.localPreviewWorker = this.options.acquireLocalPreview();
+                if (this.localPreviewWorker) this.localPreview = new SenseVoicePreview(this.localPreviewWorker);
+            } catch {
+                console.warn('[RestSTT] Local preview unavailable, continuing with QCLOUD finals');
+            }
+        }
         this.flushPending = false;
         this.chunks = [];
         this.totalBufferedBytes = 0;
@@ -393,6 +406,10 @@ export class RestSTT extends BaseSTT {
         console.log(`[RestSTT] Stopping (${this.provider})...`);
         this._isActive = false;
         this.options.preview?.finish();
+        this.localPreview?.reset();
+        this.localPreview = undefined;
+        void this.localPreviewWorker?.release();
+        this.localPreviewWorker = undefined;
 
         if (this.safetyNetTimer) {
             clearInterval(this.safetyNetTimer);
@@ -411,6 +428,17 @@ export class RestSTT extends BaseSTT {
         this.chunks.push(audioData);
         this.totalBufferedBytes += audioData.length;
 
+        if (this.localPreview) {
+            const duration = this.calculatePcmDurationMs(this.totalBufferedBytes, this._sampleRate, this._numChannels);
+            if (duration <= SAFETY_NET_INTERVAL_MS) {
+                this.localPreview.update(duration, () => {
+                    const raw = Buffer.concat(this.chunks);
+                    if (this.isSilent(raw)) return undefined;
+                    return buffer16ToFloat32(this.resampleTo16kHz(raw));
+                }, this._languageKey, text => this.updatePreview(text));
+            }
+            return;
+        }
         const preview = this.options.preview;
         if (!preview) return;
         this.previewBytes += audioData.length;
@@ -437,6 +465,7 @@ export class RestSTT extends BaseSTT {
     }
 
     private resetPreview(): void {
+        this.localPreview?.reset();
         this.options.preview?.finish();
         this.previewOffset = 0;
         this.previewBytes = 0;
