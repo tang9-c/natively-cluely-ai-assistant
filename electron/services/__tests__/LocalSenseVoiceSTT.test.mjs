@@ -679,3 +679,90 @@ test('term config is read at actual emission after asynchronous identity annotat
  config={...config,enabled:false};stt.dispatchFinal(new Float32Array(1600).fill(.1));worker.completeNext('讨论星州接口。');await stt.drainFinals(1000);
  assert.equal(events[1].text,'讨论星州接口。');assert.equal(events[0].text,'讨论星舟接口。');
 });
+
+test('SenseVoice previews open speech without consuming samples or duplicating finals', async t => {
+  const { LocalSenseVoiceSTT } = await loadLocalSenseVoiceSTT();
+  const worker = new ControlledSenseVoiceWorker();
+  const stt = new LocalSenseVoiceSTT({ workerFactory: () => worker });
+  const events = [];
+  stt.on('transcript', e => events.push([e.text, e.isFinal]));
+  stt.start();
+  t.after(() => stt.stop());
+  await sleep(0);
+  stt.write(loudPcm(33600));
+  worker.completeNext('<|zh|><|HAPPY|>项目');
+  await sleep(0);
+  assert.deepEqual(events, [['项目', false]]);
+  stt.write(loudPcm(33600));
+  worker.completeNext('项目');
+  await sleep(0);
+  stt.write(loudPcm(33600));
+  worker.completeNext('项目启动');
+  await sleep(0);
+  stt.finalize();
+  worker.completeNext('项目启动。');
+  await stt.drainFinals();
+  assert.deepEqual(worker.transcribedSampleCounts, [16800, 33600, 50400, 50400]);
+  assert.deepEqual(events, [['项目', false], ['项目启动', false], ['项目启动。', true]]);
+});
+
+test('SenseVoice drops in-flight preview at VAD close and prioritizes the final', async t => {
+  const { LocalSenseVoiceSTT } = await loadLocalSenseVoiceSTT();
+  const worker = new ControlledSenseVoiceWorker();
+  const stt = new LocalSenseVoiceSTT({ workerFactory: () => worker });
+  const events = [];
+  stt.on('transcript', e => events.push([e.text, e.isFinal]));
+  stt.start();
+  t.after(() => stt.stop());
+  await sleep(0);
+  stt.write(loudPcm(33600));
+  stt.write(loudPcm(33600));
+  stt.write(Buffer.alloc(32000));
+  worker.completeNext('过期');
+  await sleep(0);
+  worker.completeNext('定稿');
+  await stt.drainFinals();
+  assert.equal(worker.transcribedSampleCounts.length, 2);
+  assert.deepEqual(events, [['定稿', true]]);
+});
+
+test('SenseVoice suppresses silence and hallucinations and clears a rejected final', async t => {
+  const { LocalSenseVoiceSTT } = await loadLocalSenseVoiceSTT();
+  const worker = new ControlledSenseVoiceWorker();
+  const stt = new LocalSenseVoiceSTT({ workerFactory: () => worker });
+  stt.setRecognitionLanguage('chinese');
+  const events = [];
+  stt.on('transcript', e => events.push([e.text, e.isFinal]));
+  stt.start();
+  t.after(() => stt.stop());
+  await sleep(0);
+  stt.write(Buffer.alloc(33600));
+  assert.equal(worker.pending.length, 0);
+  stt.write(loudPcm(33600));
+  worker.completeNext('<|en|>thanks.');
+  await sleep(0);
+  stt.write(loudPcm(33600));
+  worker.completeNext('预览');
+  await sleep(0);
+  stt.finalize();
+  worker.completeNext('');
+  await stt.drainFinals();
+  assert.deepEqual(events, [['预览', false], ['', false]]);
+});
+
+test('SenseVoice ignores a preview returned after stopping while draining the accepted final', async () => {
+  const { LocalSenseVoiceSTT } = await loadLocalSenseVoiceSTT();
+  const worker = new ControlledSenseVoiceWorker();
+  const stt = new LocalSenseVoiceSTT({ workerFactory: () => worker });
+  const events = [];
+  stt.on('transcript', e => events.push([e.text, e.isFinal]));
+  stt.start();
+  await sleep(0);
+  stt.write(loudPcm(33600));
+  stt.stop();
+  worker.completeNext('过期预览');
+  await sleep(0);
+  worker.completeNext('保留定稿');
+  await sleep(0);
+  assert.deepEqual(events, [['保留定稿', true]]);
+});
