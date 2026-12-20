@@ -1,5 +1,13 @@
 # Changelog
 
+## [2.7.33] - 2026-12-19
+
+### Fixed
+
+- Windows now looks up the previous installer's blockmap using its published GitHub tag. This avoids unnecessary full downloads when two releases have different commit suffixes.
+- Windows fetches release notes using the full update tag and clears stale notes when the new version's notes are unavailable.
+- The update dialog now shows Chinese summaries, section headings, table rows and notices, including summaries without a list of changes.
+
 ## [2.7.32] - 2026-12-16
 
 ### Added

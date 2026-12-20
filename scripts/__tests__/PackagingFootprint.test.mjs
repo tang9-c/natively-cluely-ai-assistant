@@ -60,6 +60,8 @@ test('production dependency metadata excludes development-only packages', () => 
     assert.equal(pkg.dependencies?.[packageName], undefined, `${packageName} must not be a production dependency`);
     assert.ok(pkg.devDependencies?.[packageName], `${packageName} should remain available for development`);
   }
+  assert.ok(pkg.dependencies?.docx, 'meeting DOCX export requires docx in the Electron main process');
+  assert.equal(pkg.dependencies?.jspdf, undefined, 'unused jspdf must not be packaged');
   assert.equal(pkg.dependencies?.sqlite3, undefined, 'unused sqlite3 must not be packaged');
   assert.equal(pkg.dependencies?.['@elevenlabs/client'], undefined, 'unused ElevenLabs client must not be packaged');
   assert.equal(pkg.dependencies?.['@elevenlabs/elevenlabs-js'], undefined, 'unused ElevenLabs SDK must not be packaged');
@@ -74,7 +76,6 @@ test('renderer dependencies are build-time inputs rather than packaged runtime d
     'class-variance-authority',
     'clsx',
     'framer-motion',
-    'jspdf',
     'katex',
     'liquid-glass-react',
     'lucide-react',
