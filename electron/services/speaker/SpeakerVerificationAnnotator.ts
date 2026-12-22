@@ -35,7 +35,6 @@ export class SpeakerVerificationAnnotator {
 
   async annotate(samples16k: Float32Array, acceptedGeneration = this.getGenerationToken()): Promise<SpeakerVerificationMetadata | undefined> {
     if (this.options.getMode() !== 'local' || acceptedGeneration !== this.getGenerationToken()) return undefined;
-    const generation = this.options.getGeneration?.();
     if (!measureAudioQuality(samples16k, undefined, { durationKind: 'verification' }).ok) {
       try {
         this.options.service.recordLowQuality?.();
@@ -64,6 +63,7 @@ export class SpeakerVerificationAnnotator {
     } finally {
       clearTimeout(timeout);
     }
+    if (acceptedGeneration !== this.getGenerationToken()) return undefined;
     if (!result) {
       try {
         this.options.service.recordTimeout?.();
@@ -73,7 +73,6 @@ export class SpeakerVerificationAnnotator {
       }
       return undefined;
     }
-    if (this.options.getMode() !== 'local' || generation !== this.options.getGeneration?.()) return undefined;
     return result.status === 'verified' ? result.speakerVerification : undefined;
   }
 }

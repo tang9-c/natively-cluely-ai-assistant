@@ -485,3 +485,30 @@ test('extractor worker failure is surfaced as a model error without crashing the
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('re-enrollment resets health and ignores late results from the old profile', async t => {
+  const { SpeakerProfileStore } = await import('../../../dist-electron/electron/services/speaker/SpeakerProfileStore.js');
+  const { SpeakerVerificationService } = await import('../../../dist-electron/electron/services/speaker/SpeakerVerificationService.js');
+  const { db, dir } = createDb();
+  t.after(() => {
+    db.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  const store = new SpeakerProfileStore({ getDb: () => db });
+  const profile = {
+    embedding: new Float32Array([1, 0]), embeddingDim: 2,
+    extractorModel: 'test', extractorVersion: 'v1', threshold: 0.72, sampleCount: 3,
+  };
+  store.saveMeProfile({ ...profile, nowMs: 100 });
+  store.recordVerificationStat({ outcome: 'near_threshold_non_me' });
+  assert.equal(store.getStatus('local').health.state, 'degraded');
+  const service = new SpeakerVerificationService({ store, extractor: { extract: async () => profile.embedding } });
+  const pending = service.verify(new Float32Array(32000).fill(0.2));
+  store.saveMeProfile({ ...profile, nowMs: 200 });
+  await pending;
+  const status = store.getStatus('local');
+  assert.equal(status.enrolledAt, 200);
+  assert.equal(status.health.state, 'ready');
+  assert.equal(status.stats.totalVerifications, 0);
+  assert.equal(status.stats.nearThresholdNonMeCount, 0);
+});

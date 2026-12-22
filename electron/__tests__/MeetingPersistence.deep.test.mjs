@@ -134,6 +134,34 @@ function setRetention(value) {
   return () => { sm.get = original; };
 }
 
+test('summary uses corrected identities while saved audio channels stay unchanged', async t => {
+  const db = DatabaseManager.getInstance();
+  const session = buildMockSession({ metadata: { title: '声纹归属' } });
+  session._transcript[0].speakerIdentityCorrection = { identity: 'other', source: 'user', correctedAt: 1 };
+  session._transcript[2].speaker = 'interviewer';
+  session._transcript[2].speakerVerification = {
+    provider: 'local-speaker-verification', profileId: 'me', isMe: true, confidence: 0.94, threshold: 0.72,
+  };
+  let summaryContext;
+  const persistence = new MeetingPersistence(session, {
+    async generateMeetingSummary(_prompt, context) {
+      if (context.includes('Hello there')) summaryContext ??= context;
+      return JSON.stringify({ overview: '测试摘要', keyPoints: ['要点'], actionItems: [] });
+    },
+  });
+  const id = await persistence.stopMeeting();
+  t.after(() => db.deleteMeeting(id));
+  const saved = await waitFor(() => {
+    const meeting = db.getMeetingDetails(id);
+    return meeting?.isProcessed && meeting;
+  });
+  assert.ok(saved);
+  assert.equal(saved.transcript[0].speaker, 'user');
+  assert.equal(saved.transcript[2].speaker, 'interviewer');
+  assert.match(summaryContext, /\[其他参会者\]: Hello there/);
+  assert.match(summaryContext, /\[ME\]: How are you/);
+});
+
 test('a failed summary can be retried from the saved transcript without overwriting manual edits', async t => {
   const db = DatabaseManager.getInstance();
   const session = buildMockSession({ metadata: { title: '原会议标题' }, usage: [{

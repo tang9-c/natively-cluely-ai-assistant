@@ -159,6 +159,8 @@ export class SherpaSpeakerEmbeddingExtractor implements SpeakerEmbeddingExtracto
   dim: number;
   private readonly modelFile: string;
   private worker: ChildProcess | null = null;
+  // A caller's 200 ms budget is independent of the shared process making progress.
+  private workerStallTimer?: NodeJS.Timeout;
   private nextRequestId = 1;
   private disposed = false;
   private readonly pendingWorkerRequests = new Map<number, {
@@ -208,10 +210,14 @@ export class SherpaSpeakerEmbeddingExtractor implements SpeakerEmbeddingExtracto
       embedding?: number[];
       error?: string;
     }) => {
-      if (typeof message.requestId !== 'number') return;
+      if (this.worker !== worker || typeof message.requestId !== 'number') return;
+      // Late replies from cancelled requests still indicate a healthy worker.
+      clearTimeout(this.workerStallTimer);
+      this.workerStallTimer = undefined;
       const pending = this.pendingWorkerRequests.get(message.requestId);
-      if (!pending) return;
       this.pendingWorkerRequests.delete(message.requestId);
+      if (this.pendingWorkerRequests.size) this.watchWorker(worker);
+      if (!pending) return;
       if (message.error) {
         pending.reject(new Error(message.error));
         return;
@@ -243,18 +249,21 @@ export class SherpaSpeakerEmbeddingExtractor implements SpeakerEmbeddingExtracto
       this.worker = null;
     };
     worker.on('error', (error) => rejectAll(error, worker));
-    worker.on('exit', (code, signal) => {
-      if (this.worker !== worker) {
-        return;
-      }
-      if (this.pendingWorkerRequests.size > 0 || code !== 0 || signal) {
-        rejectAll(new Error(signal ? 'speaker_embedding_worker_signaled' : 'speaker_embedding_worker_exited'), worker);
-        return;
-      }
-      this.worker = null;
+    worker.on('exit', (_code, signal) => {
+      rejectAll(new Error(signal ? 'speaker_embedding_worker_signaled' : 'speaker_embedding_worker_exited'), worker);
     });
     this.worker = worker;
     return worker;
+  }
+
+  private watchWorker(worker: ChildProcess): void {
+    if (this.workerStallTimer) return;
+    this.workerStallTimer = setTimeout(() => {
+      if (this.worker !== worker) return;
+      this.rejectPendingWorkerRequests(new Error('speaker_embedding_worker_stalled'));
+      this.worker = null;
+      worker.kill();
+    }, 30_000);
   }
 
   private computeEmbeddingInWorker(
@@ -271,11 +280,6 @@ export class SherpaSpeakerEmbeddingExtractor implements SpeakerEmbeddingExtracto
       }
       const abortListener = () => {
         this.pendingWorkerRequests.delete(requestId);
-        if (this.worker === worker) {
-          this.rejectPendingWorkerRequests(new Error('speaker_embedding_worker_aborted'));
-          this.worker = null;
-          worker.kill();
-        }
         reject(new Error('speaker_embedding_request_aborted'));
       };
       const cleanup = () => {
@@ -293,7 +297,8 @@ export class SherpaSpeakerEmbeddingExtractor implements SpeakerEmbeddingExtracto
       });
       options.signal?.addEventListener('abort', abortListener, { once: true });
       try {
-        worker.send?.({ requestId, samples: Array.from(samplesCopy) });
+        worker.send({ requestId, samples: Array.from(samplesCopy) });
+        this.watchWorker(worker);
       } catch (error: any) {
         cleanup();
         this.pendingWorkerRequests.delete(requestId);
@@ -303,6 +308,8 @@ export class SherpaSpeakerEmbeddingExtractor implements SpeakerEmbeddingExtracto
   }
 
   private rejectPendingWorkerRequests(error: Error): void {
+    clearTimeout(this.workerStallTimer);
+    this.workerStallTimer = undefined;
     for (const pending of this.pendingWorkerRequests.values()) {
       pending.reject(error);
     }

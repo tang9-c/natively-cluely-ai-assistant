@@ -8,7 +8,7 @@ import type { SpeakerProfileStore } from './SpeakerProfileStore';
 
 export interface SpeakerVerificationServiceOptions {
   store: Pick<SpeakerProfileStore, 'getMeProfile'>
-    & Partial<Pick<SpeakerProfileStore, 'recordVerificationStat' | 'recordVerification'>>;
+    & Partial<Pick<SpeakerProfileStore, 'recordVerificationStat' | 'recordVerification' | 'getGeneration'>>;
   extractor: SpeakerEmbeddingExtractorLike;
 }
 
@@ -27,6 +27,7 @@ export class SpeakerVerificationService {
   ): Promise<SpeakerVerificationResult> {
     const profile = this.options.store.getMeProfile();
     if (!profile) return { status: 'not_enrolled' };
+    const generation = this.options.store.getGeneration?.();
     const startedAt = Date.now();
 
     const quality = measureAudioQuality(samples16k, undefined, { durationKind: 'verification' });
@@ -37,6 +38,7 @@ export class SpeakerVerificationService {
 
     try {
       const embedding = normalizeL2(await this.options.extractor.extract(samples16k, { signal: requestOptions.signal }));
+      if (generation !== this.options.store.getGeneration?.()) return { status: 'disabled' };
       const confidence = cosineSimilarity(embedding, profile.embedding);
       const isMe = confidence >= profile.threshold;
       const outcome = isMe
@@ -56,6 +58,7 @@ export class SpeakerVerificationService {
         },
       };
     } catch (error: any) {
+      if (generation !== this.options.store.getGeneration?.()) return { status: 'disabled' };
       this.recordStat('error', startedAt, 'speaker_verification_failed', requestOptions.signal);
       return {
         status: 'error',

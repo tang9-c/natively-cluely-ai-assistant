@@ -506,8 +506,10 @@ describe('SpeakerContextPolicy', () => {
     assert.match(trackerSource, /getFullTranscript\(\): TranscriptSegment\[\] \{\s*return this\.fullTranscript;/);
     assert.match(trackerSource, /getEffectiveFullTranscript\(\): TranscriptSegment\[\]/);
     assert.match(persistenceSource, /transcript: \[\.\.\.this\.session\.getFullTranscript\(\)\]/);
-    assert.match(persistenceSource, /effectiveTranscript: \[\.\.\.this\.session\.getEffectiveFullTranscript\(\)\]/);
-    assert.match(persistenceSource, /const analysisTranscript = data\.effectiveTranscript \?\? data\.transcript/);
+    assert.match(persistenceSource, /const saved = db\.getMeetingDetails\(meetingId,/);
+    assert.match(persistenceSource, /const latestTranscript = \(saved\.transcript \?\? \[\]\)/);
+    assert.match(persistenceSource, /const analysisTranscript = latestTranscript\.map\(segment => \(\{ \.\.\.segment, speaker: resolveEffectiveSpeaker\(segment\)/);
+    assert.match(persistenceSource, /transcript: analysisTranscript,/);
     assert.match(managerSource, /finally \{\s*this\.session\.clearSpeakerVerificationOverrides\(\);/);
   });
 });

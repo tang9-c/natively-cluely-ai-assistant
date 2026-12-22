@@ -30,11 +30,34 @@ test('main forwards speakerVerification without changing channel speaker semanti
   assert.doesNotMatch(main, /speaker:\s*segment\.speakerVerification/);
 });
 
-test('RestSTT annotates final transcripts using the uploaded 16k PCM buffer', () => {
-  const rest = read('electron/audio/RestSTT.ts');
-  assert.match(rest, /emitUploadResult\(transcript, pcm16k\)/);
-  assert.match(rest, /speakerVerificationAnnotator/);
-  assert.match(rest, /slicePcm16kByTime/);
+test('RestSTT verifies the uploaded 16k PCM only under the profile active when buffering began', async t => {
+  const { RestSTT } = await import('../../../dist-electron/electron/audio/RestSTT.js');
+  const { SpeakerVerificationAnnotator } = await import('../../../dist-electron/electron/services/speaker/SpeakerVerificationAnnotator.js');
+  const stt = new RestSTT('groq', 'test');
+  const finals = [];
+  const lengths = [];
+  let generation = 1;
+  stt.setSpeakerVerificationAnnotator(new SpeakerVerificationAnnotator({
+    getMode: () => 'local',
+    getGeneration: () => generation,
+    service: { verify: async samples => {
+      lengths.push(samples.length);
+      return { status: 'verified', speakerVerification: { isMe: true } };
+    } },
+  }));
+  stt.on('transcript', segment => finals.push(segment));
+  stt.uploadAudio = async () => '测试';
+  stt.setSampleRate(48000);
+  stt.start();
+  t.after(() => stt.stop());
+  const pcm = Buffer.alloc(48000 * 2 * 2, 32);
+  stt.write(pcm);
+  generation++;
+  await stt.flushAndUpload('speech-ended');
+  stt.write(pcm);
+  await stt.flushAndUpload('speech-ended');
+  assert.deepEqual(lengths, [32000]);
+  assert.deepEqual(finals.map(item => item.speakerVerification?.isMe), [undefined, true]);
 });
 
 test('LocalSenseVoiceSTT attaches bounded final VAD speaker verification metadata', () => {

@@ -477,3 +477,22 @@ test('annotator rejects pending evidence across pause-resume or profile generati
   finish({status:'verified',speakerVerification:{provider:'local-speaker-verification',profileId:'me',isMe:true,confidence:1,threshold:0.72}});
   assert.equal(await pending,undefined);
 });
+
+test('a timeout from a replaced profile does not degrade the new enrollment', async () => {
+  const { SpeakerVerificationAnnotator } = await import('../../../dist-electron/electron/services/speaker/SpeakerVerificationAnnotator.js');
+  let generation = 1;
+  let timeouts = 0;
+  const annotator = new SpeakerVerificationAnnotator({
+    getMode: () => 'local',
+    getGeneration: () => generation,
+    timeoutMs: 5,
+    service: {
+      verify: () => new Promise(() => {}),
+      recordTimeout: () => { timeouts++; },
+    },
+  });
+  const pending = annotator.annotate(loudSamples(2));
+  generation++;
+  assert.equal(await pending, undefined);
+  assert.equal(timeouts, 0);
+});

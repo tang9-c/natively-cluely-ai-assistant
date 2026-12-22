@@ -304,3 +304,46 @@ test('shared speaker embedding extractor reuses the same model instance until mo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+async function createTestExtractor(t) {
+  const { SherpaSpeakerEmbeddingExtractor } = await import('../../../dist-electron/electron/services/speaker/SpeakerEmbeddingExtractor.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'speaker-abort-'));
+  const original = process.env.SPEAKER_EMBEDDING_WORKER_FILE;
+  const worker = path.join(dir, 'worker.cjs');
+  fs.writeFileSync(worker, `
+    process.on('message', ({ requestId, samples }) => {
+      if (samples.length) process.send({ requestId, embedding: [requestId] });
+    });
+  `);
+  process.env.SPEAKER_EMBEDDING_WORKER_FILE = worker;
+  const extractor = new SherpaSpeakerEmbeddingExtractor({ modelFile: 'test.onnx' });
+  t.after(() => {
+    extractor.dispose();
+    if (original === undefined) delete process.env.SPEAKER_EMBEDDING_WORKER_FILE;
+    else process.env.SPEAKER_EMBEDDING_WORKER_FILE = original;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  return extractor;
+}
+
+test('aborting one embedding leaves concurrent requests on the same worker alive', async t => {
+  const extractor = await createTestExtractor(t);
+  const controller = new AbortController();
+  const first = extractor.extract(new Float32Array(16), { signal: controller.signal });
+  const second = extractor.extract(new Float32Array(16));
+  controller.abort();
+  await Promise.all([
+    assert.rejects(first, /request_aborted/),
+    second.then(result => assert.deepEqual([...result], [2])),
+  ]);
+});
+
+test('an unresponsive embedding worker is replaced after a separate stall deadline', async t => {
+  const extractor = await createTestExtractor(t);
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pending = extractor.extract(new Float32Array(0));
+  t.mock.timers.tick(30_000);
+  await assert.rejects(pending, /worker_stalled/);
+  t.mock.timers.reset();
+  assert.deepEqual([...await extractor.extract(new Float32Array(16))], [2]);
+});

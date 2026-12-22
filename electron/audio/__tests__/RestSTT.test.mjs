@@ -423,3 +423,27 @@ describe('RestSTT — drainFinals', () => {
     stt.stop();
   });
 });
+
+test('RestSTT drops completed matches if verification changes while other utterances are pending', async () => {
+  const { RestSTT } = await loadRestSTT();
+  const stt = new RestSTT('doubao-auc', 'k');
+  let generation = 'local:1';
+  const finals = [];
+  stt.on('transcript', segment => finals.push(segment));
+  let calls = 0;
+  stt.setSpeakerVerificationAnnotator({
+    getGenerationToken: () => generation,
+    annotate: async () => {
+      if (++calls === 1) return { isMe: true };
+      await Promise.resolve();
+      generation = 'off:2';
+    },
+  });
+  await stt.emitUploadResult({ utterances: [
+    { text: '第一段', startMs: 0, endMs: 2000 },
+    { text: '第二段', startMs: 2000, endMs: 4000 },
+  ] }, loudPcm16le(64000));
+  assert.equal(calls, 2);
+  assert.deepEqual(finals.map(item => item.text), ['第一段', '第二段']);
+  assert.ok(finals.every(item => !item.speakerVerification));
+});

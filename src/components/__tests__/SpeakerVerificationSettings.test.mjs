@@ -184,7 +184,7 @@ test('each speaker enrollment prompt contains enough Chinese speech for the eigh
 test('recording limit failure asks for a rerecord instead of asking the user to continue a stopped recording', () => {
   const source = read('src/components/settings/SpeakerVerificationSettings.tsx');
 
-  assert.match(source, /\(\) => void finishRecording\(true\)/);
+  assert.match(source, /\(\) => void finishRecording\(true, shouldRestart \? \[\] : samples\)/);
   assert.match(source, /onClick=\{\(\) => void finishRecording\(false\)\}/);
   assert.match(source, /recordingEnded/);
   assert.match(source, /有效语音不足，请重录/);
@@ -203,10 +203,10 @@ test('invalid recording samples are rejected before enrollment', () => {
   assert.match(source, /evaluateRecordingQuality/);
   assert.match(source, /quality\.state !== 'ready'/);
   assert.match(source, /本段录音未达标，请重录/);
-  assert.match(source, /const next = \[\.\.\.samples, sample\]/);
+  assert.match(source, /const next = \[\.\.\.previousSamples, sample\]/);
 
   const qualityCheckIndex = source.indexOf("quality.state !== 'ready'");
-  const appendIndex = source.indexOf('const next = [...samples, sample]');
+  const appendIndex = source.indexOf('const next = [...previousSamples, sample]');
   assert.ok(qualityCheckIndex > 0, 'quality check should exist');
   assert.ok(appendIndex > 0, 'sample append should exist');
   assert.ok(qualityCheckIndex < appendIndex, 'invalid samples must be rejected before being appended');
@@ -325,4 +325,93 @@ test('speaker enrollment sends PCM16 ArrayBuffer instead of expanding Float32 sa
   assert.match(source, /view\.setInt16\(i \* 2,[\s\S]*true\)/);
   assert.match(source, /pcm16: float32ToPcm16Buffer\(item\.samples\)/);
   assert.doesNotMatch(source, /Array\.from\(item\.samples\)/);
+});
+
+// Exercise the actual button handlers across renders without opening a microphone.
+async function recordingHarness(t) {
+  const { SpeakerVerificationSettings } = loadSpeakerVerificationSettings();
+  const slots = [];
+  let index, cleanup, processor;
+  t.mock.method(React, 'useState', initial => {
+    const key = index++;
+    if (!(key in slots)) slots[key] = initial;
+    return [slots[key], value => { slots[key] = value; }];
+  });
+  t.mock.method(React, 'useRef', initial => slots[index++] ??= { current: initial });
+  t.mock.method(React, 'useEffect', effect => { cleanup ??= effect(); });
+  const stop = t.mock.fn();
+  const close = t.mock.fn();
+  const stream = { getTracks: () => [{ stop }], getAudioTracks: () => [] };
+  const getUserMedia = t.mock.fn(async () => stream);
+  const enroll = t.mock.fn(async () => ({ success: true, status }));
+  const status = { enrolled: true, enabled: true, mode: 'local', health: { state: 'ready' } };
+  const globals = {
+    navigator: { mediaDevices: { getUserMedia } },
+    window: { electronAPI: {
+      speakerVerificationGetStatus: async () => status,
+      localModelsGetList: async () => ({ models: [{ id: 'csukuangfj/speaker-embedding-models', status: 'available' }] }),
+      speakerVerificationEnroll: enroll,
+    } },
+    AudioContext: class {
+      sampleRate = 16000;
+      close = close;
+      createMediaStreamSource() { return { connect() {}, disconnect() {} }; }
+      createScriptProcessor() { return processor = { connect() {}, disconnect() {} }; }
+    },
+  };
+  for (const [key, value] of Object.entries(globals)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, key);
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, key, original);
+      else delete globalThis[key];
+    });
+  }
+  function render() {
+    index = 0;
+    return SpeakerVerificationSettings();
+  }
+  function button(title) {
+    function find(node) {
+      if (Array.isArray(node)) return node.map(find).find(Boolean);
+      if (node?.type === 'button' && node.props.title === title) return node.props;
+      if (node?.props) return find(node.props.children);
+    }
+    const result = find(render());
+    assert.ok(result, title);
+    return result;
+  }
+  render();
+  await new Promise(resolve => setImmediate(resolve));
+  return {
+    button, getUserMedia, stop, close, enroll, unmount: cleanup,
+    speak: () => processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(144000).fill(0.2) } }),
+  };
+}
+
+test('an enrolled user can manually record three consecutive samples and replace the profile once', async t => {
+  const ui = await recordingHarness(t);
+  for (let i = 0; i < 3; i++) {
+    await ui.button(i === 0 ? '重新注册' : '继续录制').onClick();
+    ui.speak();
+    const stop = ui.button('可以停止本段录音');
+    assert.equal(stop.disabled, false);
+    stop.onClick();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.equal(ui.enroll.mock.callCount(), 1);
+  assert.equal(ui.enroll.mock.calls[0].arguments[0].length, 3);
+  assert.equal(ui.stop.mock.callCount(), 3);
+  assert.equal(ui.close.mock.callCount(), 3);
+});
+
+test('duplicate starts and unmount during microphone permission leave no live tracks', async t => {
+  const ui = await recordingHarness(t);
+  const start = ui.button('重新注册').onClick;
+  const pending = [start(), start()];
+  ui.unmount();
+  await Promise.all(pending);
+  assert.equal(ui.getUserMedia.mock.callCount(), 1);
+  assert.equal(ui.stop.mock.callCount(), 1);
+  assert.equal(ui.close.mock.callCount(), 0);
 });

@@ -222,13 +222,13 @@ function recordingQualityMessage(
   }
 }
 
-async function startActiveRecording(
+function startActiveRecording(
+  stream: MediaStream,
+  audioContext: AudioContext,
   policy: SpeakerRecordingQualityPolicy,
   onMetrics?: (metrics: RecordingMetrics) => void,
   onMaxDuration?: () => void,
-): Promise<ActiveRecording> {
-  const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-  const audioContext = new AudioContext();
+): ActiveRecording {
   const source = audioContext.createMediaStreamSource(stream);
   const processor = audioContext.createScriptProcessor(4096, 1, 1);
   const chunks: Float32Array[] = [];
@@ -301,6 +301,7 @@ export function SpeakerVerificationSettings() {
   const [qualityPolicy, setQualityPolicy] = useState<SpeakerRecordingQualityPolicy>(INTERNAL_DEFAULT_RECORDING_QUALITY_POLICY);
   const [usingInternalQualityPolicy, setUsingInternalQualityPolicy] = useState(false);
   const mediaRef = useRef<ActiveRecording | null>(null);
+  const startingRef = useRef(false);
 
   const refresh = async () => {
     const next = await window.electronAPI?.speakerVerificationGetStatus?.();
@@ -349,6 +350,7 @@ export function SpeakerVerificationSettings() {
       }
     });
     return () => {
+      startingRef.current = false;
       offProgress?.();
       offComplete?.();
       offError?.();
@@ -398,25 +400,43 @@ export function SpeakerVerificationSettings() {
   };
 
   const beginRecording = async () => {
+    if (startingRef.current || mediaRef.current || busy) return;
+    startingRef.current = true;
+    setBusy(true);
     setError(null);
+    let stream: MediaStream | undefined;
+    let audioContext: AudioContext | undefined;
     try {
-      const shouldRestart = enrolled || samples.length >= PROMPTS.length;
-      if (shouldRestart) {
-        setSamples([]);
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!startingRef.current) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
       }
+      const shouldRestart = samples.length >= PROMPTS.length;
+      if (shouldRestart) setSamples([]);
       setRecordingMetrics(EMPTY_RECORDING_METRICS);
-      mediaRef.current = await startActiveRecording(
+      audioContext = new AudioContext();
+      mediaRef.current = startActiveRecording(
+        stream,
+        audioContext,
         qualityPolicy,
         setRecordingMetrics,
-        () => void finishRecording(true),
+        () => void finishRecording(true, shouldRestart ? [] : samples),
       );
       setRecordingIndex(shouldRestart ? 0 : samples.length);
     } catch (err: any) {
-      setError(sanitizedSpeakerVerificationError(err, '无法启动麦克风录音'));
+      stream?.getTracks().forEach(track => track.stop());
+      await audioContext?.close();
+      if (startingRef.current) setError(sanitizedSpeakerVerificationError(err, '无法启动麦克风录音'));
+    } finally {
+      if (startingRef.current) {
+        startingRef.current = false;
+        setBusy(false);
+      }
     }
   };
 
-  const finishRecording = async (recordingEnded = false) => {
+  const finishRecording = async (recordingEnded = false, previousSamples = samples) => {
     const active = mediaRef.current;
     if (!active) return;
     mediaRef.current = null;
@@ -431,7 +451,7 @@ export function SpeakerVerificationSettings() {
         setError(recordingEnded ? guidance : `本段录音未达标，请重录。${guidance}`);
         return;
       }
-      const next = [...samples, sample];
+      const next = [...previousSamples, sample];
       setSamples(next);
       if (next.length === PROMPTS.length) {
         const payload: SpeakerEnrollmentSample[] = next.map(item => ({
@@ -441,7 +461,7 @@ export function SpeakerVerificationSettings() {
         }));
         const result = await window.electronAPI?.speakerVerificationEnroll?.(payload);
         if (!result?.success) {
-        setError(sanitizedSpeakerVerificationError(result?.error, '声音注册失败'));
+          setError(sanitizedSpeakerVerificationError(result?.error, '声音注册失败'));
         } else if (result.status) {
           setStatus(result.status);
           setSamples([]);
@@ -547,7 +567,7 @@ export function SpeakerVerificationSettings() {
               <Square size={14} />
             </button>
           ) : (
-            <button type="button" onClick={beginRecording} disabled={busy} className="rounded-md p-2 bg-accent-primary text-white disabled:opacity-50" title={enrolled ? '重新注册' : hasCompleteSampleSet ? '重新录制' : '开始注册'}>
+            <button type="button" onClick={beginRecording} disabled={busy} className="rounded-md p-2 bg-accent-primary text-white disabled:opacity-50" title={samples.length > 0 && !hasCompleteSampleSet ? '继续录制' : enrolled ? '重新注册' : hasCompleteSampleSet ? '重新录制' : '开始注册'}>
               {enrolled || hasCompleteSampleSet ? <RotateCcw size={14} /> : <Mic size={14} />}
             </button>
           )}

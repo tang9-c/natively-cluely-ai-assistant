@@ -273,11 +273,10 @@ export class SpeakerProfileStore {
   }
 
   saveMeProfile(input: SaveSpeakerProfileInput): void {
-    SpeakerProfileStore.generation++;
     const db = this.dbProvider.getDb();
     if (!db) throw new Error('speaker_profile_store_unavailable');
     const nowMs = input.nowMs ?? Date.now();
-    db.prepare(`
+    const save = db.prepare(`
       INSERT INTO speaker_profiles (
         id, label, embedding, embedding_dim, extractor_model, extractor_version,
         threshold, enrolled_at, updated_at, device_fingerprint, sample_count,
@@ -292,6 +291,7 @@ export class SpeakerProfileStore {
         extractor_model = excluded.extractor_model,
         extractor_version = excluded.extractor_version,
         threshold = excluded.threshold,
+        enrolled_at = excluded.enrolled_at,
         updated_at = excluded.updated_at,
         device_fingerprint = excluded.device_fingerprint,
         sample_count = excluded.sample_count,
@@ -301,25 +301,31 @@ export class SpeakerProfileStore {
         mean_self_similarity = excluded.mean_self_similarity,
         similarity_stddev = excluded.similarity_stddev,
         calibrated_threshold = excluded.calibrated_threshold
-    `).run(
-      SPEAKER_PROFILE_ME_ID,
-      SPEAKER_PROFILE_ME_LABEL,
-      embeddingToBlob(input.embedding),
-      input.embeddingDim,
-      input.extractorModel,
-      input.extractorVersion,
-      input.threshold,
-      nowMs,
-      nowMs,
-      input.deviceFingerprint ?? null,
-      input.sampleCount,
-      input.quality?.qualityScore ?? null,
-      input.quality?.qualityBand ?? null,
-      input.quality?.minSelfSimilarity ?? null,
-      input.quality?.meanSelfSimilarity ?? null,
-      input.quality?.similarityStddev ?? null,
-      input.quality?.calibratedThreshold ?? null,
-    );
+    `);
+    const tx = db.transaction(() => {
+      save.run(
+        SPEAKER_PROFILE_ME_ID,
+        SPEAKER_PROFILE_ME_LABEL,
+        embeddingToBlob(input.embedding),
+        input.embeddingDim,
+        input.extractorModel,
+        input.extractorVersion,
+        input.threshold,
+        nowMs,
+        nowMs,
+        input.deviceFingerprint ?? null,
+        input.sampleCount,
+        input.quality?.qualityScore ?? null,
+        input.quality?.qualityBand ?? null,
+        input.quality?.minSelfSimilarity ?? null,
+        input.quality?.meanSelfSimilarity ?? null,
+        input.quality?.similarityStddev ?? null,
+        input.quality?.calibratedThreshold ?? null,
+      );
+      db.prepare('DELETE FROM speaker_profile_stats WHERE profile_id = ?').run(SPEAKER_PROFILE_ME_ID);
+    });
+    tx();
+    SpeakerProfileStore.generation++;
   }
 
   deleteMeProfile(): void {

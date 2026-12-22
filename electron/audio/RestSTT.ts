@@ -292,6 +292,7 @@ export class RestSTT extends BaseSTT {
     private diarizationAligner: SpeakerDiarizationAligner;
 
     private chunks: Buffer[] = [];
+    private bufferedVerificationGeneration?: string;
     private totalBufferedBytes = 0;
     private safetyNetTimer: NodeJS.Timeout | null = null;
     private isUploading = false;
@@ -425,6 +426,9 @@ export class RestSTT extends BaseSTT {
      */
     write(audioData: Buffer): void {
         if (!this._isActive) return;
+        if (this.chunks.length === 0) {
+            this.bufferedVerificationGeneration = this.speakerVerificationAnnotator?.getGenerationToken?.();
+        }
         this.chunks.push(audioData);
         this.totalBufferedBytes += audioData.length;
 
@@ -554,6 +558,7 @@ export class RestSTT extends BaseSTT {
         this.resetPreview();
         // Grab current buffer and reset
         const currentChunks = this.chunks;
+        const verificationGeneration = this.bufferedVerificationGeneration;
         this.chunks = [];
         const currentBytes = this.totalBufferedBytes;
         this.totalBufferedBytes = 0;
@@ -624,7 +629,7 @@ export class RestSTT extends BaseSTT {
                 duplicateBoundaryDetected: this.detectDuplicateBoundary(outputText),
                 status: 'completed',
             });
-            emittedFinal = await this.emitUploadResult(transcript, pcm16k, generation);
+            emittedFinal = await this.emitUploadResult(transcript, pcm16k, generation, verificationGeneration);
         })()
             .catch(err => {
                 if (generation !== this.generation) return;
@@ -731,17 +736,19 @@ export class RestSTT extends BaseSTT {
         transcript: string | DoubaoAucTranscriptionResult,
         pcm16k: Buffer,
         generation = this.generation,
+        verificationGeneration = this.speakerVerificationAnnotator?.getGenerationToken?.(),
     ): Promise<boolean> {
+        const verificationCurrent = () => verificationGeneration === this.speakerVerificationAnnotator?.getGenerationToken?.();
         if (typeof transcript === 'string') {
             if (transcript && transcript.trim().length > 0) {
                 console.log(`[RestSTT] Transcript received`, { length: transcript.trim().length });
-                const speakerVerification = await this.speakerVerificationAnnotator?.annotate(buffer16ToFloat32(pcm16k));
+                const speakerVerification = await this.speakerVerificationAnnotator?.annotate(buffer16ToFloat32(pcm16k), verificationGeneration);
                 if (generation !== this.generation) return false;
                 this.emit('transcript', {
                     text: transcript.trim(),
                     isFinal: true,
                     confidence: 1.0,
-                    ...(speakerVerification ? { speakerVerification } : {}),
+                    ...(speakerVerification && verificationCurrent() ? { speakerVerification } : {}),
                 });
                 return true;
             }
@@ -758,7 +765,7 @@ export class RestSTT extends BaseSTT {
             .filter(utterance => utterance.text.trim())
             .map(async (utterance) => {
                 const utteranceSamples = this.slicePcm16kByTime(pcm16k, utterance.startMs, utterance.endMs);
-                const speakerVerification = await this.speakerVerificationAnnotator?.annotate(utteranceSamples);
+                const speakerVerification = await this.speakerVerificationAnnotator?.annotate(utteranceSamples, verificationGeneration);
                 return { utterance, speakerVerification };
             }));
 
@@ -788,7 +795,7 @@ export class RestSTT extends BaseSTT {
                 ...diarizationMetadata,
                 startTimestampMs: utterance.startMs,
                 endTimestampMs: utterance.endMs,
-                ...(speakerVerification ? { speakerVerification } : {}),
+                ...(speakerVerification && verificationCurrent() ? { speakerVerification } : {}),
                 ...emotionMetadata,
             });
         }
