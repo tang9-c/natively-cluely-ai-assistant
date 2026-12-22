@@ -1,7 +1,8 @@
 import type { BusinessSystemSourceKind, BusinessSystemTriggerResult } from './BusinessSystemTypes';
 
 const STRONG_READONLY_ACTION_PATTERN = /(查(?:一下|下|询)|查询|帮我看(?:一下|下)?|去\s*(?:系统|PLM|Windchill|QMS|ERP|MES|CRM)\s*里看(?:一下|下)?|根据\s*(?:PLM|Windchill|QMS|ERP|MES|CRM)|用\s*(?:PLM|Windchill|QMS|ERP|MES|CRM)\s*确认)/i;
-const WEAK_CONFIRM_ACTION_PATTERN = /确认(?:一下|下)?/i;
+// A bare mention of a confirmation step (e.g. 人工确认) describes a process.
+const WEAK_CONFIRM_ACTION_PATTERN = /(?:^|[，。！？,!?]|请|麻烦|帮我|替我|帮忙|能否|能不能|(?:PLM|Windchill|QMS|ERP|MES|CRM)\s*(?:中|里))\s*确认(?!流程|环节|机制)|确认(?:一下|下)/i;
 const EXPLICIT_WRITE_OPERATION_PATTERN = /(?:请|帮我|麻烦|替我|把|将)[^。！？!?]{0,32}(?:创建|新增|修改|更新|审批通过|通过审批|提交|删除|写回|自动写入|改成)|^在[^。！？!?]{0,20}(?:中|里)[^。！？!?]{0,8}(?:创建|新增|修改|更新|审批通过|通过审批|提交|删除|写回|自动写入|改成)|^(?:创建|新增|修改|更新|审批通过|通过审批|提交|删除|写回|自动写入|改成)|^(?:please\s+)?(?:create|update|approve|submit|delete|write\s*back|close\s+out)\b/i;
 const HYPOTHETICAL_WRITE_PATTERN = /(会不会|是否(?:会|能)?|能不能|可不可以|能否|是否支持)[^。！？!?]{0,24}(?:创建|新增|修改|更新|审批|提交|删除|写回|自动写入|改成)/i;
 

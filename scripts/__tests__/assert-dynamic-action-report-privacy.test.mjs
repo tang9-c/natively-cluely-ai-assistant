@@ -72,3 +72,11 @@ test('privacy assertion rejects provider body and credential patterns', async ()
     fixtures: [],
   }), /privacy_credential_pattern/);
 });
+
+test('rejects even short visible answers absent from the fixture set', async () => {
+  const { assertDynamicActionReportPrivacy } = await load();
+  assert.throws(() => assertDynamicActionReportPrivacy({
+    reports: [{ entries: [{ continuation: { visibleAnswerText: 'ok' } }] }],
+    fixtures: [],
+  }), /privacy_forbidden_key:.*visibleAnswerText/);
+});

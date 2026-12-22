@@ -1292,7 +1292,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       if (payload.state === 'starting' || payload.state === 'recovering') {
         if (channel === 'system' && source === 'capture') {
           if (payload.state === 'starting') clearAudioWarning(channel, source);
-          else setIsExpanded(true);
           setSystemAudioIssue('等待系统音频恢复');
         }
         return;

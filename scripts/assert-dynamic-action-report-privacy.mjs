@@ -5,6 +5,7 @@ import path from 'node:path';
 
 const FORBIDDEN_KEYS = new Set([
   'transcript',
+  'visibleAnswerText',
   'prompt',
   'promptBody',
   'evidence',

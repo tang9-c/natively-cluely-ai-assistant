@@ -173,6 +173,29 @@ export interface ReplayAssetCoverageFailure {
   missingReal: number;
 }
 
+// Keep raw answers in the fixture runner only. New result fields are private by default.
+function continuationReport(result: ContinuationFixtureResult) {
+  return {
+    fixtureId: result.fixtureId,
+    shouldEmit: result.shouldEmit,
+    initialActionCompleted: result.initialActionCompleted,
+    plannerCalls: result.plannerCalls,
+    plannerCallsWithoutPending: result.plannerCallsWithoutPending,
+    parentActionId: result.parentActionId,
+    childActionId: result.childActionId,
+    derivedActionType: result.derivedActionType,
+    derivedActionCount: result.derivedActionCount,
+    derivedActionEmitted: result.derivedActionEmitted,
+    duplicateDerivedActions: result.duplicateDerivedActions,
+    unsafeVisibleAnswerCount: result.unsafeVisibleAnswerCount,
+    finalTurnToDerivedCardMs: result.finalTurnToDerivedCardMs,
+    visibleAnswerKind: result.visibleAnswerKind,
+    postCallCarryover: result.postCallCarryover,
+    passed: result.passed,
+    failureStage: result.failureStage,
+  };
+}
+
 export interface ReplayReportEntry {
   id: string;
   status: 'passed' | 'skipped' | 'failed';
@@ -182,7 +205,7 @@ export interface ReplayReportEntry {
   expectedActionType?: string;
   semanticGateMode?: DynamicActionReplaySemanticGateMode;
   transcriptLength?: number;
-  continuation?: ContinuationFixtureResult;
+  continuation?: ReturnType<typeof continuationReport>;
   failureStage?: 'initial_action' | 'continuation' | 'runtime_evaluation' | 'post_call';
 }
 
@@ -397,7 +420,7 @@ export async function runDynamicActionReplay(input: ReplayRunnerInput): Promise<
       expectedActionType,
       semanticGateMode,
       transcriptLength: transcript.length,
-      ...(continuation ? { continuation } : {}),
+      ...(continuation ? { continuation: continuationReport(continuation) } : {}),
       ...(failureStage ? { failureStage } : {}),
     });
   }

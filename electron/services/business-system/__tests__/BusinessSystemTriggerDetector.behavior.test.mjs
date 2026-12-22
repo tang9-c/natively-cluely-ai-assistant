@@ -139,3 +139,18 @@ test('trigger with explicit business_object anchor: BOM number is detected as an
   assert.equal(result.shouldQuery, true);
   assert.equal(result.sourceHint, 'business_system');
 });
+
+test('confirmation in a workflow description is not a request to query a system', async () => {
+  const { detectBusinessSystemTrigger: detect } = await loadDetector();
+  for (const text of [
+    'PLM 变更流程需要人工确认。',
+    '客户希望在 ERP 审批流程增加确认环节。',
+    '有没有客户用只读 AI Agent 做 PLM 变更影响分析但保留人工确认的案例？',
+  ]) assert.equal(detect(text).shouldQuery, false, text);
+  for (const text of [
+    '帮我确认一下 PLM 中这个变更单的状态',
+    '请在 QMS 里确认 CAPA-123 的进度',
+    '确认 ERP 物料库存',
+    '需要人工确认，请查一下 PLM 变更单的状态',
+  ]) assert.equal(detect(text).shouldQuery, true, text);
+});

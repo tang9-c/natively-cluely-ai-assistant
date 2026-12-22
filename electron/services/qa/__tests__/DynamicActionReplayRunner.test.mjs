@@ -144,6 +144,9 @@ test('sales audio replay runs through STT output and dynamic action detection', 
   assert.equal(byId.get('sales-replay-capability-fit-mixed-001')?.continuation?.visibleAnswerKind, 'safe_fallback');
   assert.equal(byId.get('sales-replay-internal-price-identity-001')?.status, 'passed');
   assert.equal(byId.get('sales-replay-internal-price-identity-001')?.emitted, false);
+  const saved = JSON.parse(fs.readFileSync(path.join(outputDir, 'replay-report.json'), 'utf8'));
+  assert.ok(saved.entries.some(entry => entry.continuation?.derivedActionEmitted));
+  for (const entry of saved.entries) assert.equal(Object.hasOwn(entry.continuation ?? {}, 'visibleAnswerText'), false);
   assert.ok(fs.existsSync(path.join(outputDir, 'replay-report.json')));
 });
 
