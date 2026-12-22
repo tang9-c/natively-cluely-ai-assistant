@@ -90,17 +90,24 @@ CueUp 内置多种会议模式：
 
 ### 预制技能
 
-CueUp 随安装包分发 7 个预制 `SKILL.md` 技能：
+CueUp 随安装包分发 12 个预制 `SKILL.md` 技能：
 
 | 技能 | 作用 |
 | --- | --- |
 | customer-recap | 从客户谈判转写中提炼核心需求、顾虑、异议回应和下次跟进重点 |
 | meeting-accountability | 从周例会 / 月度经营会中整理逐人完成事项、卡点、计划、支援请求和拍板决定 |
-| interview-evaluation | 从面试转写中整理候选人回答、经验技能、亮点疑问、复试追问点和匹配度 |
-| humanize-text | 把 AI 生成文本改得更自然、更具体、更像真人写作 |
+| interview-evaluation | 从面试转写生成结构化面试记录表，整理原话、证据缺口和复试追问，供面试官评分 |
+| interview-review-b2b-sales | 复盘 B2B 新客销售面试，区分个人贡献、商机取舍和决策链推进 |
+| interview-review-product-manager | 复盘产品经理面试，记录问题定义、优先级取舍、跨团队交付和效果验证 |
+| interview-review-enterprise-consultant | 复盘企业系统业务顾问面试，记录流程诊断、需求澄清、方案适配和业务验收 |
+| interview-review-enterprise-project-manager | 复盘企业系统项目经理面试，记录范围控制、排期依赖、风险沟通和上线移交 |
+| interview-review-software-engineer | 复盘开发工程师面试，记录故障定位、技术取舍、交付质量和结果验证 |
+| humanize-ai-text | 把 AI 生成文本改得更自然、更具体、更像真人写作 |
 | meeting-cleanup | 保守清理和整理会议转录，并生成完整会议记录、摘要与明确待办 |
 | sales-qc-review | 基于转写质检 ToB 销售的需求挖掘、异议处理、价值呈现和推进质量 |
 | fde-qc-review | 基于转写质检实施顾问的需求澄清、系统边界、交付风险和下一步推进 |
+
+五个岗位专项技能按固定维度整理证据，评分和录用意见由面试官填写。其他岗位可选通用的 `interview-evaluation`。
 
 在会议详情页切到“转录”，点击“用技能处理”，选择技能后即可生成 Markdown 文件。生成后可以直接打开文件或打开文件夹。
 
