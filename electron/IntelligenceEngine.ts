@@ -893,7 +893,11 @@ export class IntelligenceEngine extends EventEmitter {
 
     markDynamicActionShown(actionId: string): DynamicAction | null {
         if (!this.dynamicActionEngine) return null;
-        return this.dynamicActionEngine.markShown(actionId);
+        const action = this.dynamicActionEngine.markShown(actionId);
+        if (action?.status === 'shown' && action.sessionId === this.currentSessionId) {
+            this.session.recordShownCard(action);
+        }
+        return action;
     }
 
     getDynamicActionById(actionId: string): DynamicAction | null {
@@ -929,6 +933,7 @@ export class IntelligenceEngine extends EventEmitter {
     dismissDynamicAction(actionId: string): void {
         if (!this.dynamicActionEngine) return;
         this.dynamicActionEngine.dismissAction(actionId);
+        this.session.dismissShownCard(actionId);
     }
 
     getActiveDynamicActions(): DynamicAction[] {

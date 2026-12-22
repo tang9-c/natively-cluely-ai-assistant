@@ -127,6 +127,10 @@ test('HelpSettings exposes Profile Intelligence and Company Research entry point
 test('HelpSettings splits meeting details post-call enhancements from internal structured data', () => {
   const source = read('src/components/settings/HelpSettings.tsx');
 
+  assert.match(source, /usage: 'AI 辅助记录'/);
+  assert.match(source, /未点击的弹卡也会保留/);
+  assert.match(source, /复制 AI 辅助记录/);
+  assert.doesNotMatch(source, /用量与存储|AI 全局消耗的 token/);
   assert.match(source, /会后增强字段/);
   assert.match(source, /schemaVersion: 2/);
 

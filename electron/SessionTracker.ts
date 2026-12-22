@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto';
+import type { MeetingActionCard } from '../shared/meetingEdits';
+import type { DynamicAction } from './services/dynamic-actions/DynamicAction';
 // SessionTracker.ts
 // Manages session state, transcript arrays, context windows, and epoch compaction.
 // Extracted from IntelligenceManager to decouple state management from LLM orchestration.
@@ -95,6 +97,13 @@ export class SessionTracker {
     // Full Session Tracking (Persisted)
     private fullTranscript: TranscriptSegment[] = [];
     private fullUsage: any[] = []; // UsageInteraction
+    private shownCards = new Map<string, {
+        timestamp: number;
+        expiresAt: number;
+        question: string;
+        answer?: string;
+        card: MeetingActionCard;
+    }>();
     private sessionGeneration = randomUUID();
 
     getSessionGeneration(): string { return this.sessionGeneration; }
@@ -706,8 +715,33 @@ export class SessionTracker {
             .map(segment => this.applySpeakerVerificationOverride(segment));
     }
 
-    getFullUsage(): any[] {
-        return this.fullUsage;
+    recordShownCard(action: DynamicAction): void {
+        if (this.shownCards.has(action.id)) return;
+        const { userAction, whyNow, evidenceSummary, outputPromise } = action.productContract;
+        this.shownCards.set(action.id, {
+            timestamp: Date.now(),
+            expiresAt: action.expiresAt ?? action.createdAt + 60_000,
+            question: userAction,
+            card: { status: 'shown', whyNow, evidenceSummary, outputPromise, speakerText: action.speakerConfirmation?.text },
+        });
+    }
+
+    dismissShownCard(actionId: string): void {
+        const entry = this.shownCards.get(actionId);
+        if (entry?.card.status === 'shown') entry.card.status = 'dismissed';
+    }
+
+    // Only the local history combines lifecycle events. Post-call processing needs the original events.
+    getFullUsage(view: 'events' | 'history' = 'events'): any[] {
+        if (view === 'events') return this.fullUsage;
+        const history = this.fullUsage.filter(({ metadata }) =>
+            metadata?.source !== 'dynamic_action' || !this.shownCards.has(metadata.actionId));
+        const now = Date.now();
+        for (const { expiresAt, card, ...entry } of this.shownCards.values()) {
+            const status = card.status === 'shown' && expiresAt <= now ? 'expired' : card.status;
+            history.push({ type: 'assist', ...entry, card: { ...card, status } });
+        }
+        return history.sort((a, b) => a.timestamp - b.timestamp);
     }
 
     getSessionStartTime(): number {
@@ -740,6 +774,15 @@ export class SessionTracker {
     }
 
     pushUsage(entry: any): void {
+        const metadata = entry.metadata;
+        if (metadata?.source === 'dynamic_action') {
+            const shown = this.shownCards.get(metadata.actionId);
+            const status = metadata.generationStatus;
+            if (shown && (status === 'accepted' || status === 'auto_generated' || status === 'generated_failed' || status === 'completed')) {
+                shown.card.status = status;
+                if (entry.answer) shown.answer = entry.answer;
+            }
+        }
         this.fullUsage.push(entry);
         this.capUsageArray();
     }
@@ -775,6 +818,7 @@ export class SessionTracker {
         this.contextItems = [];
         this.fullTranscript = [];
         this.fullUsage = [];
+        this.shownCards.clear();
         this.transcriptEpochSummaries = [];
         this.sessionStartTime = Date.now();
         this.lastAssistantMessage = null;

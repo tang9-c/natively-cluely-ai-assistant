@@ -161,7 +161,7 @@ export class MeetingPersistence {
             summary: "Generating summary...",
             detailedSummary: { actionItems: [], keyPoints: [] },
             transcript: snapshot.transcript,
-            usage: snapshot.usage,
+            usage: this.session.getFullUsage('history'),
             isProcessed: false,
             calendarEventId: metadataSnapshot?.calendarEventId,
             source: metadataSnapshot?.source ?? 'manual',
@@ -235,7 +235,8 @@ export class MeetingPersistence {
         const context = analysisTranscript.map(segment => `[${speakerIdentityPromptLabel(segment)}]: ${segment.text}`).join('\n');
         const [savedMinutes, savedSeconds] = saved.duration.split(':').map(Number);
         const durationMs = data?.durationMs ?? ((savedMinutes || 0) * 60 + (savedSeconds || 0)) * 1000;
-        const usage = data?.usage ?? saved.usage ?? [];
+        // Local card previews may contain transcript excerpts. Keep them out of summary retries.
+        const usage = (data?.usage ?? saved.usage ?? []).filter(item => !item.card);
         let title = retry ? saved.title : "Untitled Session";
         let titleGeneration: Promise<string> | null = null;
         let summaryData: PostCallSummaryData = { actionItems: [], keyPoints: [], decisions: [], openQuestions: [] };

@@ -188,6 +188,10 @@ describe('MeetingPersistence.stopMeeting', () => {
   test('happy path: duration > 1s returns meeting id, placeholder is saved, then final save updates it', async () => {
     const db = DatabaseManager.getInstance();
     const session = buildMockSession();
+    const card = { status: 'shown', whyNow: '需求不明确', outputPromise: '生成追问' };
+    session.getFullUsage = view => view === 'history'
+      ? [{ type: 'assist', timestamp: 100, question: '追问', card }]
+      : [];
     const llm = buildMockLLMHelper({ titleResponse: 'My Test Meeting' });
     const mp = new MeetingPersistence(session, llm);
 
@@ -200,6 +204,7 @@ describe('MeetingPersistence.stopMeeting', () => {
     const placeholder = await waitForMeeting(db, result);
     assert.ok(placeholder, 'placeholder should be saved synchronously');
     assert.equal(placeholder.title, 'Processing...');
+    assert.deepEqual(placeholder.usage[0].card, card);
     // summary is a JSON column; the legacySummary inside is empty for placeholder
     assert.ok(placeholder.summary !== undefined);
 
@@ -215,6 +220,7 @@ describe('MeetingPersistence.stopMeeting', () => {
     assert.ok(finalMeeting, 'final save should mark the meeting as processed');
     // The title from LLM (or metadata) overrides "Untitled Session"
     assert.ok(finalMeeting.title.length > 0);
+    assert.deepEqual(finalMeeting.usage, placeholder.usage);
   });
 
   test('happy path: notifies frontend via BrowserWindow.webContents.send', async () => {

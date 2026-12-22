@@ -33,9 +33,10 @@ test('MeetingDetails copy full summary includes post-call enhanced fields', () =
   assert.match(copyBlock, /visibleFollowUpDraft/);
 });
 
-test('MeetingDetails labels the usage-tab copy action as copying usage records', () => {
-  assert.match(source, /复制使用记录/);
-  assert.doesNotMatch(source, /复制使用量/);
+test('MeetingDetails names the AI assistance tab, copy action and empty state', () => {
+  assert.match(source, /key: 'usage', label: 'AI 辅助记录'/);
+  assert.match(source, /复制 AI 辅助记录/);
+  assert.match(source, /本次会议没有记录到 AI 建议或问答。/);
 });
 
 test('MeetingDetails resolves persisted manual speaker corrections for display and export', () => {

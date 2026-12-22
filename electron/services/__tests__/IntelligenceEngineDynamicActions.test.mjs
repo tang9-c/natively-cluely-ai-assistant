@@ -1077,6 +1077,43 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
     assert.equal(autoRuns.length, 0);
   });
 
+  test('local history keeps one preview per rendered card and merges subsequent outcomes', async () => {
+    const { engine, session } = await makeEngine();
+    const { DynamicActionEngine } = await loadDynamicActionEngine();
+    const actions = new DynamicActionEngine();
+    engine._setDynamicActionEngineForTest(actions);
+    engine.setDynamicActionContext({ sessionId: 'session-1', modeId: 'sales', modeTemplateType: 'sales' });
+    const productContract = {
+      userAction: '追问', whyNow: '需求尚不明确', evidenceSummary: '需要进一步确认', outputPromise: '生成追问',
+    };
+    for (const id of ['silent', 'visible', 'ignored', 'stale', 'answered', 'failed']) {
+      actions.getStore().addAction(buildStoredDiscoveryAction({
+        id, productContract, expiresAt: Date.now() + (id === 'stale' ? -1 : 60000),
+      }));
+      if (id !== 'silent') engine.markDynamicActionShown(id);
+    }
+    engine.markDynamicActionShown('visible');
+    engine.dismissDynamicAction('ignored');
+    assert.deepEqual(session.getFullUsage(), []);
+    engine.acceptDynamicAction('answered', { triggerSource: 'auto_countdown' });
+    session.pushUsage({
+      type: 'assist', timestamp: Date.now(), answer: '请问具体指标是什么？',
+      metadata: { source: 'dynamic_action', actionId: 'answered', generationStatus: 'completed' },
+    });
+    engine.acceptDynamicAction('failed');
+    engine.markDynamicActionGenerationFailed('failed');
+    session.pushUsage({ type: 'chat', timestamp: Date.now() + 1, question: '问题', answer: '回答' });
+    const history = session.getFullUsage('history');
+    assert.deepEqual(history.map(item => item.card?.status ?? item.type),
+      ['shown', 'dismissed', 'expired', 'completed', 'generated_failed', 'chat']);
+    assert.equal(history[0].question, productContract.userAction);
+    assert.equal(history[0].card.evidenceSummary, productContract.evidenceSummary);
+    assert.equal(history[3].answer, '请问具体指标是什么？');
+    assert.doesNotMatch(JSON.stringify(history), /是否支持流体仿真/);
+    session.reset();
+    assert.deepEqual(session.getFullUsage('history'), []);
+  });
+
   test('accepted dynamic action records placeholder usage and failure metadata for post-call fallback', async () => {
     const { engine, session } = await makeEngine();
     const emitted = [];

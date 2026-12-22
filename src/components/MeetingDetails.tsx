@@ -15,7 +15,7 @@ import {
     buildVisibleTranscriptRows,
     type MeetingTranscriptEntry,
 } from '../../shared/transcriptVirtualization';
-import type { Meeting, MeetingSummaryRetryResult } from '../../shared/meetingEdits';
+import type { Meeting, MeetingActionCard, MeetingSummaryRetryResult } from '../../shared/meetingEdits';
 import { formatMeetingActionItem, hasManuallyEditedActions } from '../../shared/meetingActionItems';
 import { useMeetingAutosave } from '../hooks/useMeetingAutosave';
 import type { IdentityChoice } from './meeting/SpeakerIdentityMenu';
@@ -25,6 +25,23 @@ const formatTime = (ms: number) => {
     const date = new Date(ms);
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).toLowerCase();
 };
+
+const cardStatusLabels: Record<MeetingActionCard['status'], string> = {
+    shown: '已展示 · 未采纳',
+    expired: '已过期',
+    dismissed: '已忽略',
+    accepted: '已采纳',
+    auto_generated: '已自动触发',
+    completed: '已生成回答',
+    generated_failed: '生成失败',
+};
+
+const cardContext = (card: MeetingActionCard) => [
+    card.speakerText && `待确认身份的发言：${card.speakerText}`,
+    card.whyNow,
+    card.evidenceSummary && `“${card.evidenceSummary}”`,
+    card.outputPromise,
+].filter(Boolean).join('\n');
 
 const formatDuration = (ms: number) => {
     const minutes = Math.floor(ms / 60000);
@@ -278,7 +295,9 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
                 return `[${formatTime(t.timestamp)}] ${speaker}: ${t.text}`;
             }).join('\n');
         } else if (activeTab === 'usage' && meeting.usage) {
-            textToCopy = meeting.usage.map(u => `问：${u.question || ''}\n答：${u.answer || ''}`).join('\n\n');
+            textToCopy = meeting.usage.map(u => u.card
+                ? [`[${formatTime(u.timestamp)}] 会议辅助 · ${cardStatusLabels[u.card.status]}`, u.question, cardContext(u.card), u.answer].filter(Boolean).join('\n')
+                : `问：${u.question || ''}\n答：${u.answer || ''}`).join('\n\n');
         }
 
         if (!textToCopy) return;
@@ -401,7 +420,7 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
                             {[
                                 { key: 'summary', label: '摘要' },
                                 { key: 'transcript', label: '转录' },
-                                { key: 'usage', label: '使用记录' },
+                                { key: 'usage', label: 'AI 辅助记录' },
                             ].map(({ key: tab, label }) => (
                                 <button
                                     key={tab}
@@ -507,7 +526,7 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
                                 className="flex items-center gap-2 text-xs font-medium text-text-secondary hover:text-text-primary transition-colors"
                             >
                                 {isCopied ? <Check size={14} className="text-emerald-500" /> : <Copy size={14} />}
-                                {isCopied ? '已复制' : activeTab === 'transcript' ? '复制完整转录' : '复制使用记录'}
+                                {isCopied ? '已复制' : activeTab === 'transcript' ? '复制完整转录' : '复制 AI 辅助记录'}
                             </button>}
                         </div>
                     </div>
@@ -688,8 +707,17 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
                             <motion.section initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} className="space-y-8 pb-10">
                                 {meeting.usage?.map((interaction, i) => (
                                     <div key={i} className="space-y-4">
-                                        {/* User Question */}
-                                        {interaction.question && (
+                                        {interaction.card ? (
+                                            <div className="rounded-xl border border-border-subtle bg-bg-input px-4 py-3 space-y-2 break-words">
+                                                <div className="flex items-center gap-2 text-xs text-text-tertiary">
+                                                    <Sparkles className="w-3.5 h-3.5" />
+                                                    会议辅助 · {cardStatusLabels[interaction.card.status]}
+                                                    <span className="ml-auto tabular-nums">{formatTime(interaction.timestamp)}</span>
+                                                </div>
+                                                <p className="text-[15px] font-medium text-text-primary">{interaction.question}</p>
+                                                <p className="whitespace-pre-wrap text-sm leading-relaxed text-text-secondary">{cardContext(interaction.card)}</p>
+                                            </div>
+                                        ) : interaction.question && (
                                             <div className="flex justify-end">
                                                 <div className="bg-accent-primary text-white px-5 py-2.5 rounded-2xl rounded-tr-sm max-w-[80%] text-[15px] leading-relaxed shadow-sm">
                                                     {interaction.question}
@@ -704,7 +732,7 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
                                                     <img src={NativelyLogo} alt="AI" className="w-4 h-4 opacity-50 object-contain force-black-icon" />
                                                 </div>
                                                 <div>
-                                                    <div className="text-[11px] text-text-tertiary mb-1.5 font-medium">{formatTime(interaction.timestamp)}</div>
+                                                    {!interaction.card && <div className="text-[11px] text-text-tertiary mb-1.5 font-medium">{formatTime(interaction.timestamp)}</div>}
                                                     <div className="text-text-secondary text-[15px] leading-relaxed max-w-none">
                                                         <ReactMarkdown
                                                             remarkPlugins={[remarkGfm]}
@@ -770,7 +798,7 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
                                         )}
                                     </div>
                                 ))}
-                                {!meeting.usage?.length && <p className="text-text-tertiary">没有使用记录。</p>}
+                                {!meeting.usage?.length && <p className="text-text-tertiary">本次会议没有记录到 AI 建议或问答。</p>}
                             </motion.section>
                         )}
                     </div>

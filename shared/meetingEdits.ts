@@ -1,6 +1,14 @@
 import type { TranscriptSpeakerVerificationMetadata } from './transcriptIpc';
 import type { SpeakerIdentityCorrection } from './speakerIdentity';
 
+export interface MeetingActionCard {
+    status: 'shown' | 'dismissed' | 'expired' | 'accepted' | 'auto_generated' | 'completed' | 'generated_failed';
+    whyNow: string;
+    evidenceSummary?: string;
+    outputPromise: string;
+    speakerText?: string;
+}
+
 export interface Meeting {
     editState?: MeetingEditState;
     id: string;
@@ -46,6 +54,7 @@ export interface Meeting {
         question?: string;
         answer?: string;
         items?: string[];
+        card?: MeetingActionCard;
     }>;
     calendarEventId?: string;
     source?: 'manual' | 'calendar';

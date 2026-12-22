@@ -121,6 +121,24 @@ describe('DatabaseManager — saveMeeting / getMeetingDetails', () => {
     createMeetingSchema(db);
   });
 
+  it('round-trips unclicked cards alongside legacy questions and chat', () => {
+    const card = { status: 'shown', whyNow: '需求尚不明确', evidenceSummary: '需要确认', outputPromise: '生成追问' };
+    manager.saveMeeting({
+      id: 'cards', title: 'Sync', usage: [
+        { type: 'assist', timestamp: 2, question: '追问', card },
+        { type: 'chat', timestamp: 1, question: '问题', answer: '回答' },
+        { type: 'followup_questions', timestamp: 3, items: ['后续问题'] },
+      ],
+    }, 1, 120000);
+    const [chat, preview, followup] = manager.getMeetingDetails('cards').usage;
+    assert.equal(chat.answer, '回答');
+    assert.equal(chat.card, undefined);
+    assert.deepEqual(preview.card, card);
+    assert.equal(preview.question, '追问');
+    assert.equal(preview.answer, null);
+    assert.deepEqual(followup.items, ['后续问题']);
+  });
+
   it('saveMeeting persists a meeting without transcript or usage', () => {
     manager.saveMeeting(
       { id: 'm1', title: 'Sync', summary: 'S', date: '2025-01-02T10:00:00Z' },

@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import {
     Command, Monitor, Mic, Settings, Zap, Key, User, Play, Image, ArrowUp, FileText, Sparkles, Search, ChevronUp, Copy,
     FileJson, MessageSquare, Briefcase, Eye, EyeOff, ChevronDown, ChevronRight, HelpCircle, Upload, CheckCircle2,
-    RefreshCw, Trash2, Check, ExternalLink, Volume2, Globe, Brain, Cpu, Calendar, Star, CreditCard, X, Pencil, Lightbulb,
+    RefreshCw, Trash2, Check, ExternalLink, Volume2, Globe, Brain, Calendar, Star, CreditCard, X, Pencil, Lightbulb,
     SlidersHorizontal, PointerOff, ArrowRight, LayoutGrid, DollarSign, Building2, Database
 } from 'lucide-react';
 import { useShortcuts, ShortcutConfig } from '../../hooks/useShortcuts';
@@ -168,6 +168,7 @@ const MockAppInterface = () => {
 
 const MockMeetingInterfaceAnim = () => {
     const [tab, setTab] = useState('summary');
+    const labels: Record<string, string> = { summary: '摘要', transcript: '转录', usage: 'AI 辅助记录' };
 
     useEffect(() => {
         const tabs = ['summary', 'transcript', 'usage'];
@@ -190,12 +191,12 @@ const MockMeetingInterfaceAnim = () => {
                 <div className="p-1 rounded-xl inline-flex items-center gap-0.5 bg-bg-input border border-border-subtle">
                     {['summary', 'transcript', 'usage'].map((t) => (
                         <button key={t} className={`relative px-3 py-1 text-[12px] font-medium rounded-lg z-10 transition-colors ${tab === t ? 'text-text-primary bg-bg-elevated shadow-sm border border-border-subtle' : 'text-text-tertiary'}`}>
-                            {t.charAt(0).toUpperCase() + t.slice(1)}
+                            {labels[t]}
                         </button>
                     ))}
                 </div>
                 <div className="flex items-center gap-1.5 text-xs font-medium text-text-secondary opacity-70">
-                    <Copy size={12} /> 复制完整{tab}
+                    {tab === 'summary' ? '分享纪要' : <><Copy size={12} />{tab === 'usage' ? '复制 AI 辅助记录' : '复制完整转录'}</>}
                 </div>
             </div>
 
@@ -253,6 +254,11 @@ const MockMeetingInterfaceAnim = () => {
                     )}
                     {tab === 'usage' && (
                         <motion.div key="usage" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }} transition={{ duration: 0.2 }} className="space-y-4">
+                            <div className="rounded-xl border border-border-subtle bg-bg-input px-4 py-2">
+                                <div className="text-[11px] text-text-tertiary">会议辅助 · 已过期 · 10:34</div>
+                                <p className="text-xs font-medium text-text-primary mt-1">追问支付网关的限流策略</p>
+                                <p className="text-xs text-text-secondary mt-1">对方提到了高峰期的请求量，还没说明超过上限时如何处理。</p>
+                            </div>
                             <div className="flex justify-end pt-2">
                                 <div className="bg-accent-primary text-white px-4 py-2 rounded-2xl rounded-tr-sm max-w-[75%] text-xs leading-relaxed shadow-sm">
                                     你能详细说明 Redis 速率限制吗？
@@ -1327,7 +1333,7 @@ export const HelpSettings: React.FC = () => {
 
                 <AccordionSection title="6. 会议智能" icon={<Calendar className="w-4 h-4" />}>
                     <div className="space-y-6">
-                        <p className="text-[13px]">保留策略允许保存时，CueUp 在会议结束后写入本地记录，会议详情包含可用的转录、AI 用量和摘要结果；会后 AI 处理仍取决于服务与数据范围。</p>
+                        <p className="text-[13px]">保留策略允许时，CueUp 会在会议结束后将记录保存到本地。打开会议详情，可查看“摘要”“转录”和“AI 辅助记录”。会后 AI 处理取决于可用服务和数据范围设置。</p>
 
                         <MockMeetingInterfaceAnim />
 
@@ -1352,10 +1358,10 @@ export const HelpSettings: React.FC = () => {
 
                             <div className="p-4 bg-bg-item-surface border border-border-subtle rounded-xl shadow-sm hover:border-border-muted transition-colors group">
                                 <h4 className="text-[14px] font-bold text-text-primary flex items-center gap-2 mb-2">
-                                    <Cpu className="w-4 h-4 text-purple-500 group-hover:scale-110 transition-transform" /> 用量与存储
+                                    <Sparkles className="w-4 h-4 text-purple-500 group-hover:scale-110 transition-transform" /> AI 辅助记录
                                 </h4>
                                 <p className="text-[12px] text-text-secondary leading-relaxed">
-                                    查看会议过程中 AI 全局消耗的 token 数量，区分视觉和文本输入分别统计。
+                                    按时间回看会中弹卡和主动问答。未点击的弹卡也会保留建议、触发原因和状态。点击“复制 AI 辅助记录”可复制本场记录。
                                 </p>
                             </div>
                         </div>

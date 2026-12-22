@@ -221,7 +221,7 @@
 | 3 | Coaching | | |
 | 4 | Follow-up Draft | | |
 | 5 | No transcript available. | | |
-| 6 | No usage history. | | |
+| 6 | No AI suggestions or Q&A were recorded for this meeting. | 本次会议没有记录到 AI 建议或问答。 | 空状态 |
 | 7 | react-syntax-highlighter/dist/esm/styles/prism | | |
 | 8 | Enter | | |
 | 9 | None | | |
@@ -230,7 +230,7 @@
 | 12 | Copied | | |
 | 13 | Copy full summary | | |
 | 14 | Copy full transcript | | |
-| 15 | Copy usage | | |
+| 15 | Copy AI assistance history | 复制 AI 辅助记录 | 按钮 |
 | 16 | Action Items | | |
 | 17 | Type an action item... | | |
 | 18 | Key Points | | |
@@ -242,6 +242,7 @@
 | 24 | CODE | | |
 | 25 | ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace | | |
 | 26 | Ask about this meeting... | | |
+| 27 | AI assistance history | AI 辅助记录 | 标签页 |
 
 ## ModelSelectorWindow.tsx
 
