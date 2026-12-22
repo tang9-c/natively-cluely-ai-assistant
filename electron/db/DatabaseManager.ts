@@ -2912,12 +2912,21 @@ export class DatabaseManager {
         }
     }
 
-    public getReferenceFiles(modeId: string): any[] {
+    public getReferenceFiles(modeId: string, excludedSubtypes: readonly string[] = []): any[] {
         if (!this.db) return [];
         try {
-            return this.db.prepare('SELECT * FROM mode_reference_files WHERE mode_id = ? ORDER BY created_at ASC').all(modeId);
+            // Keep unclassified legacy files. A failed metadata lookup must not fall back to all files.
+            const filter = excludedSubtypes.length ? `AND NOT EXISTS (
+                SELECT 1 FROM mode_reference_file_metadata m
+                WHERE m.reference_file_id = f.id AND m.doc_subtype IN (${excludedSubtypes.map(() => '?').join(', ')})
+            )` : '';
+            return this.db.prepare(`
+                SELECT f.* FROM mode_reference_files f
+                WHERE f.mode_id = ? ${filter}
+                ORDER BY f.created_at ASC
+            `).all(modeId, ...excludedSubtypes);
         } catch (e) {
-            console.error('[DatabaseManager] getReferenceFiles failed:', e);
+            console.error('[DatabaseManager] getReferenceFiles failed:', redactForLog([e]));
             return [];
         }
     }

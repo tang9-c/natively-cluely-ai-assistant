@@ -244,6 +244,21 @@ test('packaged builtin skills are included as electron-builder resources', () =>
   }
 });
 
+test('all five interview review templates share evidence, scoring and handoff rules', () => {
+  const roles = fs.readdirSync(path.join(root, 'resources/skills')).filter(id => id.startsWith('interview-review-'));
+  assert.equal(roles.length, 5);
+  const rules = roles.map(id => {
+    const content = read(`resources/skills/${id}/SKILL.md`);
+    const instructions = content.split('## 整理规则')[1]?.split('### 一、基础信息')[0]?.trim();
+    const output = content.split('### 二、胜任力评估矩阵')[1]?.trim();
+    assert.match(instructions, /候选人原话/);
+    assert.match(instructions, /评分与录用意见由面试官填写/);
+    assert.match(output, /面试官综合意见/);
+    return { instructions, output };
+  });
+  roles.forEach((role, i) => assert.deepEqual(rules[i], rules[0], role));
+});
+
 test('meeting-cleanup preserves transcript facts while producing the fixed meeting record structure', () => {
   const content = read('resources/skills/meeting-cleanup/SKILL.md');
   const orderedHeadings = [

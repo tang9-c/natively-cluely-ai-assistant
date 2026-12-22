@@ -473,3 +473,60 @@ test('every production template seeds at least three default note sections', () 
     sections.map((_, i) => i),
   );
 });
+
+test('recruiter retrieval isolates historical scoring files without changing the management list', async t => {
+  const { default: Database } = await import('better-sqlite3');
+  const sqlite = new Database(':memory:');
+  t.after(() => sqlite.close());
+  sqlite.exec(`
+    CREATE TABLE mode_reference_files (
+      id TEXT PRIMARY KEY, mode_id TEXT, file_name TEXT, content TEXT, created_at TEXT
+    );
+    CREATE TABLE mode_reference_file_metadata (
+      reference_file_id TEXT PRIMARY KEY, scenario_type TEXT, doc_subtype TEXT,
+      parsed_json TEXT, file_hash TEXT, updated_at TEXT
+    );
+  `);
+  const store = Object.assign(Object.create(DatabaseManager.prototype), { db: sqlite });
+  installDb(store);
+  const manager = ModesManager.getInstance();
+  const recruiter = { id: 'r', templateType: 'recruiting', name: '招聘', customContext: '' };
+  const candidate = { id: 'c', templateType: 'technical-interview', name: '技术面试', customContext: '' };
+  let active = recruiter;
+  t.mock.method(manager, 'getActiveMode', () => active);
+  t.mock.method(manager, 'getModes', () => [recruiter, candidate]);
+  for (const mode of [recruiter, candidate]) {
+    for (const type of ['job-description', 'scorecard', 'rubric', 'practice-problem', 'legacy']) {
+      const id = mode.id + '-' + type;
+      const file = { id, modeId: mode.id, fileName: id, content: 'meeting summary ' + id };
+      if (type === 'legacy') store.addReferenceFile(file);
+      else store.addReferenceFileWithMetadata(file, { referenceFileId: id, scenarioType: 'interview', docSubtype: type });
+    }
+  }
+  const query = 'meeting summary';
+  const assertFiltered = block => {
+    assert.match(block, /r-job-description/);
+    assert.match(block, /r-legacy/);
+    assert.doesNotMatch(block, /scorecard|rubric|practice-problem/);
+  };
+  assert.equal(manager.getReferenceFiles('r').length, 5);
+  assertFiltered(manager.buildActiveModeContextBlock());
+  assertFiltered(manager.buildRetrievedActiveModeContextBlock(query));
+  let hybridIds;
+  t.mock.method(manager.modeContextRetriever, 'retrieveHybrid', async (_mode, files) => {
+    hybridIds = files.map(file => file.id).sort();
+    return { formattedContext: '', chunks: [], usedFallback: true, usedHybrid: false };
+  });
+  assertFiltered(await manager.buildRetrievedActiveModeContextBlockHybrid(query));
+  assert.deepEqual(hybridIds, ['r-job-description', 'r-legacy']);
+  active = candidate;
+  assertFiltered(manager.buildSummarySafeModeContextBlock('r', { query }));
+  assert.equal(manager.buildSummarySafeModeContextBlock('r', { query, includeReferenceSnippets: false }), '');
+  assert.match(manager.buildRetrievedActiveModeContextBlock(query), /c-scorecard/);
+  assert.match(manager.buildSummarySafeModeContextBlock('c', { query }), /c-rubric/);
+  sqlite.exec('DROP TABLE mode_reference_file_metadata');
+  const failure = t.mock.method(console, 'error', () => {});
+  assert.equal(manager.buildSummarySafeModeContextBlock('r', { query }), '');
+  assert.equal(failure.mock.callCount(), 1);
+  assert.equal(manager.getReferenceFiles('r').length, 5);
+});

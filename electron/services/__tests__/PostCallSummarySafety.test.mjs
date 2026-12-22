@@ -63,7 +63,7 @@ test('ModesManager exposes buildSummarySafeModeContextBlock and gates raw bodies
 
   assert.match(src, /public buildSummarySafeModeContextBlock\(/);
   assert.match(src, /includeReferenceSnippets\?: boolean/);
-  assert.match(src, /this\.modeContextRetriever\.retrieve\(mode, this\.getReferenceFiles\(mode\.id\), \{[\s\S]+query:[\s\S]+transcript:[\s\S]+tokenBudget:[\s\S]+\}\);/);
+  assert.match(src, /this\.modeContextRetriever\.retrieve\(mode, this\.getContextReferenceFiles\(mode\), \{[\s\S]+query:[\s\S]+transcript:[\s\S]+tokenBudget:[\s\S]+\}\);/);
 });
 
 test('buildSummarySafeModeContextBlock returns customContext only when references denied', async () => {

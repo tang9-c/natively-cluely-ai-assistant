@@ -2,6 +2,7 @@ import * as crypto from 'crypto';
 import { DatabaseManager } from '../db/DatabaseManager';
 import { DEFAULT_MODE_CUSTOM_CONTEXT_BY_TEMPLATE, getDefaultModeCustomContext } from './ModeDefaultContexts';
 import { ModeContextRetriever } from './ModeContextRetriever';
+import { RECRUITER_EXCLUDED_DOC_SUBTYPES } from './profile/scenarios/registry';
 import {
     DEFAULT_INTENT_KEYWORDS_BY_TEMPLATE,
     MAX_INTENT_KEYWORDS_CSV_LENGTH,
@@ -422,6 +423,11 @@ export class ModesManager {
 
     // ── Reference Files ───────────────────────────────────────────
 
+    private getContextReferenceFiles(mode: Mode): ModeReferenceFile[] {
+        if (mode.templateType !== 'recruiting') return this.getReferenceFiles(mode.id);
+        return ModesManager.getDatabase().getReferenceFiles(mode.id, RECRUITER_EXCLUDED_DOC_SUBTYPES).map(rowToFile);
+    }
+
     public getReferenceFiles(modeId: string): ModeReferenceFile[] {
         return ModesManager.getDatabase().getReferenceFiles(modeId).map(rowToFile);
     }
@@ -567,7 +573,7 @@ export class ModesManager {
         const mode = this.getActiveMode();
         if (!mode) return '';
 
-        const result = this.modeContextRetriever.retrieve(mode, this.getReferenceFiles(mode.id), {
+        const result = this.modeContextRetriever.retrieve(mode, this.getContextReferenceFiles(mode), {
             query,
             transcript,
             tokenBudget,
@@ -591,7 +597,7 @@ export class ModesManager {
     ): Promise<string> {
         const mode = this.getActiveMode();
         if (!mode) return '';
-        const files = this.getReferenceFiles(mode.id);
+        const files = this.getContextReferenceFiles(mode);
 
         // Telemetry: rag_query / rag_hit / rag_miss / rag_lexical_fallback.
         let usedHybrid = false;
@@ -682,7 +688,7 @@ export class ModesManager {
         const includeReferenceSnippets = options?.includeReferenceSnippets !== false;
         if (includeReferenceSnippets) {
             try {
-                const result = this.modeContextRetriever.retrieve(mode, this.getReferenceFiles(mode.id), {
+                const result = this.modeContextRetriever.retrieve(mode, this.getContextReferenceFiles(mode), {
                     query: options?.query ?? '',
                     transcript: options?.transcript ?? '',
                     tokenBudget: options?.tokenBudget ?? 1200,
@@ -708,7 +714,7 @@ export class ModesManager {
             parts.push(`<active_mode_custom_instructions format="json">\n${encodeModeContextPayload({ content: mode.customContext.trim() })}\n</active_mode_custom_instructions>`);
         }
 
-        const files = this.getReferenceFiles(mode.id);
+        const files = this.getContextReferenceFiles(mode);
         const MARKER = '[...truncated]';
         let totalChars = 0;
 

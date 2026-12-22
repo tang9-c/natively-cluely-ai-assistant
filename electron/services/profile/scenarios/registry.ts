@@ -1,6 +1,10 @@
 import type { ModeTemplateType } from '../../ModesManager';
 import { defaultScenarioAdapters } from './adapters';
-import type { ScenarioAdapter, ScenarioResolution, ScenarioType } from './types';
+import type { ScenarioAdapter, ScenarioDocSubtype, ScenarioResolution, ScenarioType } from './types';
+
+export const RECRUITER_EXCLUDED_DOC_SUBTYPES: readonly ScenarioDocSubtype[] = [
+  'scorecard', 'rubric', 'practice-problem',
+];
 
 const DEFAULT_TEMPLATE_RESOLUTIONS: Record<ModeTemplateType, ScenarioResolution> = {
   sales: {
@@ -72,7 +76,7 @@ export class ScenarioRegistry {
     if (resolution.subScenario !== 'recruiter') return adapter;
 
     const cards = adapter.cards.filter(({ docSubtype }) =>
-      docSubtype !== 'scorecard' && docSubtype !== 'rubric' && docSubtype !== 'practice-problem'
+      !RECRUITER_EXCLUDED_DOC_SUBTYPES.includes(docSubtype)
     );
     return { ...adapter, cards, supportedDocSubtypes: cards.map(card => card.docSubtype) };
   }
