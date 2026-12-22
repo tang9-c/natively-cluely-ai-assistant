@@ -11,11 +11,12 @@ const transcriptRowSource = fs.readFileSync(
 );
 const meetingTypes = fs.readFileSync(path.resolve(process.cwd(), 'shared/meetingEdits.ts'), 'utf8');
 
-test('MeetingDetails renders FDE decisions and open questions separately', () => {
-  assert.match(source, /决策项/);
-  assert.match(source, /待确认事项/);
-  assert.match(source, /detailedSummary\?\.decisions/);
-  assert.match(source, /detailedSummary\?\.openQuestions/);
+test('MeetingDetails renders decisions and open questions as separate editable lists', () => {
+  assert.match(source, /\[[^\]]*'decisions',\s*'openQuestions'\s*\] as const\)\.map\(field =>/);
+  assert.match(source, /<section key=\{field\}/);
+  assert.match(source, /field === 'decisions' \? '决策项' : '待确认事项'/);
+  assert.match(source, /meeting\.detailedSummary\?\.\[field\]\?\.map\(/);
+  assert.match(source, /updateList\(field, index, text\)/);
 });
 
 test('MeetingDetails keeps empty coaching and follow-up sections hidden', () => {
@@ -23,14 +24,13 @@ test('MeetingDetails keeps empty coaching and follow-up sections hidden', () => 
   assert.match(source, /visibleFollowUpDraft/);
 });
 
-test('MeetingDetails copy full summary includes post-call enhanced fields', () => {
-  const copyBlock = source.slice(source.indexOf('const handleCopy'), source.indexOf('const handleRunTranscriptSkill'));
-
-  assert.match(copyBlock, /detailedSummary\.decisions/);
-  assert.match(copyBlock, /detailedSummary\.openQuestions/);
-  assert.match(copyBlock, /detailedSummary\.sections/);
-  assert.match(copyBlock, /visibleCoachingInsights/);
-  assert.match(copyBlock, /visibleFollowUpDraft/);
+test('MeetingDetails copies saved minutes through the revision-checked share action', () => {
+  // MeetingShareService tests cover the public fields and private content filtering.
+  assert.match(source, /handleShare\('copy'\)[^>]*>复制纪要/);
+  const share = source.slice(source.indexOf('const handleShare'), source.indexOf('const handleCopyFollowUpDraft'));
+  assert.match(share, /if \(!await controller\.flush\(\)\) return;\s*const saved = controller\.snapshot\(\)\.meeting/);
+  assert.match(share, /const revision = saved\.editState\?\.meetingRevision \?\? 0/);
+  assert.match(share, /action === 'copy'\s*\? await window\.electronAPI\.copyMeetingMinutes\(saved\.id, revision\)/);
 });
 
 test('MeetingDetails names the AI assistance tab, copy action and empty state', () => {
@@ -39,10 +39,14 @@ test('MeetingDetails names the AI assistance tab, copy action and empty state', 
   assert.match(source, /本次会议没有记录到 AI 建议或问答。/);
 });
 
-test('MeetingDetails resolves persisted manual speaker corrections for display and export', () => {
-  assert.match(source, /resolveEffectiveSpeaker/);
-  assert.match(source, /const speaker = resolveEffectiveSpeaker\(t\)/);
-  assert.match(transcriptRowSource, /resolveEffectiveSpeaker\(entry\) === 'user'/);
+test('MeetingDetails uses the resolved speaker label for transcript rows, copy and skills', () => {
+  const speakerLabel = /const speaker = resolveSpeakerIdentity\(t\)\.label/;
+  const skill = source.slice(source.indexOf('const formatTranscriptForSkill'), source.indexOf('const parentPathOf'));
+  const copy = source.slice(source.indexOf('const handleCopy ='), source.indexOf('const handleRunTranscriptSkill'));
+  assert.match(skill, speakerLabel);
+  assert.match(copy, speakerLabel);
+  assert.match(transcriptRowSource, /resolveSpeakerIdentity\(entry\)\.label/);
+  assert.match(transcriptRowSource, /<SpeakerIdentityMenu segment=\{entry\}/);
 });
 
 test('MeetingDetails filters legacy English post-call enhancements from saved summaries', () => {
