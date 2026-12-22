@@ -2,7 +2,7 @@
 
 **Started:** 2026-05-15
 **Lead:** Claude (Opus 4.7) acting as senior engineer / architect / QA / reviewer
-**Source audit:** `/comparisonreport.md` (Natively vs Cluely, 2026-05-15)
+**Source audit:** [Natively vs Cluely, 2026-05-15](https://github.com/tang9-c/natively-cluely-ai-assistant/blob/c0e216eba5570998cfe1d05d9cf348d547b4a57e/comparisonreport.md)
 **Source QA:** `/QA_REPORT.md` (48/61 = 78.7% baseline pass rate, 2026-05-14)
 **Source mission:** `/promptfix.md`
 

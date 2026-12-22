@@ -1,3 +1,33 @@
+# Cluely 历史研究与 CueUp 实现对照
+
+**阅读范围**　下方英文原稿保留研究时的产品描述、推断和建议。未重新核验 Cluely 的现行功能、价格、延迟或套餐。引用竞品结论前应补齐来源和查阅日期，区分官方说明、用户反馈和架构推测。
+
+查看 CueUp 现状请使用[能力与差距复核](comparisonreport.md)，后续优先级见[产品质量与上下文路线图](docs/engineering/CONTEXT_SYSTEM_ROADMAP.md)。原稿中的示例、工期和第 20 节实施建议仅供追溯。
+
+## 2026-10-16 实现快照
+
+当时的基线为 [46af1fe6](https://github.com/tang9-c/natively-cluely-ai-assistant/commit/46af1fe61a3154fed6dbf0af80a2a8e8e486cdcf)，包版本 2.7.13。该轮研究用图谱定位服务，再核对接口、界面与测试。原记录的 10 个测试文件、106 个通过用例包含模拟数据和契约检查，只反映当时的本地验证。
+
+| 原研究主题 | 2026-10-16 的 CueUp 状态 | 当时的未决事项 |
+|---|---|---|
+| Mode = prompt + context + triggers + notes | `ModesManager`、`IntentClassifier`、动态动作 trigger packs、模式资料和可编辑笔记分区已存在 | 维护默认值/分类器/映射/UI 的一致性；原示例 JSON 不是实际持久化 schema |
+| 先检测机会，再生成回答 | `DynamicActionEngine`、`DynamicActionBar/Card`、生命周期、接受产物和会后 carryover 已接入 | 用真实场景核验误报、忽略和生成可用性，不再从零建设动作卡片 |
+| 销售/FDE/团队/招聘场景 | 已有重点模式、场景档案、意图和固定场景测试；FDE 已收敛制造业 PLM/QMS/AI Agent | 52/40/30/46 条 fixture 是 168 个文本场景，不是真实会议；oracle 结果不能当真实模型质量 |
+| 屏幕理解 | `ScreenUnderstandingService` 与回答路径已接通，当时已采用视觉优先 | 历史 “OCR first/Tesseract” 是当时建议，已被视觉路径取代；仍需真实页面与权限验收 |
+| 资料/RAG | `ModeContextRetriever` 已有异步混合检索和词法降级；`MaterialRagRetriever`、会议 RAG 已存在 | 没有证据保证任意文件/离线 PPTX/实时网站都可用；核验资料依据、过期与失败 |
+| 公司背景研究 | `CompanyResearchEngine`、Tavily 适配、缓存和 Research UI 已在 | 不能再说“没有 web search”；不是所有实时回答自动联网 |
+| 会前准备 | `MeetingPreparationService`、文字/语音入口、历史关联、模式推荐、预测问题与资料证据检查已接入 | 手动准备不能当 Google Calendar 自动参会人研究/自动选模式已完成 |
+| 会后笔记与跟进 | `MeetingPersistence`、`PostCallSummaryGenerator`、`PostCallWorkflow`、`PostCallLlmEnhancements` 已接通摘要、行动项、辅导和草稿 | 生成草稿不等于自动发送，个人辅导不等于企业 scorecard/ROI 团队分析 |
+| 会议导出与传播 | 复制、`MeetingDocxExportService`、`TranscriptSkillExportService` 提供 DOCX/Markdown | Slack/飞书/Teams 直接发送、公开共享链接、Webhook/Zapier/Make 分发未发现完整实现 |
+| CRM/ATS 与企业系统 | 有 Windchill 专用只读 MCP 上下文和数据范围控制 | 没有完整 Salesforce/HubSpot/Greenhouse/Lever 同步；只读事实不能算写回集成 |
+| Analytics/admin | `TelemetryService` 本地 JSONL、质量指标、诊断 IPC 与 QA 报告已有 | 不是已上线远程分析平台，也没有完整组织权限/共享知识库/团队运营面板 |
+| 本地音频与术语 | 本地 Whisper/SenseVoice、final 专名后处理、模型管理和说话人辅助已存在 | 单麦多人远场仍需实测；当时的旧实例不刷新词表问题已在后续提交 `4a12ae91` 修复 |
+| 隐私与可靠性 | ProviderRouter 的 scope 路由、日志脱敏、转录首写、退出等待和包级 smoke 已存在 | 凭据管理器仍直接明文 JSON 落盘，不能称 safeStorage 已实现；跨平台真实验收未闭环 |
+
+这次对照留下三个值得延续的问题。首先，真实会议中有多少关键时刻值得提示，误报带来多少打扰？其次，回答里的事实能否追溯到当时获准使用的资料？最后，用户从会中提示到会后交付还需手动修订多少内容？这些问题需要独立标注、固定模型配置和可重复的测量。
+
+## 历史调研原文
+
 The strongest finding so far: Cluely’s “modes” are not separate models. Public docs describe them as active prompt modes plus KB/RAG, live actions, meeting notes templates, and enterprise role/team assignment.
 
 Thought for 2m 25s
