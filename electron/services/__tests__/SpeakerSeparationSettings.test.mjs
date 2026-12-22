@@ -54,15 +54,16 @@ test('QCLOUD API speech channel is registered with the QCLOUD API key and speake
 
     assert.match(registry, /'qcloud-stt':\s*\{/);
     assert.match(registry, /needsKey:\s*'getNativelyApiKey'/);
-    assert.match(registry, /new RestSTT\('qcloud-stt', key, undefined, undefined, \{ speaker, speakerSeparationMode/);
+    assert.match(registry, /new RestSTT\('qcloud-stt', key, undefined, undefined, \{\s*speaker,\s*speakerSeparationMode/);
     assert.doesNotMatch(registry, /name:\s*'QCloudSTT'/);
 });
 
-test('settings exposes only implemented Doubao AUC provider for speaker separation', () => {
+test('settings exposes Doubao AUC speaker separation without a separate streaming provider', () => {
     const settings = read('src/components/SettingsOverlay.tsx');
 
     assert.match(settings, /label: getSpeechProviderLabel\('doubao-auc'\)/);
-    assert.match(settings, /复用 Doubao API Key；AUC 大模型，支持说话人分离/);
+    assert.match(settings, /id: 'doubao-auc',.*hasStoredDoubaoKey.*desc: '[^']*说话人分离/);
+    assert.match(read('electron/audio/sttRegistry.ts'), /'doubao-auc':\s*\{[^}]*needsKey:\s*'getDoubaoApiKey'/);
     assert.doesNotMatch(settings, /Doubao Streaming ASR/);
     assert.doesNotMatch(settings, /id: 'doubao', label:/);
 });
