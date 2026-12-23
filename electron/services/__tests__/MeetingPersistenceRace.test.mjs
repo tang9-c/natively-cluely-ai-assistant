@@ -7,20 +7,53 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const sourcePath = path.resolve(__dirname, '../../MeetingPersistence.ts');
 const source = fs.readFileSync(sourcePath, 'utf8');
-const stopStart = source.indexOf('    public async stopMeeting');
-const stopEnd = source.indexOf('    /**\n     * Heavy lifting', stopStart);
-const stopSource = source.slice(stopStart, stopEnd);
+function persistenceFixture(ts, failSave) {
+  const calls = [];
+  const mode = { id: 'fixture', name: 'Sales', templateType: 'sales' };
+  const db = {
+    saveMeeting(placeholder, start, duration, options) {
+      calls.push('save');
+      assert.equal(placeholder.isProcessed, false);
+      assert.deepEqual(options.mode, mode);
+      assert.deepEqual(options.dynamicActionArtifacts, []);
+      if (failSave) throw new Error('fixture write failed');
+    },
+  };
+  const modules = {
+    crypto: { randomUUID: () => 'meeting-id' },
+    electron: { BrowserWindow: { getAllWindows: () => [] } },
+    './db/DatabaseManager': { DatabaseManager: { getInstance: () => db } },
+    './services/SettingsManager': { SettingsManager: { getInstance: () => ({ get: () => 'keep' }) } },
+    './services/ModesManager': { ModesManager: { getInstance: () => ({ getActiveMode: () => mode }) } },
+    './services/dynamic-actions/DynamicActionArtifacts': { buildDynamicActionArtifacts: () => [] },
+  };
+  const exports = {};
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
+  });
+  new Function('require', 'exports', outputText)(id => modules[id] ?? {}, exports);
+  const persistence = new exports.MeetingPersistence({
+    flushInterimTranscript() {},
+    getSessionStartTime: () => Date.now() - 5000,
+    getMeetingMetadata: () => ({}),
+    getFullTranscript: () => [],
+    getFullUsage: () => [],
+    reset: () => calls.push('reset'),
+  });
+  persistence.processAndSaveMeeting = async () => { calls.push('background'); };
+  return { persistence, calls };
+}
 
-test('stopMeeting saves placeholder before starting background processing', () => {
-  assert.ok(stopStart >= 0, 'stopMeeting should exist');
-  assert.ok(stopEnd > stopStart, 'stopMeeting source should be isolated');
+test('stopMeeting saves the recovery copy before reset and background processing', async () => {
+  const { persistence, calls } = persistenceFixture((await import('typescript')).default, false);
+  assert.equal(await persistence.stopMeeting(), 'meeting-id');
+  assert.deepEqual(calls, ['save', 'reset', 'background']);
+});
 
-  const placeholderSaveIndex = stopSource.indexOf('DatabaseManager.getInstance().saveMeeting(placeholder, snapshot.startTime, durationMs);');
-  const backgroundStartIndex = stopSource.indexOf('this.processAndSaveMeeting(snapshot, meetingId, metadataSnapshot, modeSnapshot)');
-
-  assert.ok(placeholderSaveIndex >= 0, 'placeholder should be saved');
-  assert.ok(backgroundStartIndex >= 0, 'background processing should be queued');
-  assert.ok(placeholderSaveIndex < backgroundStartIndex, 'background processing must not start before placeholder save');
+test('failed placeholder save preserves the session and stops background processing', async () => {
+  const { persistence, calls } = persistenceFixture((await import('typescript')).default, true);
+  await assert.rejects(persistence.stopMeeting(), /fixture write failed/);
+  assert.deepEqual(calls, ['save']);
 });
 
 test('final routing assigns one stable ID before both session and IPC; interim stays uneditable', async () => {

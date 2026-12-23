@@ -82,6 +82,7 @@ export const test = base.extend<OnboardingOptions & {
     await fs.mkdir(userDataDir, { recursive: true });
     const startupOutput: string[] = [];
     let current: ElectronApplication | undefined;
+    let child: ReturnType<ElectronApplication['process']> | undefined;
     try {
       await fs.symlink(path.join(process.cwd(), 'node_modules'), path.join(userDataDir, 'node_modules'), process.platform === 'win32' ? 'junction' : 'dir');
       const boundaryGuard = await prepareOfflineElectronGuard(userDataDir);
@@ -95,6 +96,8 @@ export const test = base.extend<OnboardingOptions & {
           }) },
         });
         current = app;
+        // Playwright can release the process handle after a natural quit.
+        child = app.process();
         if (testInfo.title.includes('startup quit')) {
           app.process().stdout?.on('data', chunk => startupOutput.push(String(chunk)));
           app.process().stderr?.on('data', chunk => startupOutput.push(String(chunk)));
@@ -125,7 +128,7 @@ export const test = base.extend<OnboardingOptions & {
       };
       await use(session);
     } finally {
-      if (current) await closeElectronApp(current, current.process());
+      if (current && child) await closeElectronApp(current, child);
       if (testInfo.title.includes('startup quit')) {
         await fs.mkdir(path.join(process.cwd(), '.tmp/v28-t7'), { recursive: true });
         await fs.writeFile(path.join(process.cwd(), '.tmp/v28-t7/startup-main.log'), startupOutput.join(''));

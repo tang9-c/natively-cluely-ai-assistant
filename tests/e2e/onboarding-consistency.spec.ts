@@ -110,7 +110,7 @@ test('QCLOUD speech names, Chinese display and credential help agree with Settin
   await expect(settings.getByRole('heading', { name: 'QCLOUD API', exact: true })).toBeVisible();
   await expect(settings.getByText('已连接', { exact: true })).toHaveCount(0);
   await settings.getByRole('button', { name: '音频', exact: true }).click();
-  const qcloudChoices = settings.getByRole('button').filter({ hasText: '复用 QCLOUD API Key' });
+  const qcloudChoices = settings.getByRole('group', { name: '语音提供商', exact: true }).getByRole('button').filter({ has: page.getByText('QCLOUD API', { exact: true }) });
   await expect(qcloudChoices).toHaveCount(1);
   await expect(qcloudChoices.first().getByText('QCLOUD API', { exact: true })).toBeVisible();
   await qcloudChoices.first().click();

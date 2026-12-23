@@ -360,12 +360,6 @@ test('explicit business source passes only the typed question to the shared serv
 });
 
 test('screen readiness cache detects replacement at the same path', async t => {
-  const { createRequire } = await import('node:module');
-  const { SettingsManager } = createRequire(modulePath)('../SettingsManager');
-  t.mock.method(SettingsManager, 'getInstance', () => ({
-    getScreenUnderstandingMode: () => 'vision_first',
-    getTechnicalInterviewVisionFirst: () => false,
-  }));
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'screen-context-'));
@@ -375,6 +369,14 @@ test('screen readiness cache detects replacement at the same path', async t => {
   WhatToSayContextPreparationService.getInstance()._resetCachesForTest();
   let reads = 0;
   const { input } = baseInput({
+    screenSettings: {
+      getScreenUnderstandingMode: () => 'vision_first',
+      getTechnicalInterviewVisionFirst: () => false,
+    },
+    screenCredentials: {
+      anyVisionProviderConfigured: () => true,
+      anyLocalVisionProviderConfigured: () => false,
+    },
     imagePaths: [file], userDataDir: dir, validateImagePath: () => ({ isValid: true }),
     modeEvent: { productContract: { outputType: 'spoken_response', contextNeedDecision: decision({ screen: 'required' }) } },
     screenUnderstandingServiceFactory: () => ({

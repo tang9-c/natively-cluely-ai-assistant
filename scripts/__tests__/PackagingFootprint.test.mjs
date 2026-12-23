@@ -194,12 +194,12 @@ test('release size audit emits JSON and enforces a byte budget', () => {
     fs.mkdirSync(path.dirname(fixturePath), { recursive: true });
     fs.writeFileSync(fixturePath, content);
   }
+  // Electron otherwise treats the fixture app.asar as a virtual directory.
+  const options = { encoding: 'utf8', env: { ...process.env, ELECTRON_NO_ASAR: '1' } };
   const script = path.join(root, 'scripts/audit-release-size.js');
 
   try {
-    const report = spawnSync(process.execPath, [script, '--path', tempDir, '--json'], {
-      encoding: 'utf8',
-    });
+    const report = spawnSync(process.execPath, [script, '--path', tempDir, '--json'], options);
     assert.equal(report.status, 0, report.stderr);
     const parsed = JSON.parse(report.stdout);
     assert.equal(parsed.totalBytes, 28);
@@ -217,7 +217,7 @@ test('release size audit emits JSON and enforces a byte budget', () => {
     const overBudget = spawnSync(
       process.execPath,
       [script, '--path', tempDir, '--json', '--max-bytes', '27'],
-      { encoding: 'utf8' },
+      options,
     );
     assert.equal(overBudget.status, 2);
     assert.match(overBudget.stderr, /exceeds budget/i);
@@ -225,7 +225,7 @@ test('release size audit emits JSON and enforces a byte budget', () => {
     const underBudget = spawnSync(
       process.execPath,
       [script, '--path', tempDir, '--json', '--min-bytes', '29'],
-      { encoding: 'utf8' },
+      options,
     );
     assert.equal(underBudget.status, 2);
     assert.match(underBudget.stderr, /below budget/i);

@@ -101,10 +101,15 @@ test('NativelyInterface streams through the shared markdown sanitizer', () => {
   assert.doesNotMatch(source, /import \{ marked \} from 'marked'/);
 });
 
-test('DOMPurify is pinned above vulnerable 3.4.4 through package overrides', () => {
-  const packageJson = JSON.parse(read('package.json'));
-  const packageLock = JSON.parse(read('package-lock.json'));
-
-  assert.match(packageJson.overrides.dompurify, /\^3\.4\.11/);
-  assert.equal(packageLock.packages['node_modules/dompurify'].version, '3.4.11');
+test('DOMPurify override enforces the minimum supported version throughout the lockfile', () => {
+  const semver = require('semver');
+  const pkg = JSON.parse(read('package.json'));
+  const lock = JSON.parse(read('package-lock.json'));
+  const direct = pkg.dependencies.dompurify;
+  const override = pkg.overrides.dompurify === '$dompurify' ? direct : pkg.overrides.dompurify;
+  assert.ok(semver.subset(override, '>=3.4.11'));
+  assert.ok(semver.satisfies(lock.packages['node_modules/dompurify'].version, direct));
+  for (const [name, entry] of Object.entries(lock.packages)) {
+    if (name.endsWith('node_modules/dompurify')) assert.ok(semver.satisfies(entry.version, override), name);
+  }
 });

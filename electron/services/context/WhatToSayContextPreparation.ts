@@ -87,6 +87,8 @@ export interface WhatToSayContextPreparationInput {
     llmHelper?: LLMHelper;
     materialServiceFactory?: () => UploadedMaterialSearchService;
     businessSystemServiceFactory?: () => BusinessSystemServiceLike;
+    screenSettings?: Pick<SettingsManager, 'getScreenUnderstandingMode' | 'getTechnicalInterviewVisionFirst'>;
+    screenCredentials?: Pick<CredentialsManager, 'anyVisionProviderConfigured' | 'anyLocalVisionProviderConfigured'>;
     screenUnderstandingServiceFactory?: () => ScreenUnderstandingServiceLike;
     validateImagePath?: (imagePath: string, userDataDir: string) => { isValid: boolean; reason?: string };
     userDataDir?: string;
@@ -528,8 +530,8 @@ async function prepareScreenContext(input: {
     const startedAt = input.now();
     try {
         const sus = input.request.screenUnderstandingServiceFactory?.() || getScreenUnderstandingService();
-        const settings = SettingsManager.getInstance();
-        const credentials = CredentialsManager.getInstance();
+        const settings = input.request.screenSettings ?? SettingsManager.getInstance();
+        const credentials = input.request.screenCredentials ?? CredentialsManager.getInstance();
         const localVisionAvailable = credentials.anyLocalVisionProviderConfigured?.() ?? false;
         if (input.providerScopes?.screenshots === false) {
             addUniqueReason(input.degradedReasons, localVisionAvailable ? 'screen_context_scope_blocked' : 'screen_context_no_vision_provider');

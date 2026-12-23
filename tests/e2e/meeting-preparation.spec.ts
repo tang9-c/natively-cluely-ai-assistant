@@ -105,7 +105,7 @@ test.describe('meeting preparation', () => {
   test('starts a new preparation while keeping the previous draft in recent preparations', async ({ page }) => {
     await page.getByTestId('meeting-preparation-entry').click();
     await page.getByLabel('会议描述').fill('明天和新客户讨论机器人行业案例');
-    await page.getByRole('button', { name: '返回' }).click();
+    await page.getByTestId('meeting-preparation-page').getByRole('button', { name: '返回', exact: true }).click();
     await expect(page.getByTestId('meeting-preparation-page')).toHaveCount(0);
 
     await page.getByTestId('meeting-preparation-entry').click();
@@ -147,7 +147,14 @@ test.describe('meeting preparation', () => {
     await expect(page.getByLabel('客户')).toHaveValue('启明机器人');
   });
 
-  test('shows interim dictation in a readable textarea before recording stops', async ({ page }) => {
+  test('shows interim dictation in a readable textarea before recording stops', async ({ page, electronApp }) => {
+    // Exercise the real IPC and session lifecycle without opening devices or a network STT stream.
+    await electronApp.evaluate(({ app }) => {
+      const require = process.getBuiltinModule('node:module').createRequire(app.getAppPath() + '/package.json');
+      const state = require(app.getAppPath() + '/dist-electron/electron/main.js').AppState.getInstance();
+      state.microphoneCapture = { start() {}, stop() {}, destroy() {} };
+      state.googleSTT_User = { start() {}, stop() {}, finalize() {}, removeAllListeners() {} };
+    });
     await page.getByTestId('meeting-preparation-entry').click();
     const startButton = page.getByRole('button', { name: '开始语音输入' });
     await expect(startButton).toHaveClass(/bg-violet-600/);
@@ -166,8 +173,13 @@ test.describe('meeting preparation', () => {
     });
 
     await expect(description).toHaveValue('明天和启明机器人讨论行业案例');
+    await page.evaluate(() => window.electronAPI.meetingPreparationDictationInject!({
+      text: '最终确认的会议内容', final: true, timestamp: Date.now(),
+    }));
+    await expect(description).toHaveValue('最终确认的会议内容');
     await page.getByRole('button', { name: '停止听写' }).click();
     await expect(description).not.toHaveAttribute('readonly', '');
+    await expect(description).toHaveValue('最终确认的会议内容');
   });
 
   test('applies the confirmed mode and starts without a preparation payload', async ({ page }) => {
