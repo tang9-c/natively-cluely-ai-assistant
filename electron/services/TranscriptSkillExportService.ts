@@ -115,6 +115,7 @@ export async function runTranscriptSkillExport(
 export async function generateTranscriptSkillContent(
   input: GenerateTranscriptSkillContentInput,
 ): Promise<string> {
+  if (input.activeSkill.id === 'meeting-cleanup') return generateMeetingCleanup(input);
   if (estimateTranscriptSkillTokens(input.transcriptMarkdown) <= QCLOUD_TRANSCRIPT_SKILL_DIRECT_INPUT_TOKENS) {
     return callTranscriptSkillLlm(input.llmHelper, {
       message: buildDirectInstruction(input.activeSkill),
@@ -169,6 +170,75 @@ export async function generateTranscriptSkillContent(
   });
 }
 
+// Keep the transcript outside the summary reduction. A model only needs to
+// return changed lines, so omitted lines and late turns survive verbatim.
+async function generateMeetingCleanup(input: GenerateTranscriptSkillContentInput): Promise<string> {
+  // Leave room for line IDs, a summary and corrections within the 6144-token output budget.
+  const chunks = splitTranscriptForSkill(input.transcriptMarkdown, 2400);
+  const request = async (instruction: string, context: string) => {
+    const result = await callTranscriptSkillLlm(input.llmHelper, {
+      message: instruction,
+      context,
+      options: {
+        activeSkill: { ...input.activeSkill, promptBlock: input.activeSkill.promptBlock + '\n本次是分步导出，遵循以下中间格式：\n' + instruction },
+        maxOutputTokens: QCLOUD_TRANSCRIPT_SKILL_OUTPUT_TOKENS,
+        qcloudThinking: { type: 'disabled' },
+      },
+    });
+    if (isLlmFailureFallback(result)) throw new QCloudSkillError('invalid_response');
+    const markdown = result.trim().replace(/^```(?:markdown|md)?\s*\n/i, '').replace(/\n```$/, '');
+    const [summary, edits] = markdown.split(/^# 完整会议记录[ \t]*\r?$/m);
+    if (!summary.includes('# 会议摘要') || !/## 会议待办列表\s+\S/.test(summary)) {
+      throw new QCloudSkillError('invalid_response');
+    }
+    return { summary: summary.trim(), edits };
+  };
+  const parts = await mapWithConcurrency(chunks, QCLOUD_TRANSCRIPT_SKILL_MAP_CONCURRENCY, async chunk => {
+    const lines = chunk.split('\n');
+    const numbered = lines.map((line, i) => line ? `${i + 1}|${line}` : '').join('\n');
+    const { summary, edits } = await request([
+      '按技能格式输出 # 会议摘要 及其五个栏目，摘要控制在 600 字以内。',
+      '接着单独一行输出 # 完整会议记录。应用会自动保留全部原文，此标题下只列出需要纠错的行。',
+      '每行严格使用“原行号|更正后的整行正文”，正文不要带时间戳和说话人。不合并、不拆行、不改变事实。正文中的编号、数字、日期必须原样保留。无需修改时标题下留空。',
+    ].join('\n'), numbered);
+    if (edits === undefined) throw new QCloudSkillError('invalid_response');
+    return { summary, transcript: applyTranscriptCorrections(lines, edits) };
+  });
+
+  let summaries = parts.map(part => part.summary);
+  while (summaries.length > 1) {
+    const groups: string[][] = [];
+    for (let i = 0; i < summaries.length; i += 6) groups.push(summaries.slice(i, i + 6));
+    summaries = await mapWithConcurrency(groups, QCLOUD_TRANSCRIPT_SKILL_MAP_CONCURRENCY, async group => {
+      if (group.length === 1) return group[0];
+      const { summary } = await request('合并摘要，按技能格式仅输出 # 会议摘要 和五个栏目，保留明确待办，不要输出完整会议记录。', group.join('\n\n'));
+      return summary;
+    });
+  }
+  return `${summaries[0]}\n\n# 完整会议记录\n\n${parts.map(part => part.transcript).join('')}`;
+}
+
+function applyTranscriptCorrections(lines: string[], edits: string): string {
+  const numbers = (text: string) => text.match(/\d+(?:[.,]\d+)*/g)?.join('|');
+  const speakerPrefix = /^\[[^\]]+\]\s*[^:：]+[:：]\s*/;
+  const corrections = new Map<number, string>();
+  for (const edit of edits.split('\n')) {
+    const match = /^(\d+)\s*\|\s*(.+)$/.exec(edit.trim());
+    if (!match) continue;
+    const index = Number(match[1]) - 1;
+    if (!lines[index]) continue;
+    const body = match[2].replace(speakerPrefix, '').trim();
+    corrections.set(index, corrections.has(index) ? '' : body);
+  }
+  for (const [index, body] of corrections) {
+    const prefix = lines[index].match(speakerPrefix)?.[0] ?? '';
+    const original = lines[index].slice(prefix.length);
+    if (!body || body.length < original.length / 2) continue;
+    if (numbers(body) === numbers(original)) lines[index] = prefix + body;
+  }
+  return lines.join('\n');
+}
+
 function buildDirectInstruction(activeSkill: TranscriptSkillActiveSkill): string {
   return [
     `请使用技能“${activeSkill.name}”（${activeSkill.id}）处理下面的完整转录，并只输出 Markdown。`,
@@ -208,7 +278,13 @@ async function mapWithConcurrency<T, R>(
     while (nextIndex < items.length) {
       const index = nextIndex;
       nextIndex += 1;
-      results[index] = await mapper(items[index], index);
+      try {
+        results[index] = await mapper(items[index], index);
+      } catch (error) {
+        // Do not queue more billable chunks after the export has failed.
+        nextIndex = items.length;
+        throw error;
+      }
     }
   };
 
@@ -296,7 +372,7 @@ function writeMarkdownExport(input: {
 }): string {
   const downloadsDir = app.getPath('downloads');
   const safeSkillId = sanitizeFilePart(input.skillId) || 'skill';
-  const filePath = path.join(downloadsDir, `cueup-transcript-${safeSkillId}-${formatTimestamp(new Date())}.md`);
+  const stem = `cueup-transcript-${safeSkillId}-${formatTimestamp(new Date())}`;
   const title = input.meetingTitle?.trim() || '未命名会议';
   const content = [
     '---',
@@ -310,8 +386,15 @@ function writeMarkdownExport(input: {
     '',
   ].join('\n');
 
-  fs.writeFileSync(filePath, content, 'utf8');
-  return filePath;
+  for (let n = 0; ; n++) {
+    const filePath = path.join(downloadsDir, `${stem}${n ? '-' + n : ''}.md`);
+    try {
+      fs.writeFileSync(filePath, content, { encoding: 'utf8', flag: 'wx' });
+      return filePath;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+  }
 }
 
 function withTranscriptSkillTimeout<T>(operation: (abortSignal: AbortSignal) => Promise<T>): Promise<T> {
@@ -319,8 +402,9 @@ function withTranscriptSkillTimeout<T>(operation: (abortSignal: AbortSignal) => 
   let timeout: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<T>((_resolve, reject) => {
     timeout = setTimeout(() => {
-      controller.abort(new Error(`Transcript skill export timed out after ${QCLOUD_TRANSCRIPT_SKILL_TIMEOUT_MS}ms`));
-      reject(new Error('技能处理超时，请稍后重试。'));
+      const error = new QCloudSkillError('timeout');
+      reject(error);
+      controller.abort(error);
     }, QCLOUD_TRANSCRIPT_SKILL_TIMEOUT_MS);
   });
 
@@ -334,17 +418,20 @@ function isLlmFailureFallback(value: string): boolean {
   const normalized = value.trim();
   if (!normalized) return true;
 
+  if (/^I encountered an error: .+\. Please try again\.$/s.test(normalized)) return true;
   return [
     "I apologize, but I couldn't generate a response. Please try again.",
     'No AI providers configured',
+    'No AI providers configured. Please add at least one API key in Settings.',
     'Authentication failed',
+    'Authentication failed. Please check your API key in settings.',
     'The AI service is currently overloaded',
-    'I encountered an error:',
+    'The AI service is currently overloaded. Please try again in a moment.',
     'AI 服务未返回有效内容，请稍后重试',
     '未明确指定需使用的具体处理技能',
     '缺少对应处理规则依据',
     '无法对该转录内容执行相关操作',
-  ].some(pattern => normalized.includes(pattern));
+  ].includes(normalized.replace(/。$/, ''));
 }
 
 function sanitizeFilePart(value: string): string {

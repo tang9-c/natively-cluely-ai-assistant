@@ -24,7 +24,7 @@ import {
 import { getModelCapabilities, selectPromptTier, estimateTokens, truncateTranscriptToFit, type PromptTier, type ModelCapabilities } from "./llm/modelCapabilities"
 import { applyQCloudInputBudget, QCLOUD_MEETING_SUMMARY_SAFE_CHUNK_CHARS, QCLOUD_TIMEOUT_POLICIES, readQCloudUsage, resolveQCloudReasoningEffort, type QCloudRequestClass, type QCloudUsageMetrics } from "./llm/QCloudRequestPolicy"
 import { qcloudBackgroundScheduler } from "./llm/QCloudBackgroundScheduler"
-import { normalizeQCloudSkillError } from "./llm/QCloudSkillError"
+import { QCloudSkillError, normalizeQCloudSkillError } from "./llm/QCloudSkillError"
 import { GeminiPromptCache } from "./llm/GeminiPromptCache"
 import { DOUBAO_STRUCTURED_MODEL, DOUBAO_STRUCTURED_PROVIDER_LABEL, DOUBAO_CHAT_MODEL, resolveDoubaoModel } from "./llm/DoubaoModelConstants"
 import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, ProviderScopeError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
@@ -1959,6 +1959,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       return "I apologize, but I couldn't generate a response. Please try again.";
 
     } catch (error: any) {
+      if (error instanceof QCloudSkillError) throw error;
       console.error("[LLMHelper] Critical Error in chatWithGemini:", error);
 
       if (error.message.includes("503") || error.message.includes("overloaded")) {

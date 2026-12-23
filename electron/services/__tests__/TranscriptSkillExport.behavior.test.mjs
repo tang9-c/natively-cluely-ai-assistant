@@ -1,4 +1,6 @@
-import { test } from 'node:test';
+import { test, after } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +12,19 @@ const servicePath = path.resolve(
   __dirname,
   '../../../dist-electron/electron/services/TranscriptSkillExportService.js',
 );
+
+// Exercise the real skill loader and file writer without touching user data.
+const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'transcript-export-'));
+const electronId = require.resolve('electron');
+const previous = require.cache[electronId];
+require.cache[electronId] = { loaded: true, exports: { app: {
+  isReady: () => true, getPath: () => sandbox, getAppPath: () => path.resolve(__dirname, '../../..'),
+} } };
+after(() => {
+  if (previous) require.cache[electronId] = previous;
+  else delete require.cache[electronId];
+  fs.rmSync(sandbox, { recursive: true, force: true });
+});
 
 function loadService() {
   delete require.cache[servicePath];
@@ -176,4 +191,79 @@ test('long transcript does not reduce an LLM failure fallback from a map request
       && error?.userMessage === 'AI 服务未返回有效内容，请稍后重试。',
   );
   assert.equal(calls.some(call => call[5].qcloudReasoningEffort === 'minimal'), false);
+});
+
+const cleanup = { id: 'meeting-cleanup', name: 'meeting-cleanup', promptBlock: '保留时间戳和完整会议记录。' };
+const summary = '# 会议摘要\n## 会议主题\n测试\n## 会议时间\n未提供\n## 参会人\n甲\n## 会议主要内容总结\n测试\n## 会议待办列表\n无明确待办';
+
+test('cleanup assembles every turn locally even across the direct and output limits', async () => {
+  const { generateTranscriptSkillContent } = loadService();
+  const lines = Array.from({ length: 800 }, (_, i) => `[00:01] 甲: 编号${i}，今天讨论明天的测试安排和发布计划。`);
+  const calls = [];
+  const llmHelper = { async chatWithGemini(message, _, context) {
+    if (message.includes('合并摘要')) return summary;
+    calls.push(context);
+    if (calls.length === 1) await new Promise(resolve => setTimeout(resolve, 15));
+    return summary + '\n# 完整会议记录\n';
+  } };
+  const result = await generateTranscriptSkillContent({ activeSkill: cleanup, transcriptMarkdown: lines.join('\n'), llmHelper });
+  assert.ok(calls.length > 2);
+  assert.equal(result, summary + '\n\n# 完整会议记录\n\n' + lines.join('\n'));
+});
+
+test('cleanup applies only unambiguous corrections and preserves speaker, time and literal error text', async () => {
+  const { generateTranscriptSkillContent } = loadService();
+  const text = '[00:01] 甲: 侧试\n[00:02] 乙: 原文 Authentication failed\n[00:03] 甲: 不改\n[00:04] 乙: 编号0001，周五确认';
+  const result = await generateTranscriptSkillContent({ activeSkill: cleanup, transcriptMarkdown: text,
+    llmHelper: { async chatWithGemini() { return summary + '\n# 完整会议记录\n1|测试\n3|冲突\n3|重复\n4|周五确认\n5|虚构'; } } });
+  assert.equal(result, summary + '\n\n# 完整会议记录\n\n' + text.replace('侧试', '测试'));
+});
+
+test('cleanup rejects an empty or broken response instead of saving a partial export', async () => {
+  const { generateTranscriptSkillContent } = loadService();
+  for (const value of ['', 'Authentication failed', '# 会议摘要\n半截']) {
+    await assert.rejects(generateTranscriptSkillContent({ activeSkill: cleanup, transcriptMarkdown: '测试',
+      llmHelper: { async chatWithGemini() { return value; } } }), { code: 'invalid_response' });
+  }
+});
+
+test('transcript deadline aborts the call and retains the typed timeout', async () => {
+  const { generateTranscriptSkillContent } = loadService();
+  const original = globalThis.setTimeout;
+  let signal;
+  try {
+    globalThis.setTimeout = (fn, ms, ...args) => original(fn, ms === 120000 ? 1 : ms, ...args);
+    await assert.rejects(generateTranscriptSkillContent({ activeSkill, transcriptMarkdown: '超时',
+      llmHelper: { chatWithGemini(...args) { signal = args[5].abortSignal; return new Promise(() => {}); } } }),
+      { code: 'timeout' });
+    assert.equal(signal.aborted, true);
+  } finally { globalThis.setTimeout = original; }
+});
+
+
+test('same-minute exports keep separate files, including literal AI errors in the meeting', async () => {
+  const { runTranscriptSkillExport } = loadService();
+  const llm = { async chatWithGemini() { return summary + '\n# 完整会议记录'; } };
+  const exportOne = transcriptMarkdown => runTranscriptSkillExport({ skillId: cleanup.id, transcriptMarkdown }, llm);
+  const [a, b] = await Promise.all([exportOne('甲: Authentication failed'), exportOne('乙: 第二场')]);
+  assert.equal(a.success, true);
+  assert.equal(b.success, true);
+  assert.notEqual(a.filePath, b.filePath);
+  assert.match(fs.readFileSync(a.filePath, 'utf8'), /甲: Authentication failed/);
+  assert.match(fs.readFileSync(b.filePath, 'utf8'), /乙: 第二场/);
+});
+
+test('cleanup preserves oversized utterances and does not export a failed middle chunk', async () => {
+  const { runTranscriptSkillExport } = loadService();
+  const input = { skillId: cleanup.id, transcriptMarkdown: '[00:01] 甲: ' + '测试'.repeat(4000) + '尾声' };
+  const good = summary + '\n# 完整会议记录';
+  const result = await runTranscriptSkillExport(input, { async chatWithGemini() { return good; } });
+  assert.ok(fs.readFileSync(result.filePath, 'utf8').endsWith(input.transcriptMarkdown + '\n'));
+  const before = fs.readdirSync(sandbox);
+  let calls = 0;
+  await assert.rejects(runTranscriptSkillExport(input, { async chatWithGemini() {
+    if (++calls === 2) throw new Error('QCLOUD API 429: rate limit exceeded');
+    return good;
+  } }), { code: 'rate_limit' });
+  assert.deepEqual(fs.readdirSync(sandbox), before);
 });
