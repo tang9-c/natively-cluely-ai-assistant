@@ -21,8 +21,11 @@ import { useMeetingAutosave } from '../hooks/useMeetingAutosave';
 import type { IdentityChoice } from './meeting/SpeakerIdentityMenu';
 import { TranscriptVirtualList } from './meeting/TranscriptVirtualList';
 
-const formatTime = (ms: number) => {
+const formatTime = (ms: number, withSeconds = false) => {
     const date = new Date(ms);
+    if (withSeconds) {
+        return [date.getHours(), date.getMinutes(), date.getSeconds()].map(value => String(value).padStart(2, '0')).join(':');
+    }
     return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }).toLowerCase();
 };
 
@@ -57,10 +60,10 @@ const cleanMarkdown = (content: string) => {
 
 const formatTranscriptForSkill = (transcript?: Meeting['transcript']) => {
     return (transcript || [])
-        .filter(entry => !['system', 'ai', 'assistant', 'model'].includes(entry.speaker?.toLowerCase()))
+        .filter(entry => entry.text?.trim() && !['system', 'ai', 'assistant', 'model'].includes(entry.speaker?.toLowerCase()))
         .map(t => {
             const speaker = resolveSpeakerIdentity(t).label;
-            return `[${formatTime(t.timestamp)}] ${speaker}: ${t.text}`;
+            return `[${formatTime(t.timestamp, true)}] ${speaker}: ${t.text}`;
         })
         .join('\n');
 };
@@ -201,7 +204,7 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
         () => buildVisibleTranscriptRows(meeting.transcript),
         [meeting.transcript],
     );
-    const canRunTranscriptSkill = activeTab === 'transcript' && visibleTranscriptRows.length > 0;
+    const canRunTranscriptSkill = activeTab === 'transcript' && visibleTranscriptRows.some(row => row.entry.text?.trim());
     const visibleCoachingInsights = getVisibleCoachingInsights(meeting.detailedSummary);
     const visibleFollowUpDraft = getVisibleFollowUpDraft(meeting.detailedSummary);
     const followUpDraftNotice = hasManuallyEditedActions(meeting.editState) ? '（行动项已修改，草稿未自动更新）' : '';
@@ -319,6 +322,11 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
             return;
         }
 
+        const transcriptMarkdown = formatTranscriptForSkill(meeting.transcript);
+        if (!transcriptMarkdown) {
+            setSkillExportStatus({ message: '没有可用的转录内容。', error: true });
+            return;
+        }
         setRunningSkillId(skill.id);
         setSkillExportStatus({ message: `正在使用“${skill.name}”处理转录...` });
         try {
@@ -326,7 +334,7 @@ const MeetingDetails = React.forwardRef<MeetingDetailsHandle, MeetingDetailsProp
                 skillId: skill.id,
                 meetingId: meeting.id,
                 meetingTitle: meeting.title,
-                transcriptMarkdown: formatTranscriptForSkill(meeting.transcript),
+                transcriptMarkdown,
             });
 
             if (!result?.success || !result.filePath) {

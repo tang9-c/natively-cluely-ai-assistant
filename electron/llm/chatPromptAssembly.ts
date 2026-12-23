@@ -11,6 +11,7 @@ export interface ChatPromptAssemblyInput {
 }
 
 export interface ChatPromptOptions {
+  transcriptOnly?: boolean;
   activeModePrompt?: string;
   activeSkill?: ActiveSkillForPrompt | null;
   qcloudModel?: string;

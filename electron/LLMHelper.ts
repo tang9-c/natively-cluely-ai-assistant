@@ -106,6 +106,7 @@ export interface StructuredGenerationTimingEvent {
 }
 
 interface ProviderRequestOptions {
+  transcriptOnly?: boolean;
   structuredOutput?: boolean;
   maxOutputTokens?: number;
   timeoutMs?: number;
@@ -1628,7 +1629,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     try {
       console.log(`[LLMHelper] chatWithGemini called`, { messageLength: message.length, imageCount: imagePaths?.length ?? 0, hasContext: Boolean(context) })
 
-      const profileContext = this.buildProfileContext();
+      // Transcript exports have a known source. Do not mix in other data or infer
+      // scopes from quoted words such as "meeting summary".
+      const transcriptOnly = chatPromptOptions?.transcriptOnly === true;
+      const profileContext = transcriptOnly ? undefined : this.buildProfileContext();
       if (profileContext) {
         context = context ? `${profileContext}\n\n${context}` : profileContext;
       }
@@ -1641,7 +1645,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       // If knowledge mode is active, check for intro questions and
       // inject system prompt + relevant context
       // ============================================================
-      if (this.knowledgeOrchestrator?.isKnowledgeMode()) {
+      if (!transcriptOnly && this.knowledgeOrchestrator?.isKnowledgeMode()) {
         try {
           // Feed only to the depth scorer — NOT feedInterviewerUtterance, which also routes to the
           // negotiation tracker and would misclassify the user's typed question as a recruiter utterance.
@@ -1714,12 +1718,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         gemini: buildMessage(finalGeminiPrompt),
         groq: buildMessage(finalGroqPrompt),
       };
-      const contextScopes = context
-        ? ['transcript' as ProviderDataScope, ...knowledgeDataScopes, ...this.inferContextScopes(context)]
+      const contextScopes: ProviderDataScope[] = transcriptOnly ? ['transcript'] : context
+        ? ['transcript', ...knowledgeDataScopes, ...this.inferContextScopes(context)]
         : knowledgeDataScopes;
       const outboundScopes = this.scopesForPayload(message, imagePaths, contextScopes);
       const scopePolicy = this.getProviderScopePolicy();
       const deniedOutboundScopes = this.getDeniedOutboundScopes(message, imagePaths, contextScopes);
+      if (transcriptOnly) assertProviderDataScopes('transcript-skill', ['transcript'], scopePolicy);
       const shouldOmitContext = deniedOutboundScopes.some(scope => scope === 'transcript' || scope === 'reference_files' || scope === 'profile_history' || scope === 'post_call_summary');
       const cloudContext = shouldOmitContext ? undefined : context;
       const buildCloudMessage = (systemPrompt: string) => {
@@ -1798,6 +1803,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         if (nativelyKey) {
           try {
             return await this.generateWithNatively(cloudUserContent, openaiSystemPrompt, cloudImagePaths, {
+              transcriptOnly,
               maxOutputTokens: chatPromptOptions?.maxOutputTokens,
               timeoutMs: qcloudChatTimeoutMs,
               abortSignal: chatPromptOptions?.abortSignal,
@@ -1884,6 +1890,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
             providers.push({
               name: routedProvider.name,
               execute: () => this.generateWithNatively(cloudUserContent, openaiSystemPrompt, cloudIsMultimodal ? cloudImagePaths : undefined, {
+                transcriptOnly,
                 maxOutputTokens: chatPromptOptions?.maxOutputTokens,
                 timeoutMs: qcloudChatTimeoutMs,
                 abortSignal: chatPromptOptions?.abortSignal,
@@ -2744,6 +2751,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         completionMs: Date.now() - requestStartedAt,
         ...readQCloudUsage(data),
       });
+      if (_options.transcriptOnly && data.choices?.[0]?.finish_reason === 'length') {
+        throw new QCloudSkillError('invalid_response', { userMessage: 'AI 返回的内容不完整，已停止导出，请重试。' });
+      }
       return data.choices?.[0]?.message?.content || data.content || '';
     } catch (error) {
       trackQCloudTiming('provider_error', 'failed', Date.now() - requestStartedAt);

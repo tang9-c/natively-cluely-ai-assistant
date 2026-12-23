@@ -267,3 +267,53 @@ test('cleanup preserves oversized utterances and does not export a failed middle
   } }), { code: 'rate_limit' });
   assert.deepEqual(fs.readdirSync(sandbox), before);
 });
+
+test('long reviews carry original quotes to final synthesis and request skill-specific evidence', async () => {
+  const { generateTranscriptSkillContent } = loadService();
+  const transcriptMarkdown = '甲'.repeat(11999) + '\n[12:30:23] 乙: 我只承诺周五报价。';
+  for (const [id, rule] of [['interview-evaluation', '逐题'], ['interview-review-software-engineer', '逐题'],
+    ['interview-review-b2b-sales', '逐题'], ['interview-review-enterprise-consultant', '逐题'],
+    ['interview-review-enterprise-project-manager', '逐题'], ['interview-review-product-manager', '逐题'],
+    ['sales-qc-review', '原话'], ['fde-qc-review', '原话'], ['meeting-accountability', '责任人'], ['customer-recap', '次数']]) {
+    const calls = [];
+    await generateTranscriptSkillContent({ activeSkill: { ...activeSkill, id }, transcriptMarkdown,
+      llmHelper: { async chatWithGemini(...args) { calls.push(args); return '片段提要'; } } });
+    assert.equal(calls.length, 3);
+    assert.ok(calls[0][0].includes(rule), id);
+    assert.ok(calls[2][2].includes(transcriptMarkdown), id);
+    assert.ok(calls.every(args => args[5].transcriptOnly));
+  }
+});
+
+test('humanizing preserves unedited turns and numbers across chunk boundaries', async () => {
+  const { generateTranscriptSkillContent } = loadService();
+  const text = '[09:00:01] 甲: 进行讨论\n[09:00:02] 乙: 编号123\n' + '不修改。\n'.repeat(3200) + '末句';
+  let calls = 0;
+  const result = await generateTranscriptSkillContent({ activeSkill: { ...activeSkill, id: 'humanize-ai-text' },
+    transcriptMarkdown: text, llmHelper: { async chatWithGemini() {
+      return ++calls === 1 ? '1|讨论\n2|编号999' : 'NO_CHANGES';
+    } } });
+  assert.ok(calls > 2);
+  assert.equal(result, text.replace('进行讨论', '讨论'));
+});
+
+test('very long reviews retain quoted source turns from early and late chunks', async () => {
+  const { generateTranscriptSkillContent } = loadService();
+  const transcriptMarkdown = '[09:00:01] 甲: 原文开头\n' + '无关说明。\n'.repeat(45000) + '[11:55:05] 乙: 原文结尾';
+  let final;
+  await generateTranscriptSkillContent({ activeSkill: { ...activeSkill, id: 'customer-recap' }, transcriptMarkdown,
+    llmHelper: { async chatWithGemini(message, _, context, a, b, options) {
+      if (options.qcloudReasoningEffort) final = context;
+      return '引用 09:00:01 和 11:55:05';
+    } } });
+  assert.match(final, /原文开头[\s\S]*原文结尾/);
+  assert.ok(!final.includes('无关说明'));
+});
+
+test('label-only legacy transcript does not invoke a provider', async () => {
+  const { runTranscriptSkillExport } = loadService();
+  const result = await runTranscriptSkillExport({ skillId: 'customer-recap',
+    transcriptMarkdown: '[09:01:01] 身份未确认:  \n[09:02] 甲: ' }, { chatWithGemini: assert.fail });
+  assert.equal(result.success, false);
+  assert.match(result.error, /没有可用/);
+});

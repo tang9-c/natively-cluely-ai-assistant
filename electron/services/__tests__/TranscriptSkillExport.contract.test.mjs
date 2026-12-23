@@ -65,7 +65,7 @@ test('transcript skill export service enforces bounded direct and map-reduce bou
   assert.match(source, /generateTranscriptSkillContent/);
   assert.match(source, /mapWithConcurrency/);
   assert.match(source, /maxOutputTokens:\s*QCLOUD_TRANSCRIPT_SKILL_OUTPUT_TOKENS/);
-  assert.match(source, /maxOutputTokens:\s*QCLOUD_TRANSCRIPT_SKILL_MAP_OUTPUT_TOKENS/);
+  assert.match(source, /maxOutputTokens:\s*evidence \? 3072 : QCLOUD_TRANSCRIPT_SKILL_MAP_OUTPUT_TOKENS/);
   assert.match(source, /totalTimeoutMs:\s*QCLOUD_TRANSCRIPT_SKILL_TIMEOUT_MS/);
   assert.match(source, /qcloudThinking:\s*\{\s*type:\s*['"]disabled['"]\s*\}/);
   assert.match(source, /qcloudReasoningEffort:\s*['"]minimal['"]/);

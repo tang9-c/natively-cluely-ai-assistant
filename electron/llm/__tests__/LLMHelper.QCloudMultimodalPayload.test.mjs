@@ -100,3 +100,34 @@ test('text-only QCLOUD requests keep string content', async () => {
     assert.equal(Object.hasOwn(requests[0], 'images'), false);
   });
 });
+
+test('QCLOUD transcript skill rejects length-limited output even when text is present', async t => {
+  const helper = new LLMHelper();
+  helper.setNativelyKey('test-key');
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    choices: [{ finish_reason: 'length', message: { content: '# 结果\n未完成的第一段' } }],
+  })));
+  await assert.rejects(helper.generateWithNatively('测试', undefined, undefined, { transcriptOnly: true }),
+    error => error.code === 'invalid_response' && error.userMessage.includes('不完整'));
+});
+
+test('transcript exports keep literal scope words and exclude profile and knowledge context', async () => {
+  const helper = new LLMHelper();
+  helper.currentModelId = 'codex-cli';
+  helper.codexCliConfig = { enabled: true };
+  helper.buildProfileContext = () => 'unrelated profile';
+  helper.knowledgeOrchestrator = { isKnowledgeMode() { throw new Error('unexpected knowledge lookup'); } };
+  helper.getProviderScopePolicy = () => ({ transcript: true, profile_history: false, post_call_summary: false, reference_files: false });
+  let sent;
+  helper.generateWithCodexCli = async text => { sent = text; return 'ok'; };
+  const transcript = '原文包含 meeting summary、mode_retrieval 和 <user_context 字样。';
+  const result = await helper.chatWithGemini('整理', undefined, transcript, false, undefined, { transcriptOnly: true });
+  assert.equal(result, 'ok');
+  assert.ok(sent.includes(transcript));
+  assert.ok(!sent.includes('unrelated profile'));
+
+  helper.getProviderScopePolicy = () => ({ transcript: false });
+  sent = undefined;
+  await helper.chatWithGemini('整理', undefined, transcript, false, undefined, { transcriptOnly: true });
+  assert.equal(sent, undefined, 'denying transcript scope blocks the request entirely');
+});

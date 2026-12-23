@@ -58,3 +58,20 @@ test('transcript skill formats the saved snapshot after flush and never runs aft
   await run({ id: 'skill', name: '测试' }); assert.equal(writes.length, 1); assert.match(writes[0].transcriptMarkdown, /最新保存转录/); assert.doesNotMatch(writes[0].transcriptMarkdown, /stale render/);
   controller.flush = async () => false; await run({ id: 'skill', name: '测试' }); assert.equal(writes.length, 1);
 });
+
+test('skill export skips blank turns and distinguishes utterances in the same minute', async () => {
+  const module = { exports: {} };
+  new Function('Date', 'require', 'module', 'exports', code)(Date, require, module, module.exports);
+  const entry = { speaker: 'user', text: '  ', timestamp: new Date(2026, 0, 1, 9, 1, 1).getTime() };
+  const meeting = { transcript: [entry] };
+  assert.equal(module.exports.derive(meeting, 'transcript').canRunTranscriptSkill, false);
+  const writes = [];
+  const run = module.exports.skillRunner({ flush: async () => true, snapshot: () => ({ meeting }) },
+    { transcriptSkillRun: async input => writes.push(input.transcriptMarkdown) });
+  await run({ id: 'x' });
+  assert.deepEqual(writes, []);
+  meeting.transcript = [entry, { ...entry, text: '甲' }, { ...entry, timestamp: entry.timestamp + 55000, text: '乙' }];
+  await run({ id: 'x' });
+  assert.equal(writes[0].split('\n').length, 2);
+  assert.match(writes[0], /:01:01.*甲\n.*:01:56.*乙/);
+});
