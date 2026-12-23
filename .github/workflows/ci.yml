@@ -1,0 +1,114 @@
+name: Full CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_live_tests:
+        description: Run paid QCLOUD and Doubao tests with repository secrets
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  offline:
+    name: ${{ matrix.suite }}
+    runs-on: macos-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [quality, types, node, electron, browser, e2e, production, privacy]
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install matching Chromium
+        if: matrix.suite == 'node' || matrix.suite == 'browser'
+        run: npx --no-install playwright install chromium
+      - name: Prepare Electron test modules
+        if: contains(fromJSON('["node","electron","privacy"]'), matrix.suite)
+        run: npm run build:electron
+      - name: Check changes and JavaScript syntax
+        if: matrix.suite == 'quality'
+        run: |
+          git diff --check HEAD^ HEAD
+          git ls-files -z '*.js' '*.cjs' '*.mjs' | xargs -0 -n 1 -P 4 node --check
+          node scripts/context-quality-gate.mjs --base HEAD^ --list
+          node tests/utils/sales-transcript-fixture-validator.mjs tests/fixtures/demo/03_master_transcript/sales/sales_full_lifecycle_meeting.json
+      - name: Typecheck renderer
+        if: matrix.suite == 'types'
+        run: npx --no-install tsc --noEmit -p tsconfig.json
+      - name: Typecheck Electron
+        if: "!cancelled() && matrix.suite == 'types'"
+        run: npm run typecheck:electron
+      - name: Run offline suite
+        if: matrix.suite != 'quality' && matrix.suite != 'types'
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          case "$SUITE" in
+            node|electron) bash scripts/ci-summary.sh node scripts/run-ci-tests.mjs "$SUITE" ;;
+            browser) bash scripts/ci-summary.sh npm run test:e2e -- '(^|[ /])overlay-.*\.spec\.ts' ;;
+            e2e) bash scripts/ci-summary.sh npm run test:e2e -- --grep-invert '(^|[ /])overlay-.*\.spec\.ts' ;;
+            production) bash scripts/ci-summary.sh npm run test:e2e:production ;;
+            privacy)
+              for stage in product replay metrics; do
+                echo "Dynamic actions: $stage"
+                bash scripts/ci-summary.sh node "scripts/run-dynamic-actions-$stage.mjs"
+              done
+              bash scripts/ci-summary.sh node scripts/assert-dynamic-action-report-privacy.mjs ;;
+            *) exit 1 ;;
+          esac
+      - name: Context smoke
+        if: "!cancelled() && matrix.suite == 'electron'"
+        run: bash scripts/ci-summary.sh npm run test:quality:smoke:no-build
+      - name: Context diagnostics
+        if: "!cancelled() && matrix.suite == 'electron'"
+        run: bash scripts/ci-summary.sh npm run test:quality:diagnostics:no-build
+      - name: Screen benchmark
+        if: "!cancelled() && matrix.suite == 'electron'"
+        run: bash scripts/ci-summary.sh node scripts/bench-screen-understanding.mjs
+
+  live:
+    if: inputs.run_live_tests
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check required credentials
+        env:
+          QCLOUD_KEY: ${{ secrets.QCLOUD_LIVE_API_KEY || secrets.NATIVELY_API_KEY }}
+          DOUBAO_KEY: ${{ secrets.DOUBAO_AUC_API_KEY || secrets.DOUBAO_API_KEY }}
+        run: |
+          : "${QCLOUD_KEY:?Missing QCLOUD_LIVE_API_KEY or NATIVELY_API_KEY}"
+          : "${DOUBAO_KEY:?Missing DOUBAO_AUC_API_KEY or DOUBAO_API_KEY}"
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build:electron
+      - name: QCLOUD live tests and real STT replays
+        env:
+          QCLOUD_LIVE_API_KEY: ${{ secrets.QCLOUD_LIVE_API_KEY || secrets.NATIVELY_API_KEY }}
+        run: |
+          bash scripts/ci-summary.sh npm run test:live
+          for mode in sales fde team-meet recruiting; do
+            echo "Real STT replay: $mode"
+            bash scripts/ci-summary.sh node "scripts/run-$mode-real-stt-replay.mjs"
+          done
+      - name: Doubao AUC smoke
+        env:
+          DOUBAO_AUC_API_KEY: ${{ secrets.DOUBAO_AUC_API_KEY || secrets.DOUBAO_API_KEY }}
+        run: bash scripts/ci-summary.sh npm run test:doubao-auc:real
