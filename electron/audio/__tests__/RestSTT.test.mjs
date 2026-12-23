@@ -14,6 +14,7 @@
 // stub that resolves with `{ data: { text: 'stub' } }`. That stub is restored
 // in afterEach so the test run is hermetic.
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -91,22 +92,6 @@ function silentPcm16le(samples = 4000) {
   return Buffer.alloc(samples * 2);
 }
 
-function blockInWorker(ms) {
-  return new Promise((resolve, reject) => {
-    const worker = new Worker(`
-      const { parentPort, workerData } = require('worker_threads');
-      const deadline = Date.now() + workerData.ms;
-      while (Date.now() < deadline) {}
-      parentPort.postMessage('done');
-    `, { eval: true, workerData: { ms } });
-    worker.once('message', () => {
-      resolve();
-      void worker.terminate();
-    });
-    worker.once('error', reject);
-  });
-}
-
 describe('RestSTT — construction', () => {
   test('builds a working instance for the groq provider with a default model', async () => {
     const { RestSTT } = await loadRestSTT();
@@ -134,80 +119,126 @@ describe('RestSTT — construction', () => {
   });
 });
 
-test('RestSTT emits after annotator timeout while worker-backed speaker verification keeps computing', async () => {
+test('RestSTT emits once on timeout and ignores a late worker match', { timeout: 5000 }, async t => {
   const { RestSTT } = await loadRestSTT();
   const { SpeakerVerificationAnnotator } = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/services/speaker/SpeakerVerificationAnnotator.js')).href);
   const stt = new RestSTT('groq', 'k');
-  let verificationFinished = false;
+  const events = [];
   const transcripts = [];
+  // Hold the result until the transcript arrives, independent of worker startup speed.
+  const worker = new Worker(`
+    const { parentPort } = require('node:worker_threads');
+    parentPort.once('message', () => parentPort.postMessage({
+      status: 'verified', speakerVerification: { isMe: true, confidence: 0.96 },
+    }));
+  `, { eval: true });
+  t.after(() => worker.terminate());
+  await once(worker, 'online');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let verification;
   stt.setSpeakerVerificationAnnotator(new SpeakerVerificationAnnotator({
     getMode: () => 'local',
     timeoutMs: 20,
+    onTimeout: () => events.push('timeout'),
     service: {
-      verify: async () => {
-        await blockInWorker(120);
-        verificationFinished = true;
-        return { status: 'verified' };
+      verify: (_samples, { signal }) => {
+        events.push('verify');
+        signal.addEventListener('abort', () => events.push('abort'), { once: true });
+        verification = once(worker, 'message').then(([result]) => {
+          events.push('worker');
+          return result;
+        });
+        return verification;
       },
     },
   }));
-  stt.on('transcript', event => transcripts.push(event));
+  stt.on('transcript', event => {
+    events.push('transcript');
+    transcripts.push(event);
+  });
 
-  const startedAt = Date.now();
-  await stt.emitUploadResult('同步验证不应延迟转写。', loudPcm16le(16000 * 2));
-
-  assert.equal(transcripts.length, 1);
+  const upload = stt.emitUploadResult('同步验证不应延迟转写。', loudPcm16le(16000 * 2));
+  t.mock.timers.tick(19);
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['verify']);
+  t.mock.timers.tick(1);
+  await upload;
+  assert.deepEqual(events, ['verify', 'abort', 'timeout', 'transcript']);
   assert.equal(transcripts[0].text, '同步验证不应延迟转写。');
-  assert.ok(Date.now() - startedAt < 100);
-  assert.equal(verificationFinished, false);
-  await new Promise(resolve => setTimeout(resolve, 150));
-  assert.equal(verificationFinished, true);
+  assert.equal(transcripts[0].speakerVerification, undefined);
+
+  worker.postMessage('release');
+  await verification;
+  await new Promise(setImmediate);
+  assert.deepEqual(events, ['verify', 'abort', 'timeout', 'transcript', 'worker']);
+  assert.equal(transcripts.length, 1);
+  assert.equal(transcripts[0].speakerVerification, undefined);
 });
 
-test('RestSTT preserves speaker verification metadata when local verification returns within the timeout', async () => {
+test('RestSTT preserves speaker verification metadata when local verification returns within the timeout', { timeout: 5000 }, async t => {
   const { RestSTT } = await loadRestSTT();
   const { SpeakerVerificationAnnotator } = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/services/speaker/SpeakerVerificationAnnotator.js')).href);
   const stt = new RestSTT('groq', 'k');
   const transcripts = [];
+  const events = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   stt.setSpeakerVerificationAnnotator(new SpeakerVerificationAnnotator({
     getMode: () => 'local',
     timeoutMs: 200,
+    onTimeout: () => events.push('timeout'),
     service: {
-      verify: async () => ({
-        status: 'verified',
-        speakerVerification: {
-          provider: 'local-speaker-verification',
-          profileId: 'me',
-          isMe: true,
-          confidence: 0.96,
-          threshold: 0.72,
-        },
-      }),
+      verify: async (_samples, { signal }) => {
+        events.push('verify');
+        signal.addEventListener('abort', () => events.push('abort'), { once: true });
+        return {
+          status: 'verified',
+          speakerVerification: {
+            provider: 'local-speaker-verification',
+            profileId: 'me',
+            isMe: true,
+            confidence: 0.96,
+            threshold: 0.72,
+          },
+        };
+      },
     },
   }));
-  stt.on('transcript', event => transcripts.push(event));
+  stt.on('transcript', event => {
+    events.push('transcript');
+    transcripts.push(event);
+  });
 
   await stt.emitUploadResult('这是我的发言。', loudPcm16le(16000 * 2));
 
+  // A timely match must cancel its deadline, even after the clock advances.
+  t.mock.timers.tick(200);
+  assert.deepEqual(events, ['verify', 'transcript']);
   assert.equal(transcripts.length, 1);
   assert.equal(transcripts[0].speakerVerification?.isMe, true);
   assert.equal(transcripts[0].speakerVerification?.confidence, 0.96);
 });
 
-test('RestSTT annotates structured utterances concurrently so timeout does not multiply by speaker turn count', async () => {
+test('RestSTT annotates structured utterances concurrently so timeout does not multiply by speaker turn count', { timeout: 5000 }, async t => {
   const { RestSTT } = await loadRestSTT();
   const { SpeakerVerificationAnnotator } = await import(pathToFileURL(path.resolve(__dirname, '../../../dist-electron/electron/services/speaker/SpeakerVerificationAnnotator.js')).href);
   const stt = new RestSTT('doubao-auc', 'k');
   const transcripts = [];
+  const events = [];
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   stt.setSpeakerVerificationAnnotator(new SpeakerVerificationAnnotator({
     getMode: () => 'local',
     timeoutMs: 30,
-    service: { verify: () => new Promise(() => {}) },
+    onTimeout: () => events.push('timeout'),
+    service: {
+      verify: () => {
+        events.push('verify');
+        return new Promise(() => {});
+      },
+    },
   }));
   stt.on('transcript', event => transcripts.push(event));
 
-  const startedAt = Date.now();
-  await stt.emitUploadResult({
+  const upload = stt.emitUploadResult({
     text: '第一段 第二段 第三段',
     utterances: [
       { text: '第一段', startMs: 0, endMs: 2000, providerSpeakerId: '1' },
@@ -215,10 +246,13 @@ test('RestSTT annotates structured utterances concurrently so timeout does not m
       { text: '第三段', startMs: 4000, endMs: 6000, providerSpeakerId: '3' },
     ],
   }, loudPcm16le(16000 * 6));
-  const elapsedMs = Date.now() - startedAt;
-
-  assert.equal(transcripts.length, 3);
-  assert.ok(elapsedMs < 80, `structured utterance annotation should be concurrent, took ${elapsedMs}ms`);
+  assert.deepEqual(events, ['verify', 'verify', 'verify']);
+  assert.equal(transcripts.length, 0);
+  t.mock.timers.tick(30);
+  await upload;
+  assert.deepEqual(events, ['verify', 'verify', 'verify', 'timeout', 'timeout', 'timeout']);
+  assert.deepEqual(transcripts.map(event => event.text), ['第一段', '第二段', '第三段']);
+  assert.ok(transcripts.every(event => !event.speakerVerification));
 });
 
 describe('RestSTT — configuration setters', () => {
