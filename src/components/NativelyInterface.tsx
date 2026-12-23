@@ -624,15 +624,12 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     return () => window.removeEventListener('storage', handleStorage);
   }, []);
 
-  // Auto-scroll to bottom on every messages update when toggle is enabled.
-  // 'auto' (instant) instead of 'smooth' is intentional: streaming tokens fire
-  // this effect tens of times per second; smooth would restart the animation
-  // each time and never reach bottom, producing visible chase/jitter.
-  useEffect(() => {
-    if (!autoScroll) return;
-    if (messages.length === 0) return;
-    messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
-  }, [messages, autoScroll]);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  // scrollIntoView also scrolls ancestors, pushing the meeting controls out of view.
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior) => {
+    const container = scrollContainerRef.current;
+    if (container) container.scrollTo({ top: container.scrollHeight, behavior });
+  }, []);
 
   const [rollingSegments, setRollingSegments] = useState<NativeAudioTranscriptPayload[]>([]);
   const rollingTranscript = rollingSegments.map(segment => `${resolveSpeakerIdentity(segment).label}: ${segment.text}`).join('  ·  ');
@@ -653,9 +650,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // first render, which reads inputValue="" and silently no-ops on submit.
   // Updated on every render below.
   const handleManualSubmitRef = useRef<() => void>(() => {});
-  const messagesEndRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const rafDimUpdateRef = useRef<number | null>(null);
   const codeExpandedRef = useRef(false);
   const animationControlsRef = useRef<ReturnType<typeof animate> | null>(null);
@@ -1866,6 +1861,20 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   const streamingIntentRef = useRef<string | null>(null);
   const streamingRafRef    = useRef<number | null>(null);
 
+  useLayoutEffect(() => {
+    if (!autoScroll || !isExpanded || !messages.length) return;
+    const followBottom = () => scrollMessagesToBottom('auto');
+    followBottom();
+
+    // Later tokens bypass React. Follow the rendered bubble after Markdown
+    // reflows without forcing a layout read for every incoming token.
+    const node = streamingNodeRef.current;
+    if (!node) return;
+    const observer = new ResizeObserver(followBottom);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [autoScroll, isExpanded, messages, scrollMessagesToBottom]);
+
   // Helper: render accumulated markdown to the streaming DOM node via RAF.
   // Called after every token write. Schedules at most one RAF per frame.
   const scheduleMarkdownRender = useCallback(() => {
@@ -2524,7 +2533,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       ]);
       // Scroll to bottom when user sends message
       setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        scrollMessagesToBottom('smooth');
       }, 50);
     }
 
@@ -2674,7 +2683,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       ]);
       // Scroll to bottom when user sends message
       setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        scrollMessagesToBottom('smooth');
       }, 50);
     }
 
@@ -2717,7 +2726,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       ]);
       // Scroll to bottom when user sends message
       setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        scrollMessagesToBottom('smooth');
       }, 50);
     }
 
@@ -2965,7 +2974,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
 
       // Scroll to bottom when user sends message
       setTimeout(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        scrollMessagesToBottom('smooth');
       }, 50);
 
       // Add placeholder for streaming response
@@ -3108,7 +3117,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
 
     // Scroll to bottom when user sends message
     setTimeout(() => {
-      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      scrollMessagesToBottom('smooth');
     }, 50);
 
     // Add placeholder for streaming response
@@ -4698,7 +4707,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                       </div>
                     </div>
                   )}
-                  <div ref={messagesEndRef} />
                 </motion.div>
               )}
 

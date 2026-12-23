@@ -18,7 +18,7 @@ export default function TopPill({
     onLogoClick,
 }: TopPillProps) {
     return (
-        <div className="flex justify-center mt-2 select-none z-50">
+        <div className="sticky top-2 flex justify-center mt-2 select-none z-50">
             <div
                 data-overlay-interactive="true"
                 className="

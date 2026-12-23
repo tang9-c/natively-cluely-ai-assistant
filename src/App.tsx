@@ -424,7 +424,7 @@ const App: React.FC = () => {
     return (
       <ErrorBoundary context="Overlay">
         <React.Suspense fallback={AppFallback}>
-          <div className="w-full relative bg-transparent">
+          <div className="w-full relative max-h-screen overflow-y-auto bg-transparent">
             <QueryClientProvider client={queryClient}>
               <ToastProvider>
                 <div

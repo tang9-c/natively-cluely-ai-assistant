@@ -30,7 +30,7 @@ test('only visible CueUp surfaces are marked interactive', () => {
   assert.match(interfaceSource, /ref=\{shellRef\}[\s\S]{0,200}data-overlay-interactive/);
   assert.match(
     pillSource,
-    /<div className="flex justify-center mt-2 select-none z-50">\s*<div\s*data-overlay-interactive="true"/,
+    /<div className="sticky top-2 flex justify-center mt-2 select-none z-50">\s*<div\s*data-overlay-interactive="true"/,
   );
 
   const rootElement = interfaceSource.slice(
