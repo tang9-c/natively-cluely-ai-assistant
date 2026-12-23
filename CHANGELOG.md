@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.7.34] - 2026-12-23
+
+### Added
+
+- Review meeting prompts, including unopened cards, alongside in-meeting questions and answers in the AI assistance history.
+
+### Fixed
+
+- Keep meeting controls visible during long replies and follow streamed Markdown as it grows when auto-scroll is enabled.
+- Fix voiceprint re-recording, concurrent recognition timeouts and stale profile results.
+- Prevent unintended business queries and interference from audio recovery.
+- Keep prior scores and practice material separate in recruiting reviews.
+- Exclude raw conversation text from replay reports.
+
 ## [2.7.33] - 2026-12-19
 
 ### Fixed
