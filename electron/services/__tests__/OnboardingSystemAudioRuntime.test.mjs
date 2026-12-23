@@ -26,6 +26,8 @@ test('only current system capture data confirms audio, regardless of screen pref
   const token = health.bind(); health.start(token, false);
   assert.equal((await read()).systemAudio.status, 'pending_runtime', 'start alone is not audio evidence');
   health.recordData(token, 4);
+  assert.equal((await read()).systemAudio.status, 'pending_runtime', 'a silent keepalive does not verify sound');
+  state._systemSignalAt = Date.now();
   assert.equal((await read()).systemAudio.status, 'verified');
   assert.equal((await read()).systemAudio.evidenceSource, 'runtime');
   state.isMeetingActive = false;
@@ -53,6 +55,7 @@ test('stopped capture, other output selection and microphone activity cannot ver
   state._captureHealth.mic = { state: 'healthy', isCapturing: true };
   assert.equal((await read()).systemAudio.status, 'pending_runtime');
   const token = health.bind(); health.start(token, false); health.recordData(token, 4);
+  state._systemSignalAt = Date.now();
   state._lastRequestedOutputDeviceId = 'sck';
   assert.equal((await read({ outputDeviceId: 'default' })).systemAudio.status, 'pending_runtime');
   assert.equal((await read({ outputDeviceId: 'sck' })).systemAudio.status, 'verified');

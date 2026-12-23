@@ -310,7 +310,6 @@ const getSttSummary = (
   notConfigured: boolean,
   hasUserTranscript: boolean,
   hasInterviewerTranscript: boolean,
-  systemAudioIssue: string | null,
 ): { label: string; tone: 'ok' | 'warn' | 'error'; detail: string } => {
   const selectedProvider = configuredProvider && configuredProvider !== 'none' ? configuredProvider : '';
   const micLabel = userProvider
@@ -322,11 +321,9 @@ const getSttSummary = (
     ? formatProviderLabel(interviewerProvider)
     : hasInterviewerTranscript
       ? 'active'
-      : systemAudioIssue
-        ? '未捕获'
-        : selectedProvider
-          ? '等待中'
-          : 'not set';
+      : selectedProvider
+        ? '等待中'
+        : 'not set';
   const detail = `${micLabel} 麦克风 · ${systemLabel} 系统音频`;
   if (notConfigured && !hasUserTranscript) {
     return {
@@ -363,10 +360,10 @@ const getSttSummary = (
       detail,
     };
   }
-  if (systemAudioIssue || (!interviewerProvider && !hasInterviewerTranscript)) {
+  if (!interviewerProvider && !hasInterviewerTranscript) {
     return {
-      label: '仅麦克风转写',
-      tone: 'warn',
+      label: '麦克风转写中',
+      tone: 'ok',
       detail,
     };
   }
@@ -1219,26 +1216,19 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   }, [sttUserStatus]);
 
   useEffect(() => {
-    if (!window.electronAPI?.getMeetingActive || !window.electronAPI?.onMeetingStateChanged) return;
-
-    let mounted = true;
-    window.electronAPI
-      .getMeetingActive()
-      .then((isActive) => {
-        if (!mounted || !isActive) return;
-        setSystemAudioWarning(null);
-        setSystemAudioIssue(null);
-        setRollingSegments([]);
-        micCaptureFailureRef.current = false;
-      })
-      .catch(() => {});
-
-    const unsub = window.electronAPI.onMeetingStateChanged(({ isActive }) => {
-      if (!isActive) {
-        resetBusinessQuery();
-        setMeetingStartStatus(null);
-        return;
-      }
+    let activeEpoch: number | undefined;
+    const unsub = window.electronAPI?.onMeetingStateChanged?.(({ isActive, epoch }) => {
+      if (isActive && epoch !== undefined && epoch === activeEpoch) return;
+      activeEpoch = isActive ? epoch : undefined;
+      if (!isActive) resetBusinessQuery();
+      setSttUserStatus('connected');
+      setSttInterviewerStatus('connected');
+      setSttUserError('');
+      setSttInterviewerError('');
+      setSttUserProvider('');
+      setSttInterviewerProvider('');
+      setHasUserTranscript(false);
+      setHasInterviewerTranscript(false);
       captureWarningsRef.current = {};
       sttWarningsRef.current = {};
       setSystemAudioWarning(null);
@@ -1248,10 +1238,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       micCaptureFailureRef.current = false;
     });
 
-    return () => {
-      mounted = false;
-      unsub?.();
-    };
+    return () => unsub?.();
   }, [resetBusinessQuery]);
 
   useEffect(() => {
@@ -1285,8 +1272,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       const channel = payload.channel;
       const source = payload.source ?? 'capture';
       if (payload.state === 'starting' || payload.state === 'recovering') {
+        if (source === 'capture') clearAudioWarning(channel, source);
         if (channel === 'system' && source === 'capture') {
-          if (payload.state === 'starting') clearAudioWarning(channel, source);
           setSystemAudioIssue('等待系统音频恢复');
         }
         return;
@@ -1314,6 +1301,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         }
         return;
       }
+      if (payload.code === 'SCK_OUTPUT_ROUTE_IGNORED') return;
       setSystemAudioIssue(payload.message || '系统音频未捕获');
       // Only surface terminal failures or the stuck signal — transient
       // recovery attempts shouldn't spam the banner since recovery
@@ -1329,8 +1317,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           staleGrantSuspected: payload.staleGrantSuspected,
         };
         (source === 'stt' ? sttWarningsRef.current : captureWarningsRef.current).system = warning;
-        setSystemAudioWarning(warning);
-        setIsExpanded(true);
+        setSystemAudioWarning(captureWarningsRef.current.mic ?? warning);
+        if (payload.code !== 'SYSTEM_AUDIO_UNAVAILABLE') setIsExpanded(true);
       }
     });
     return () => unsub?.();
@@ -2048,7 +2036,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
             continue; // Safety check for any other speaker types
           }
 
-          if (!transcript.final && !transcript.text.trim()) {
+          if (!(transcript.canonicalText ?? transcript.text)?.trim()) {
             rollingItems.push(transcript);
             continue;
           }
@@ -4019,6 +4007,16 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     /\s*\(\d+ consecutive errors\):?/gi,
     '',
   );
+  const bothCapturesFailed = systemAudioWarning?.kind === 'microphone-capture-failure'
+    && systemAudioWarning.source === 'capture' && !!captureWarningsRef.current.system;
+  const systemSttCategory = sttInterviewerStatus === 'failed' ? categorizeSttError(sttInterviewerError).category : null;
+  const systemCaptureWarning = systemAudioWarning?.kind === 'audio-capture-failure'
+    && systemAudioWarning.source === 'capture';
+  const inlineSystemFailure = systemCaptureWarning
+    && systemAudioWarning.recommendedFix !== 'reset-tcc'
+    && !systemAudioWarning.staleGrantSuspected
+    && (!systemAudioWarning.code || systemAudioWarning.code === 'SYSTEM_AUDIO_INTERRUPTED'
+      || systemAudioWarning.code === 'SYSTEM_AUDIO_UNAVAILABLE');
   const sttSummary = getSttSummary(
     sttUserStatus,
     sttUserProvider,
@@ -4027,7 +4025,6 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     sttNotConfigured,
     hasUserTranscript,
     hasInterviewerTranscript,
-    systemAudioIssue,
   );
   const statusPillBaseClass = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium shadow-sm backdrop-blur-xl ${isLightTheme ? 'bg-white/55 border-black/10' : 'bg-black/20 border-white/10'}`;
   const latestAnswerTrustExplanation = buildLatestAnswerTrustExplanation({
@@ -4258,13 +4255,16 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                     )}
                   </AnimatePresence>
                 </div>
-                <div
-                  className={`${statusPillBaseClass} ${getStatusToneClass(sttSummary.tone)}`}
-                  title={sttSummary.detail}
-                >
-                  <Mic className="h-3 w-3 opacity-70" />
-                  <span>{sttSummary.label}</span>
-                </div>
+                {!systemAudioIssue && sttUserStatus === 'connected' && sttInterviewerStatus === 'connected'
+                  && (!systemAudioWarning || systemAudioWarning.kind === 'screenshot-capture-failure') && (
+                  <div
+                    className={`${statusPillBaseClass} ${getStatusToneClass(sttSummary.tone)}`}
+                    title={sttSummary.detail}
+                  >
+                    <Mic className="h-3 w-3 opacity-70" />
+                    <span>{sttSummary.label}</span>
+                  </div>
+                )}
                 {(() => {
                   // Vision-first status chip. Order of preference for what to show:
                   //   1. attached screenshots queued for this turn
@@ -4347,7 +4347,11 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                 </div>
               </div>
 
-              <MeetingAudioMonitor />
+              <MeetingAudioMonitor
+                failure={inlineSystemFailure ? systemAudioWarning : null}
+                suppressSystemNotice={bothCapturesFailed || systemAudioWarning?.kind === 'screen-recording-permission'
+                  || (systemCaptureWarning && !inlineSystemFailure)}
+              />
 
               {meetingStartStatus?.phase === 'failed' && (
                 <div className="flex items-center justify-between mx-4 mt-3 mb-1 px-3.5 py-2.5 bg-red-500/10 border border-red-500/20 rounded-[12px] shadow-sm relative no-drag">
@@ -4374,7 +4378,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
               )}
 
               {/* System Audio / Screen Recording Warning Banner */}
-              {systemAudioWarning && (
+              {systemAudioWarning && !inlineSystemFailure && (
                 <div className="flex items-center justify-between mx-4 mt-3 mb-1 px-3.5 py-2.5 bg-yellow-500/10 border border-yellow-500/20 rounded-[12px] shadow-sm relative no-drag group/warning">
                   <div className="flex flex-col gap-1 pr-3">
                     <div className="flex items-center gap-2 text-[12.5px] text-yellow-600 dark:text-yellow-400/90 font-medium leading-tight">
@@ -4394,7 +4398,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                         </svg>
                       </div>
                       <span>
-                        {systemAudioWarning.source === 'stt'
+                        {bothCapturesFailed ? '麦克风和系统音频均不可用'
+                          : systemAudioWarning.source === 'stt'
                           ? '语音识别异常'
                           : systemAudioWarning.kind === 'screen-recording-permission'
                           ? '屏幕与系统录音权限不可用'
@@ -4408,9 +4413,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                       </span>
                     </div>
                     <p className="text-[11px] text-yellow-600/70 dark:text-yellow-400/60 leading-snug pl-[26px]">
-                      {systemAudioWarning.message}
+                      {bothCapturesFailed ? '本场两路声音都可能漏录，请检查音频设备和录音权限。' : systemAudioWarning.message}
                     </p>
-                    {systemAudioWarning.kind !== 'screenshot-capture-failure' && <button className="ml-[26px] text-[11px] underline underline-offset-2" onClick={() => { void window.electronAPI.openOnboarding({ step: systemAudioWarning.source === 'stt' ? 'speech' : 'permissions' }); }}>{systemAudioWarning.source === 'stt' ? '检查语音设置' : '检查权限/设备'}</button>}
+                    {systemAudioWarning.source === 'stt' && <button className="ml-[26px] text-[11px] underline underline-offset-2" onClick={() => { void window.electronAPI.openOnboarding({ step: 'speech' }); }}>检查语音设置</button>}
                     {systemAudioWarning.kind === 'audio-capture-failure' && systemAudioWarning.backend ? (
                       <p className="text-[10px] uppercase tracking-[0.12em] text-yellow-700/65 dark:text-yellow-400/55 leading-snug pl-[26px]">
                         后端: {systemAudioWarning.backend}
@@ -4453,10 +4458,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                       >
                         {isRepairingTcc ? '修复中...' : '修复权限并重启'}
                       </button>
-                    ) : (
+                    ) : systemAudioWarning.source === 'stt' ? null : (
                       <button
                         onClick={() => {
-                          window.electronAPI?.toggleSettingsWindow?.();
+                          void window.electronAPI.openSettingsTab('audio');
                         }}
                         className="px-3 py-1.5 rounded-lg bg-yellow-500/15 hover:bg-yellow-500/25 text-yellow-700 dark:text-yellow-500 text-[11px] font-semibold transition-all active:scale-95 border border-yellow-500/20 shadow-sm"
                       >
@@ -4555,6 +4560,17 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                 }}
               />
 
+              {sttInterviewerStatus === 'failed' && sttUserStatus === 'connected' && !systemAudioWarning && (
+                <div role="alert" className="mx-4 mt-2 text-[11px] text-status-error no-drag">
+                  {systemSttCategory === 'quota' ? '对方语音转写失败，服务额度已用完'
+                    : systemSttCategory === 'auth' ? '对方语音转写失败，服务认证未通过'
+                    : '对方语音转写失败'}
+                  <button className="ml-2 underline" onClick={() => void window.electronAPI.openSettingsTab('audio')}>检查语音设置</button>
+                </div>
+              )}
+              {sttInterviewerStatus === 'reconnecting' && sttUserStatus === 'connected' && !systemAudioWarning && (
+                <span role="status" className="mx-4 mt-2 text-[11px] text-status-warning">对方语音转写服务正在重连</span>
+              )}
               <FirstMeetingHint suppressed={!!systemAudioWarning || meetingStartStatus?.phase === 'failed' || !!sttUserError || !!interviewerSttIndicatorError} />
               {/* Rolling Transcript Bar — includes STT status indicator inline */}
               {(showTranscript && rollingTranscript) ||

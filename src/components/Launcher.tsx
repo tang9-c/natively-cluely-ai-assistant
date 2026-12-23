@@ -1,3 +1,4 @@
+import type { MeetingStateEvent } from '../../shared/meetingAudio';
 import type { MeetingStartResult } from '../../shared/onboarding';
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { ToggleLeft, ToggleRight, Search, ArrowRight, ArrowLeft, MoreHorizontal, Globe, Clock, ChevronRight, Settings, LayoutGrid, RefreshCw, Eye, EyeOff, Plus, Mail, Link as LinkIcon, ChevronDown, Trash2, Bell, Check, Download, DownloadCloud, CheckCircle, AlertCircle, User, UserSearch, Telescope, X, Play } from 'lucide-react';
@@ -14,6 +15,11 @@ import WindowControls from './WindowControls';
 import { LauncherAdCarousel } from './launcher/LauncherAdCarousel';
 import { MeetingPreparationEntryCard } from './meeting-preparation/MeetingPreparationEntryCard';
 import { MeetingPreparationPage } from './meeting-preparation/MeetingPreparationPage';
+
+function elapsedAudioTime(ms: number) {
+    const seconds = Math.floor(ms / 1000);
+    return [Math.floor(seconds / 60), seconds % 60].map(n => String(n).padStart(2, '0')).join(':');
+}
 
 interface Meeting {
     id: string;
@@ -88,6 +94,7 @@ const Launcher: React.FC<LauncherProps> = ({ suppressLegacyOnboarding = false, o
     const [selectedMeeting, setSelectedMeeting] = useState<Meeting | null>(null);
     const [isMeetingPreparationOpen, setIsMeetingPreparationOpen] = useState(false);
     const [isRefreshing, setIsRefreshing] = useState(false);
+    const [audioGaps, setAudioGaps] = useState<MeetingStateEvent['audioGaps']>();
     const [showNotification, setShowNotification] = useState(false);
 
     // Global search state (for AI chat overlay)
@@ -241,8 +248,9 @@ const Launcher: React.FC<LauncherProps> = ({ suppressLegacyOnboarding = false, o
         // Listen for meeting state changes (e.g. meeting started/ended from overlay)
         let removeMeetingStateListener: (() => void) | undefined;
         if (window.electronAPI?.onMeetingStateChanged) {
-            removeMeetingStateListener = window.electronAPI.onMeetingStateChanged(({ isActive }) => {
+            removeMeetingStateListener = window.electronAPI.onMeetingStateChanged(({ isActive, audioGaps }) => {
                 setIsMeetingActive(isActive);
+                setAudioGaps(isActive ? undefined : audioGaps);
             });
         }
 
@@ -1022,6 +1030,20 @@ const Launcher: React.FC<LauncherProps> = ({ suppressLegacyOnboarding = false, o
             </div>
 
 
+
+            {!!audioGaps?.length && (
+                <div role="status" className="no-drag fixed bottom-6 right-6 z-[2001] max-w-sm rounded-xl border border-status-warning-border bg-bg-elevated px-4 py-3 text-xs shadow-lg">
+                    <div className="flex items-center justify-between gap-3 text-status-warning">
+                        上场会议采集曾中断，以下时段可能漏录
+                        <button aria-label="关闭采集中断提示" onClick={() => setAudioGaps(undefined)}><X size={14} /></button>
+                    </div>
+                    <div className="mt-1 max-h-28 overflow-y-auto text-text-secondary">
+                        {audioGaps.map(({ channel, start, end }, index) => (
+                            <div key={index}>{channel === 'mic' ? '麦克风' : '系统音频'} · {elapsedAudioTime(start)} – {elapsedAudioTime(Math.ceil(end / 1000) * 1000)}</div>
+                        ))}
+                    </div>
+                </div>
+            )}
 
             {/* Notification Toast - Liquid Glass (macOS 26 Tahoe Concept) */}
             <AnimatePresence>

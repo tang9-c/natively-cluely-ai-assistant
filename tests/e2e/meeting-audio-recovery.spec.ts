@@ -30,19 +30,33 @@ test('audio recovery stays quiet, failures remain channel-specific and permissio
     }, { attempt: 1, maxAttempts: 3, message: '', ...payload });
     await live.evaluate(() => (window as any).__audioStateDelivered);
   };
+  const monitor = live.getByRole('group', { name: '会议音频' });
+  const duplicates = live.getByText(/^(仅麦克风转写|音频采集异常|检查权限\/设备|系统音频中断，正在重试)$/);
+  await send({ channel: 'system', source: 'capture', state: 'healthy' });
+  await send({ channel: 'system', source: 'capture', state: 'failed', terminal: true,
+    code: 'SYSTEM_AUDIO_UNAVAILABLE', message: '系统音频不可用，线上发言可能漏录' });
+  await expect(monitor.getByRole('status')).toHaveText('系统音频不可用，线上发言可能漏录');
+  await expect(monitor.getByRole('alert')).toHaveCount(0);
+  await expect(monitor.getByRole('button')).toHaveCount(1);
+  await expect(duplicates).toHaveCount(0);
   for (let i = 0; i < 3; i++) await send({ channel: 'system', state: 'recovering' });
-  await expect(live.getByText('音频采集异常', { exact: true })).toBeHidden();
+  await expect(duplicates).toHaveCount(0);
+  await expect(live.getByText('系统音频不可用，线上发言可能漏录')).toHaveCount(0);
   await live.screenshot({ path: '.tmp/v28-t3/ui-recovering.png' });
 
-  const systemMessage = '系统音频采集未恢复，请打开设置检查输出设备或权限。';
+  const systemMessage = '系统音频已中断，可能漏录对方发言';
   const micMessage = '麦克风采集未恢复，请打开设置检查输入设备或权限。';
-  await send({ channel: 'system', state: 'failed', terminal: true, message: systemMessage, recommendedFix: 'open-settings' });
+  await send({ channel: 'system', state: 'failed', terminal: true, code: 'SYSTEM_AUDIO_INTERRUPTED', message: systemMessage, recommendedFix: 'open-settings' });
   await send({ channel: 'mic', state: 'healthy' });
   await expect(live.getByText(systemMessage, { exact: true })).toBeVisible();
-  await expect(live.getByText(systemMessage, { exact: true }).locator('../..').getByRole('button', { name: '打开设置', exact: true })).toBeVisible();
+  await expect(monitor.getByRole('alert')).toHaveText(systemMessage);
+  await expect(monitor.getByRole('button')).toHaveCount(1);
+  await expect(duplicates).toHaveCount(0);
   await live.screenshot({ path: '.tmp/v28-t3/ui-system-failed-mic-healthy.png' });
 
   await send({ channel: 'mic', state: 'failed', terminal: true, message: micMessage, recommendedFix: 'open-settings' });
+  await expect(live.getByText('麦克风和系统音频均不可用')).toHaveCount(1);
+  await expect(live.getByText(systemMessage)).toHaveCount(0);
   await send({ channel: 'system', state: 'healthy' });
   await expect(live.getByText(micMessage, { exact: true })).toBeVisible();
   await live.screenshot({ path: '.tmp/v28-t3/ui-mic-failed-system-healthy.png' });
@@ -65,6 +79,20 @@ test('audio recovery stays quiet, failures remain channel-specific and permissio
     }, channel);
     await live.evaluate(() => (window as any).__sttStateDelivered);
   };
+  const overlayWindow = await electronApp.browserWindow(live);
+  await overlayWindow.evaluate(win => win.webContents.send('stt-status', {
+    channel: 'interviewer', provider: 'qcloud-stt', state: 'reconnecting', error: 'network timeout',
+  }));
+  await expect(live.getByText('对方语音转写服务正在重连')).toBeVisible();
+  await overlayWindow.evaluate(win => win.webContents.send('stt-status', {
+    channel: 'interviewer', provider: 'qcloud-stt', state: 'failed', error: 'quota exceeded',
+  }));
+  await expect(live.getByText('对方语音转写失败，服务额度已用完')).toBeVisible();
+  await send({ channel: 'system', source: 'capture', state: 'healthy' });
+  await expect(live.getByText('对方语音转写失败，服务额度已用完')).toBeVisible();
+  await connected('system');
+  await expect(live.getByText('对方语音转写失败，服务额度已用完')).toBeHidden();
+
   for (const channel of ['system', 'mic'] as const) {
     const recognitionMessage = channel === 'system'
       ? '系统音频识别未启动，请打开设置检查识别服务。'
@@ -90,5 +118,16 @@ test('audio recovery stays quiet, failures remain channel-specific and permissio
   await expect(live.getByRole('button', { name: '修复权限并重启', exact: true })).toBeVisible();
   await live.screenshot({ path: '.tmp/v28-t3/ui-permission-action.png' });
   // Do not invoke real permission reset or application restart.
+  await live.evaluate(() => window.electronAPI.endMeeting());
+  await expect(live.getByRole('button', { name: '修复权限并重启' })).toHaveCount(0);
+  const launcher = await electronApp.browserWindow(page);
+  await launcher.evaluate(win => win.webContents.send('meeting-state-changed', {
+    isActive: false, audioGaps: [{ channel: 'system', start: 4500, end: 12600 }],
+  }));
+  await expect(page.getByText('系统音频 · 00:04 – 00:13')).toBeVisible();
+  expect((await page.evaluate(() => window.electronAPI.startMeeting())).success).toBe(true);
+  await expect(page.getByText('系统音频 · 00:04 – 00:13')).toHaveCount(0);
+  await expect(live.getByText('该说什么？', { exact: true })).toBeVisible();
+  await expect(live.getByRole('button', { name: '修复权限并重启' })).toHaveCount(0);
   await live.evaluate(() => window.electronAPI.endMeeting());
 });

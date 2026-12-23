@@ -94,7 +94,7 @@ function mainFixture() {
   const main=fs.readFileSync(new URL('electron/main.ts',root),'utf8');
   const ast=ts.createSourceFile('main.ts',main,ts.ScriptTarget.Latest,true);
   const cls=ast.statements.find(s=>ts.isClassDeclaration(s)&&s.name.text==='AppState');
-  const selected = ['recordMeetingAudioPeak','getMeetingAudioStatus','switchMeetingAudioOutput','checkSameInputOutputDevice','pickFallbackInputDevice','setupAudioRecoveryHandler','setupMicRecoveryHandler','recoverAudioCapture','waitForAudioRelease','cancelAudioRecovery','wireMicCapture','wireSystemCapture','wireCaptureHealth','restartCapturesAfterResume','handleDefaultOutputChanged','reconfigureAudio','normalizeDeviceId','setupSystemAudioPipeline','_doReconfigureSttProvider','releaseAudioCapture'];
+  const selected = ['broadcastMeetingState','retryFailedCapture','handleZeroFilledSystemAudio','getOnboardingSystemAudioCheck','resetMeetingEchoDiagnostics','recordMeetingAudioPeak','getMeetingAudioStatus','switchMeetingAudioOutput','checkSameInputOutputDevice','pickFallbackInputDevice','setupAudioRecoveryHandler','setupMicRecoveryHandler','recoverAudioCapture','waitForAudioRelease','cancelAudioRecovery','wireMicCapture','wireSystemCapture','wireCaptureHealth','restartCapturesAfterResume','handleDefaultOutputChanged','reconfigureAudio','normalizeDeviceId','setupSystemAudioPipeline','_doReconfigureSttProvider','releaseAudioCapture'];
   const methods=cls.members.filter(m=>selected.includes(m.name?.getText(ast))).map(m=>m.getText(ast)).join('\n');
   const code=ts.transpileModule(`class Main { ${methods} }`,{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
   const Monitor=fs.existsSync(monitorPath)?load('electron/audio/AudioCaptureHealthMonitor.ts','AudioCaptureHealthMonitor',{Date:{now:c.now},setTimeout:c.setTimeout,clearTimeout:c.clearTimeout}):class {};
@@ -244,7 +244,7 @@ test('production resume and output-route changes share one rebuild per channel',
   const {app,c,instances}=mainFixture();
   await app.restartCapturesAfterResume(); await app.handleDefaultOutputChanged();
   await c.tick(1500); assert.equal(instances.length,4);
-  assert.equal(app._captureHealth.mic.attempts,1); assert.equal(app._captureHealth.system.attempts,1);
+  assert.equal(app._captureHealth.mic.attempts,0); assert.equal(app._captureHealth.system.attempts,0);
   app.cancelAudioRecovery(); assert.equal(c.timers.size,0);
 });
 test('production reconfigure invalidates old release work and ignores stop during native release await', async () => {
@@ -313,6 +313,9 @@ test('fix I2: terminal permission and retry exhaustion release only the failed n
     assert.equal(healthy.nativeStops,0); healthy.emit('data',Buffer.alloc(640));
     assert.equal(app._captureHealth[channel==='mic'?'system':'mic'].state,'healthy');
     assert.equal(broadcasts.filter(([,p])=>p?.channel===channel&&p.terminal).length,1);
+    if (channel === 'system' && permanent) {
+      assert.equal(broadcasts.find(([,p]) => p?.channel === channel && p.terminal)[1].code, 'SYSTEM_AUDIO_BLOCKED');
+    }
     const count=instances.length; app.cancelAudioRecovery(); await c.tick(60000); assert.equal(instances.length,count);
   }
 });
@@ -414,6 +417,7 @@ test('pinned speaker stalls while headphones are default: switch during retry wi
   assert.equal(instances.length,3);
   assert.equal(app.systemAudioCapture.device,undefined);
   assert.equal(app.microphoneCapture,mic);
+  app.systemAudioCapture.getActualDeviceId = () => 'headphones';
   app.systemAudioCapture.emit('data',Buffer.alloc(640));
   assert.equal(app.getMeetingAudioStatus().state,'healthy');
   assert.equal(app.getMeetingAudioStatus().mismatch,false);
@@ -485,5 +489,140 @@ test('mic detects sparse PCM, warns on sustained zeros after speech and clears o
   await c.tick(7000);
   send(silent);
   assert.equal(app.getMeetingAudioStatus().micSilent, false);
+  app.cancelAudioRecovery();
+});
+
+test('only sustained system sound before a failure warrants interrupting a meeting', () => {
+  for (const audibleChunks of [0, 1, 60]) {
+    const { app, broadcasts } = mainFixture();
+    app.resetMeetingEchoDiagnostics();
+    const system = app.systemAudioCapture;
+    app.microphoneCapture.emit('data', Buffer.alloc(640, 12));
+    for (let i = 0; i < audibleChunks; i++) system.emit('data', Buffer.alloc(640, 12));
+    system.emit('data', Buffer.alloc(640));
+    assert.equal(app.getMeetingAudioStatus().state, 'healthy');
+    app._captureHealth.system.attempts = 3;
+    system.emit('error', new Error('Capture raw callbacks stopped'));
+    const failure = broadcasts.find(([event, payload]) =>
+      event === 'audio-capture-failed' && payload.channel === 'system' && payload.terminal);
+    assert.equal(failure[1].code, audibleChunks === 60 ? 'SYSTEM_AUDIO_INTERRUPTED' : 'SYSTEM_AUDIO_UNAVAILABLE');
+    assert.equal(app.getMeetingAudioStatus().systemInterrupted, audibleChunks === 60);
+    app.resetMeetingEchoDiagnostics();
+    assert.equal(app.getMeetingAudioStatus().systemInterrupted, false);
+    app.cancelAudioRecovery();
+  }
+});
+
+test('silent PCM, isolated notification sounds and sustained speech are different evidence', async () => {
+  const { app, c, broadcasts } = mainFixture();
+  app.resetMeetingEchoDiagnostics();
+  const system = app.systemAudioCapture;
+  system.start();
+  for (let i = 1; i <= 15; i++) {
+    await c.tick(1000);
+    system.emit('heartbeat', i * 16000);
+    app.microphoneCapture.emit('heartbeat', i * 16000);
+    system.emit('data', Buffer.alloc(640));
+  }
+  assert.equal(app.getMeetingAudioStatus().signal, 'quiet');
+  assert.equal(app.getOnboardingSystemAudioCheck(), undefined);
+  broadcasts.length = 0;
+  for (let i = 0; i < 4; i++) {
+    for (let j = 0; j < 15; j++) system.emit('data', Buffer.alloc(640, 12));
+    await c.tick(1000);
+  }
+  assert.equal(app.getOnboardingSystemAudioCheck().status, 'verified');
+  assert.equal(broadcasts.filter(([, p]) => p.channel === 'system' && p.state === 'healthy').length, 1);
+  app._captureHealth.system.attempts = 3;
+  system.emit('error', new Error('Capture raw callbacks stopped'));
+  assert.equal(app.getMeetingAudioStatus().systemInterrupted, false);
+  assert.equal(app.switchMeetingAudioOutput(0, 'sck'), true);
+  await c.tick(1500);
+  app.systemAudioCapture.emit('data', Buffer.alloc(640));
+  assert.equal(app.getMeetingAudioStatus().signal, 'checking');
+  assert.equal(app.getOnboardingSystemAudioCheck({ outputDeviceId: 'sck' }), undefined);
+  app.systemAudioCapture.emit('data', Buffer.alloc(640, 12));
+  assert.equal(app.getMeetingAudioStatus().signal, 'active');
+  app.cancelAudioRecovery();
+});
+
+test('repeated output changes do not spend the failure budget or touch the microphone', async () => {
+  const { app, c } = mainFixture();
+  const mic = app.microphoneCapture;
+  for (let i = 0; i < 6; i++) {
+    await app.handleDefaultOutputChanged();
+    await app.handleDefaultOutputChanged();
+    await c.tick(1500);
+    mic.emit('heartbeat', c.now());
+    assert.equal(app._captureHealth.system.attempts, 0);
+    assert.ok(app.systemAudioCapture);
+  }
+  assert.equal(app.microphoneCapture, mic);
+  app.systemAudioCapture.emit('error', new Error('device lost'));
+  assert.equal(app._captureHealth.system.attempts, 1);
+  app.cancelAudioRecovery();
+});
+
+test('delayed watchdog gives queued raw samples one poll to catch up', async () => {
+  const { m, token, c, failures } = monitorFixture();
+  m.observeHeartbeat(token, 1);
+  const timer = [...c.timers.values()][0];
+  c.timers.clear();
+  await c.tick(12000);
+  timer.fn();
+  assert.equal(failures.length, 0);
+  m.observeHeartbeat(token, 100);
+  await c.tick(8000);
+  assert.equal(failures.length, 1);
+  m.stop();
+});
+
+test('failed captures retry after resume or unlock, permanent denials do not', async () => {
+  const { app, c, instances } = mainFixture();
+  app._captureHealth.system.attempts = 3;
+  app.systemAudioCapture.emit('error', new Error('device lost'));
+  app.microphoneCapture.emit('error', new Error('permission denied'));
+  await app.restartCapturesAfterResume();
+  app.retryFailedCapture('system');
+  app.retryFailedCapture('mic');
+  await c.tick(1500);
+  assert.equal(instances.length, 3);
+  assert.ok(app.systemAudioCapture);
+  assert.equal(app.microphoneCapture, null);
+  assert.equal(app._captureHealth.mic.state, 'failed');
+  app.cancelAudioRecovery();
+});
+
+test('meeting end reports elapsed capture gaps, keeps no raw content and clears the next session', async () => {
+  const { app, c, broadcasts } = mainFixture();
+  app._meetingAudioStartedAt = c.now();
+  await c.tick(1000);
+  app.systemAudioCapture.emit('error', new Error('unplugged'));
+  await c.tick(1500);
+  app.systemAudioCapture.emit('heartbeat', 128);
+  app.microphoneCapture.emit('error', new Error('permission denied'));
+  await c.tick(1000);
+  app.isMeetingActive = false;
+  app.cancelAudioRecovery();
+  app.broadcastMeetingState();
+  assert.deepEqual(broadcasts.at(-1)[1].audioGaps, [
+    { channel: 'system', start: 1000, end: 2500 },
+    { channel: 'mic', start: 2500, end: 3500 },
+  ]);
+  for (const health of Object.values(app._captureHealth)) health.resetSession();
+  app._meetingAudioStartedAt = c.now();
+  await c.tick(1000);
+  app.broadcastMeetingState();
+  assert.deepEqual(broadcasts.at(-1)[1].audioGaps, []);
+});
+
+test('a confirmed device differing from the default is visible even when the selection follows default', () => {
+  const { app } = mainFixture();
+  app._lastObservedDefaultOutputId = 'headphones:output';
+  app.systemAudioCapture.getActualDeviceId = () => 'other-device';
+  app.systemAudioCapture.emit('data', Buffer.alloc(640));
+  assert.equal(app.getMeetingAudioStatus().mismatch, true);
+  app.systemAudioCapture.getActualDeviceId = () => 'HEADPHONES';
+  assert.equal(app.getMeetingAudioStatus().mismatch, false);
   app.cancelAudioRecovery();
 });

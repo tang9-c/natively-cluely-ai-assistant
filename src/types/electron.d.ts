@@ -1,4 +1,4 @@
-import type { MeetingAudioStatus } from '../../shared/meetingAudio';
+import type { MeetingAudioStatus, MeetingStateEvent } from '../../shared/meetingAudio';
 import type { OnboardingAPI, MeetingStartResult } from '../../shared/onboarding';
 import type { AudioTestResult, AudioTestState } from '../../shared/onboarding';
 import type { MeetingEditRequest, MeetingEditResult, MeetingSummaryRetryResult } from '../../shared/meetingEdits';
@@ -594,7 +594,7 @@ export interface ElectronAPI extends OnboardingAPI {
   hideOverlay: () => Promise<void>
   // @ipc-channel get-meeting-active
   getMeetingActive: () => Promise<boolean>
-  onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => () => void
+  onMeetingStateChanged: (callback: (data: MeetingStateEvent) => void) => () => void
   onMeetingStartStatus?: (callback: (status: MeetingStartStatus) => void) => () => void
   onMeetingAudioError?: (callback: (message: string) => void) => () => void
   onWindowMaximizedChanged: (callback: (isMaximized: boolean) => void) => () => void

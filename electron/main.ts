@@ -415,7 +415,7 @@ import {
 import { localSttWorkerPool, type LocalSttWorkerLease } from './audio/LocalSttWorkerPool'
 import { TranscriptIpcBatcher } from './services/TranscriptIpcBatcher'
 import { LongMeetingRuntimeProbe } from './services/LongMeetingRuntimeProbe'
-import type { MeetingAudioStatus } from '../shared/meetingAudio'
+import type { MeetingAudioStatus, MeetingStateEvent } from '../shared/meetingAudio'
 import type { NativeAudioTranscriptPayload } from '../shared/transcriptIpc'
 import type { LongMeetingBenchmarkPhase, LongMeetingBenchmarkSample } from '../shared/longMeetingBenchmark'
 
@@ -513,6 +513,11 @@ export class AppState {
   private _meetingHasAnyTranscript: boolean = false;
   private _meetingEchoTranscriptDiagnostics: Partial<Record<MeetingAudioSpeaker, MeetingEchoTranscriptDiagnostic>> = {};
   private _micSilent = false;
+  private _systemAudioSeconds = 0;
+  private _systemSignalAt?: number;
+  private _systemStartedAt?: number;
+  private _checkingSystemSignal = false;
+  private _meetingAudioStartedAt = 0;
   private _micMeterSample?: { peak: number; at: number };
   private _meetingAudioPeakDiagnostics: Record<MeetingAudioSpeaker, { peak: number; at: number }> = {
     interviewer: { peak: 0, at: 0 },
@@ -780,7 +785,19 @@ export class AppState {
   }
 
   private broadcastMeetingState(): void {
-    this.broadcast('meeting-state-changed', { isActive: this.isMeetingActive });
+    const audioGaps: NonNullable<MeetingStateEvent['audioGaps']> = [];
+    if (!this.isMeetingActive && this._meetingAudioStartedAt) {
+      const now = Date.now();
+      for (const channel of ['system', 'mic'] as const) {
+        for (const gap of this._captureHealth[channel]?.interruptions(now) ?? []) {
+          if (gap.end <= gap.start) continue;
+          audioGaps.push({ channel, start: Math.max(0, gap.start - this._meetingAudioStartedAt), end: gap.end - this._meetingAudioStartedAt });
+        }
+      }
+      audioGaps.sort((a, b) => a.start - b.start);
+      this._meetingAudioStartedAt = 0;
+    }
+    this.broadcast('meeting-state-changed', { isActive: this.isMeetingActive, epoch: this._audioCaptureEpoch, audioGaps });
   }
 
   private async bootstrapOllamaEmbeddings() {
@@ -1219,6 +1236,11 @@ export class AppState {
 
   private resetMeetingEchoDiagnostics(): void {
     this._meetingEchoTranscriptDiagnostics = {};
+    this._systemAudioSeconds = 0;
+    this._systemSignalAt = this._systemStartedAt = undefined;
+    this._checkingSystemSignal = false;
+    this._micMeterSample = undefined;
+    this._micSilent = false;
     this._meetingAudioPeakDiagnostics = {
       interviewer: { peak: 0, at: 0 },
       user: { peak: 0, at: 0 },
@@ -1362,6 +1384,7 @@ export class AppState {
     if (routedPayload.final && routedPayload.text.trim()) {
       this._meetingHasAnyTranscript = true;
       if (speaker === 'user') this._meetingHasMicTranscript = true;
+      if (speaker === 'interviewer') this._systemAudioSeconds = 1;
     }
     this.transcriptIpcBatcher.enqueue(routedPayload);
 
@@ -1432,6 +1455,8 @@ export class AppState {
       });
     }
 
+    const isCurrentProvider = () => (speaker === 'user' ? this.googleSTT_User : this.googleSTT) === stt;
+
     // Wire Transcript Events
     stt.on('transcript', (segment: TranscriptSegment) => {
       if (speaker === 'user' && this.preparationDictation?.active) {
@@ -1475,7 +1500,7 @@ export class AppState {
         rawSegmentIds: segment.rawSegmentIds
       };
 
-      if ((speaker === 'user' ? this.googleSTT_User : this.googleSTT) !== stt) return;
+      if (!isCurrentProvider()) return;
       // SessionTracker promotes pending interims on stop. These previews are display-only.
       if (!segment.isFinal && (segment.previewOnly || ['doubao-auc', 'qcloud-stt', 'local-sensevoice'].includes(sttProvider))) {
         this.transcriptIpcBatcher.enqueue(transcriptPayload);
@@ -1496,7 +1521,14 @@ export class AppState {
     // Track state so we broadcast 'connected' on recovery from failed/reconnecting
     let _lastState: 'connected' | 'reconnecting' | 'failed' = 'connected';
 
+    let errorEpoch = this._audioCaptureEpoch;
     stt.on('error', (err: Error) => {
+      if (!isCurrentProvider()) return;
+      if (errorEpoch !== this._audioCaptureEpoch) {
+        errorEpoch = this._audioCaptureEpoch;
+        _consecutiveErrors = 0;
+        _lastState = 'connected';
+      }
       // Google streamingRecognize's 10s silence timeout closes the stream
       // with gRPC code 11 ("Audio Timeout Error"). GoogleSTT already
       // swallows this case before it reaches us, but other providers may
@@ -1575,7 +1607,8 @@ export class AppState {
     // Track successful transcripts — resets consecutive error counter
     // Broadcasts 'connected' whenever we recover from reconnecting/failed
     stt.on('transcript', (segment: { text: string, isFinal: boolean, confidence: number }) => {
-      if (segment.isFinal) {
+      if (!isCurrentProvider()) return;
+      if (segment.isFinal && segment.text.trim()) {
         _consecutiveErrors = 0; // Success — reset counter
         if (_lastState !== 'connected') {
           _lastState = 'connected';
@@ -1620,6 +1653,8 @@ export class AppState {
       // Reuse the stt-status channel with state='reconnecting' and a higher
       // attempts count so the renderer's existing banner picks it up.
       stt.on('persistent-reconnect', (info: { attempts: number }) => {
+        if (!isCurrentProvider()) return;
+        _lastState = 'reconnecting';
         console.warn(`[Main] STT persistent reconnect (${speaker}): ${info.attempts} consecutive attempts.`);
         this.broadcast('stt-status', {
           state: 'reconnecting',
@@ -1657,6 +1692,15 @@ export class AppState {
     let firstChunkAt = 0;
     let zerofillLatched = false;       // true once a non-zero peak has been observed (detector off)
     let zerofillTriggered = false;     // true once we've already broadcast — prevent repeats
+    capture.on('start', () => {
+      if (this.systemAudioCapture !== capture) return;
+      firstChunkAt = 0;
+      zerofillTriggered = zerofillLatched = false;
+      this._systemStartedAt = Date.now();
+      lastChunkAt = 0;
+      this._systemSignalAt = undefined;
+      if (this._systemAudioSeconds < 1) this._systemAudioSeconds = 0;
+    });
     // Inter-chunk gap tracking. Normal cadence is one 20ms chunk every 20ms
     // (so ~50/sec). A gap >2s while the meeting is active and the capture is
     // still wired indicates a transient route change (AirPods plug/unplug,
@@ -1675,6 +1719,7 @@ export class AppState {
           console.warn(`${prefix}SystemAudio chunk gap ${gap}ms — likely transient route change. Resuming.`);
         }
       }
+      const hadPcm = lastChunkAt > 0;
       lastChunkAt = now;
       chunkCount++;
       if (!this._sysSttRateApplied && this.googleSTT && this.systemAudioCapture === capture) {
@@ -1728,6 +1773,25 @@ export class AppState {
       }
 
       this.recordMeetingAudioPeak('interviewer', sttChunk, now);
+      // A burst of sound verifies this route. Isolated notification sounds
+      // must not add up to sustained conversation across unrelated pauses.
+      if (this._meetingAudioPeakDiagnostics.interviewer.peak > 8 / 32768) {
+        if (this._systemAudioSeconds < 1) {
+          if (this._systemSignalAt === undefined || now - this._systemSignalAt > 500) this._systemAudioSeconds = 0;
+          const rate = capture.getSampleRate();
+          if (rate > 0) this._systemAudioSeconds += chunk.length / (2 * rate);
+        }
+        const firstSignal = this._systemSignalAt === undefined;
+        this._systemSignalAt = now;
+        this._checkingSystemSignal = false;
+        // Silent PCM already announced a healthy stream. Refresh permission evidence once sound arrives.
+        if (firstSignal && hadPcm && this._captureHealth.system.state === 'healthy') {
+          this.broadcast('audio-capture-failed', {
+            channel: 'system', source: 'capture', state: 'healthy', message: '',
+            attempt: this._captureHealth.system.attempts, maxAttempts: 3, terminal: false,
+          });
+        }
+      }
       this.googleSTT?.write(sttChunk);
     });
     capture.on('sample_rate_changed', (rate: number) => {
@@ -2171,14 +2235,24 @@ export class AppState {
     }
   }
 
-  /** Resume refreshes both channels through their existing serialized recovery entry. */
+  /** A route change or wake can make an exhausted device usable again. */
+  public retryFailedCapture(channel: 'system' | 'mic'): void {
+    const health = this._captureHealth[channel];
+    if (!this.isMeetingActive || !health?.canRetry || this._audioRecoveryOwners[channel]) return;
+    health.retry();
+    void this.recoverAudioCapture(channel, null, this._audioCaptureEpoch);
+  }
+
   public async restartCapturesAfterResume(): Promise<void> {
     if (!this.isMeetingActive) {
       console.log('[Main] System resume — no active meeting, nothing to restart.');
       return;
     }
-    if (this.systemAudioCapture?.listenerCount('error')) this.systemAudioCapture.emit('error', new Error('System resumed; refresh capture device'));
-    if (this.microphoneCapture?.listenerCount('error')) this.microphoneCapture.emit('error', new Error('System resumed; refresh capture device'));
+    for (const channel of ['system', 'mic'] as const) {
+      const capture = channel === 'system' ? this.systemAudioCapture : this.microphoneCapture;
+      if (capture?.listenerCount('error')) capture.emit('error', new Error('System resumed; refresh capture device'));
+      else this.retryFailedCapture(channel);
+    }
   }
 
   /**
@@ -2713,7 +2787,7 @@ export class AppState {
     if ((selection.outputDeviceId || 'default') !== requested) return undefined;
     const health = this._captureHealth.system;
     if (health?.state === 'failed') return { status: 'failed', evidenceSource: 'runtime', messageKey: 'onboarding.system_audio_failed' };
-    if (this.systemAudioCapture && health?.isCapturing && health.state === 'healthy') {
+    if (this.systemAudioCapture && health?.isCapturing && health.state === 'healthy' && this._systemSignalAt !== undefined) {
       return { status: 'verified', evidenceSource: 'runtime' };
     }
     return undefined;
@@ -2721,7 +2795,7 @@ export class AppState {
 
   private wireCaptureHealth(channel: 'system' | 'mic', capture: SystemAudioCapture | MicrophoneCapture): void {
     const health = this._captureHealth[channel] ??= new AudioCaptureHealthMonitor({
-      onState: (state) => {
+      onState: (state, permanent) => {
         if (!this.isMeetingActive) return;
         if (state === 'healthy') {
           const current = channel === 'system' ? this.systemAudioCapture : this.microphoneCapture;
@@ -2730,11 +2804,24 @@ export class AppState {
           this.broadcastDeviceSelection({ kind: channel === 'system' ? 'output' : 'input', requested, actual,
             fellBack: !!requested && !!actual && requested !== actual, reason: 'capture-confirmed' });
         }
+        let code: string | undefined;
+        let message = '';
+        if (state === 'failed') {
+          if (channel === 'mic') {
+            message = '麦克风采集未恢复，请打开设置检查输入设备或权限。';
+          } else if (permanent) {
+            code = 'SYSTEM_AUDIO_BLOCKED';
+            message = '系统音频采集无法启动，请检查录音权限和音频设备。';
+          } else if (this._systemAudioSeconds >= 1) {
+            code = 'SYSTEM_AUDIO_INTERRUPTED';
+            message = '系统音频已中断，可能漏录对方发言';
+          } else {
+            code = 'SYSTEM_AUDIO_UNAVAILABLE';
+            message = '系统音频不可用，线上发言可能漏录';
+          }
+        }
         this.broadcast('audio-capture-failed', {
-          channel, state, source: 'capture',
-          message: state === 'failed'
-            ? channel === 'mic' ? '麦克风采集未恢复，请打开设置检查输入设备或权限。' : '未收到系统音频，线上参会者的声音可能漏录。请检查输出设备或权限。'
-            : '',
+          channel, state, source: 'capture', code, message,
           attempt: this._captureHealth[channel]?.attempts ?? 0,
           maxAttempts: 3,
           terminal: state === 'failed',
@@ -2788,7 +2875,8 @@ export class AppState {
       let backend = 'n/a';
       try { if (channel === 'system') backend = (capture as SystemAudioCapture).getBackendName(); } catch { /* diagnostics only */ }
       console.warn(`[Main] Capture health ${channel}: recovery trigger=${reason} attemptsBefore=${health.attempts} state=${health.state} backend=${backend} sinceStartMs=${startedAt ? Date.now() - startedAt : -1} firstSampleMs=${firstSampleMs ?? 'none'} firstDataMs=${firstDataMs ?? 'none'} receivedSamples=${lastSamples ?? 'none'}`);
-      if (!health.beginRecovery(token, permanent)) {
+      const refresh = reason === 'system-resume' || reason === 'output-route-changed';
+      if (!health.beginRecovery(token, permanent, refresh)) {
         if (health.state === 'failed') {
           let provider = 'unknown';
           try { provider = require('./services/CredentialsManager').CredentialsManager.getInstance().getSttProvider(); } catch { /* diagnostics only */ }
@@ -2831,16 +2919,24 @@ export class AppState {
     if (!this.isMeetingActive || !health) return null;
     const selected = this._lastRequestedOutputDeviceId;
     const current = this._lastObservedDefaultOutputId;
+    const actual = health.state === 'healthy' ? this.systemAudioCapture?.getActualDeviceId?.() : null;
+    const differs = (id?: string | null) => !!id && !!current
+      && id.replace(/:output$/i, '').toLowerCase() !== current.replace(/:output$/i, '').toLowerCase();
     const coreAudio = process.platform === 'darwin' && selected !== 'sck'
       && this.systemAudioCapture?.getBackendName() !== 'sck';
     const now = Date.now();
+    const quiet = this._systemStartedAt !== undefined && now - (this._systemSignalAt ?? this._systemStartedAt) >= 12000;
     const level = ({ peak, at }: { peak: number; at: number }) => at && now - at < 600 ? peak : 0;
     return {
       epoch: this._audioCaptureEpoch,
       state: health.state,
-      mismatch: coreAudio && !!selected && !!current
-        && selected.replace(/:output$/i, '').toLowerCase() !== current.replace(/:output$/i, '').toLowerCase(),
-      canUseSck: coreAudio && health.state === 'failed',
+      systemInterrupted: health.state === 'failed' && this._systemAudioSeconds >= 1,
+      signal: health.state === 'recovering' ? 'pending' : this._checkingSystemSignal ? (quiet ? 'unverified' : 'checking')
+        : quiet ? 'quiet'
+        : this._systemSignalAt !== undefined ? 'active' : 'pending',
+      micFailed: this._captureHealth.mic?.state === 'failed',
+      mismatch: coreAudio && (differs(selected) || differs(actual)),
+      canUseSck: coreAudio && (health.canRetry || (quiet && health.isCapturing)),
       mic: this._micMeterSample ? level(this._micMeterSample) : 0,
       micSilent: this._micSilent && !!this._captureHealth.mic?.isCapturing,
       system: level(this._meetingAudioPeakDiagnostics.interviewer),
@@ -2855,7 +2951,7 @@ export class AppState {
     // This is a session override. The next meeting reads the saved speaker again.
     this._meetingOutputOverride = true;
     this._lastRequestedOutputDeviceId = target === 'default' ? undefined : 'sck';
-    this._captureHealth.system!.resetSession();
+    this._captureHealth.system!.retry();
     // An in-flight recovery reads the latest selection after releasing the old tap.
     if (!this._audioRecoveryOwners.system) {
       void this.recoverAudioCapture('system', this.systemAudioCapture, epoch);
@@ -2865,6 +2961,10 @@ export class AppState {
 
   private async recoverAudioCapture(channel: 'system' | 'mic', capture: SystemAudioCapture | MicrophoneCapture | null, epoch: number): Promise<void> {
     const owner = {};
+    if (channel === 'system') {
+      this._checkingSystemSignal = true;
+      this._systemSignalAt = this._systemStartedAt = undefined;
+    }
     this._audioRecoveryOwners[channel] = owner;
     // A destroyed wrapper must never be eligible for pipeline reuse.
     if (channel === 'system') this.systemAudioCapture = null;
@@ -2968,7 +3068,11 @@ export class AppState {
 
       this._lastObservedDefaultOutputId = currentId;
       // Keep the mismatch hint current even when the selected tap has failed.
-      if (this._lastRequestedOutputDeviceId || !this.systemAudioCapture) return;
+      if (this._lastRequestedOutputDeviceId) return;
+      if (!this.systemAudioCapture) {
+        this.retryFailedCapture('system');
+        return;
+      }
       console.warn('[DefaultOutputWatcher] Default output changed. Rebinding capture.');
       this.handleDefaultOutputChanged().catch(err => {
         console.error('[DefaultOutputWatcher] Failed to rebind tap:', err);
@@ -3287,6 +3391,7 @@ export class AppState {
     this.windowHelper.setWindowMode('overlay');
 
     this.isMeetingActive = true;
+    this._meetingAudioStartedAt = Date.now();
     this.recordOnboardingMeetingEvent({ kind: 'entered', generation: this._onboardingMeetingGeneration, synthetic: this._onboardingMeetingSynthetic });
     this.adaptivePreloadManager.notifyMeetingStarted();
     this.broadcastMeetingState()
@@ -4890,6 +4995,10 @@ async function initializeApp() {
       appState.restartCapturesAfterResume().catch((err) =>
         console.error('[Main] restartCapturesAfterResume threw:', err)
       );
+    });
+    powerMonitor.on('unlock-screen', () => {
+      appState.retryFailedCapture('system');
+      appState.retryFailedCapture('mic');
     });
     powerMonitor.on('suspend', () => {
       console.log('[Main] powerMonitor: system suspending. Captures will be recreated on resume if a meeting is active.');

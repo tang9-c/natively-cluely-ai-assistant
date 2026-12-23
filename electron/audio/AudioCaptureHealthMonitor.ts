@@ -12,7 +12,10 @@ export class AudioCaptureHealthMonitor {
     public attempts = 0;
     private token = 0;
     private active = false;
-    private continuous = false;
+    private watchdogGraceUntil = 0;
+    private blocked = false;
+    private gapStart: number | null = null;
+    private gaps: { start: number; end: number }[] = [];
     private recovering = false;
     private lastHeartbeatAt = 0;
     private receivedSamples: number | null = null;
@@ -24,7 +27,7 @@ export class AudioCaptureHealthMonitor {
 
     constructor(private readonly options: {
         clock?: HealthClock;
-        onState: (state: AudioCaptureHealthState) => void;
+        onState: (state: AudioCaptureHealthState, permanent: boolean) => void;
         onFailure: () => void;
     }) {
         this.clock = options.clock ?? { now: Date.now, setTimeout, clearTimeout };
@@ -42,19 +45,21 @@ export class AudioCaptureHealthMonitor {
         if (token !== this.token || this.state === 'failed') return;
         this.active = true;
         this.lastHeartbeatAt = this.clock.now();
-        this.continuous = continuous;
+        this.watchdogGraceUntil = 0;
         if (continuous) this.armWatchdog(token);
     }
 
     public observeHeartbeat(token: number, receivedSamples: number): void {
         if (!this.accepts(token) || !Number.isSafeInteger(receivedSamples) || receivedSamples < 0) return;
-        this.continuous = true;
         if (this.receivedSamples === null ? receivedSamples > 0 : receivedSamples !== this.receivedSamples) {
             // Speech-gated system audio may never emit data; sustained raw callbacks also prove recovery.
             const now = this.clock.now();
             if (this.firstHeartbeatAt === null || now - this.lastHeartbeatAt > 1000) this.firstHeartbeatAt = now;
             else if (now - this.firstHeartbeatAt >= 5000) this.attempts = 0;
             this.lastHeartbeatAt = now;
+            this.watchdogGraceUntil = 0;
+            this.finishGap(now);
+            if (this.state === 'recovering') this.setState('healthy');
         }
         this.receivedSamples = receivedSamples;
         this.armWatchdog(token);
@@ -65,28 +70,50 @@ export class AudioCaptureHealthMonitor {
         const now = this.clock.now();
         if (this.lastDataAt === null || now - this.lastDataAt > 1000) this.firstDataAt = now;
         this.lastDataAt = now;
+        this.finishGap(now);
         this.setState('healthy');
         if (this.firstDataAt !== null && now - this.firstDataAt >= 5000) this.attempts = 0;
     }
 
-    public beginRecovery(token: number, permanent = false): boolean {
+    public beginRecovery(token: number, permanent = false, refresh = false): boolean {
         if (token !== this.token || this.state === 'failed' || this.recovering) return false;
         this.clearTimer();
         this.active = false;
         this.firstDataAt = this.lastDataAt = this.firstHeartbeatAt = null;
-        if (permanent || this.attempts >= 3) {
-            this.setState('failed');
+        this.gapStart ??= this.clock.now();
+        if (permanent || (!refresh && this.attempts >= 3)) {
+            this.blocked = permanent;
+            this.setState('failed', permanent);
             return false;
         }
         this.recovering = true;
-        this.attempts++;
+        if (!refresh) this.attempts++;
         this.setState('recovering');
         return true;
     }
 
     public get isCapturing(): boolean { return this.active && this.state !== 'failed'; }
 
+    private finishGap(end: number): void {
+        if (this.gapStart === null) return;
+        this.gaps.push({ start: this.gapStart, end });
+        this.gapStart = null;
+    }
+
+    public interruptions(end: number): { start: number; end: number }[] {
+        return this.gapStart === null ? [...this.gaps] : [...this.gaps, { start: this.gapStart, end }];
+    }
+
+    public get canRetry(): boolean { return this.state === 'failed' && !this.blocked; }
+
     public resetSession(): void {
+        this.gapStart = null;
+        this.gaps = [];
+        this.retry();
+    }
+
+    public retry(): void {
+        this.blocked = false;
         this.stop();
         this.attempts = 0;
         this.recovering = false;
@@ -103,19 +130,28 @@ export class AudioCaptureHealthMonitor {
     }
 
     private accepts(token: number): boolean { return token === this.token && this.active && this.state !== 'failed'; }
-    private setState(state: AudioCaptureHealthState): void {
+    private setState(state: AudioCaptureHealthState, permanent = false): void {
         if (state === this.state) return;
         this.state = state;
-        this.options.onState(state);
+        this.options.onState(state, permanent);
     }
     private armWatchdog(token: number): void {
         this.clearTimer();
+        const due = Math.max(this.lastHeartbeatAt + 8000, this.watchdogGraceUntil);
         this.timer = this.clock.setTimeout(() => {
             this.timer = null;
             if (!this.accepts(token)) return;
+            // After a blocked event loop, let the 250 ms native poll catch up once.
+            const now = this.clock.now();
+            if (!this.watchdogGraceUntil && now - due > 500) {
+                this.watchdogGraceUntil = now + 500;
+                this.armWatchdog(token);
+                return;
+            }
+            this.gapStart ??= this.lastHeartbeatAt;
             this.setState('recovering');
             this.options.onFailure();
-        }, Math.max(0, 8000 - (this.clock.now() - this.lastHeartbeatAt)));
+        }, Math.max(0, due - this.clock.now()));
     }
     private clearTimer(): void {
         if (this.timer !== null) this.clock.clearTimeout(this.timer);

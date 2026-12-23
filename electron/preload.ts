@@ -1,4 +1,4 @@
-import type { MeetingAudioStatus } from '../shared/meetingAudio';
+import type { MeetingAudioStatus, MeetingStateEvent } from '../shared/meetingAudio';
 import type { OnboardingAPI, MeetingStartResult } from '../shared/onboarding';
 import type { AudioTestResult, AudioTestState } from '../shared/onboarding';
 import type { MeetingEditRequest, MeetingEditResult, MeetingSummaryRetryResult } from '../shared/meetingEdits';
@@ -653,7 +653,7 @@ interface ElectronAPI extends OnboardingAPI {
   showOverlay: () => Promise<void>;
   hideOverlay: () => Promise<void>;
   getMeetingActive: () => Promise<boolean>;
-  onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => () => void;
+  onMeetingStateChanged: (callback: (data: MeetingStateEvent) => void) => () => void;
   onMeetingStartStatus: (callback: (status: MeetingStartStatus) => void) => () => void;
   onMeetingAudioError: (callback: (message: string) => void) => () => void;
   onWindowMaximizedChanged: (callback: (isMaximized: boolean) => void) => () => void;
@@ -1247,8 +1247,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showOverlay: () => ipcRenderer.invoke('show-overlay'),
   hideOverlay: () => ipcRenderer.invoke('hide-overlay'),
   getMeetingActive: () => ipcRenderer.invoke('get-meeting-active'),
-  onMeetingStateChanged: (callback: (data: { isActive: boolean }) => void) => {
-    const subscription = (_: any, data: { isActive: boolean }) => callback(data);
+  onMeetingStateChanged: (callback: (data: MeetingStateEvent) => void) => {
+    const subscription = (_: any, data: MeetingStateEvent) => callback(data);
     ipcRenderer.on('meeting-state-changed', subscription);
     return () => {
       ipcRenderer.removeListener('meeting-state-changed', subscription);

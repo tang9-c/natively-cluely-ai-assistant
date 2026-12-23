@@ -94,7 +94,7 @@ for (const theme of ['light', 'dark'] as const) test(`permissions show current s
     }), onFailure() {} });
     state._captureHealth.system = health;
     // Synthetic capture boundary only: no native capture, permission request or network.
-    state.systemAudioCapture = {};
+    state.systemAudioCapture = { getBackendName: () => 'coreaudio' };
     state.onboardingService.setCheckReader(createOnboardingReadinessReader({ isPackaged: () => true,
       readPermissions: async () => ({ ...fixture.permissions, screen: 'denied' }),
       inputDevices: () => fixture.devices, outputDevices: () => fixture.outputs,
@@ -110,7 +110,8 @@ for (const theme of ['light', 'dark'] as const) test(`permissions show current s
   await expect(page.getByText('设备与权限已刷新', { exact: true })).toBeVisible();
   await expect(audio).toContainText('系统音频尚未验证通过');
   await electronApp.evaluate(() => {
-    const { health, token } = (globalThis as any).__systemAudioEvidence;
+    const { health, token, state } = (globalThis as any).__systemAudioEvidence;
+    state._systemSignalAt = Date.now();
     health.recordData(token, 4);
   });
   await expect(audio).toContainText('本次会议已成功采集系统音频');

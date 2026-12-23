@@ -54,7 +54,8 @@ test('renderer does not call STT normal when a provider label is not set', () =>
     summaryFn[0].indexOf('!interviewerProvider') < summaryFn[0].indexOf("label: '语音转写正常'"),
     'missing system provider branch should run before the normal label'
   );
-  assert.match(summaryFn[0], /label:\s*'仅麦克风转写'/);
+  assert.doesNotMatch(summaryFn[0], /仅麦克风转写/);
+  assert.match(summaryFn[0], /label:\s*'麦克风转写中'/);
   assert.doesNotMatch(summaryFn[0], /label:\s*'麦克风转写正常'/);
 });
 
@@ -243,4 +244,43 @@ test('renderer clears stale not-configured state when STT status carries a provi
     /if \(data\.provider && data\.provider !== 'none'\) \{[\s\S]*?setSttNotConfigured\(false\);[\s\S]*?\}/,
     'a real provider status should clear any stale not-configured UI summary'
   );
+});
+
+test('STT errors stay within the current provider and meeting, and empty finals do not clear quota failures', async () => {
+  const { EventEmitter } = await import('node:events');
+  const { mainMethods } = await import('./helpers/onboardingRuntime.mjs');
+  const provider = Object.assign(new EventEmitter(), { setRecognitionLanguage() {}, setChannel() {} });
+  const Main = mainMethods(['createSTTProvider'], {
+    require: () => ({ CredentialsManager: { getInstance: () => ({
+      getSttProvider: () => 'qcloud-stt', getSttLanguage: () => 'chinese',
+    }) } }),
+    normalizeRecognitionLanguageForProvider: () => 'chinese',
+    createSTTProvider: () => provider,
+    console: { warn() {}, error() {}, log() {} },
+  });
+  const main = new Main();
+  const states = [];
+  main.broadcast = (event, data) => {
+    assert.equal(event, 'stt-status');
+    assert.equal(data.channel, 'interviewer');
+    states.push(data);
+  };
+  main._audioCaptureEpoch = 1;
+  main.logSttRuntimeDiagnostics = () => {};
+  main.googleSTT = main.createSTTProvider('interviewer');
+  for (let i = 0; i < 4; i++) provider.emit('error', new Error('network timeout'));
+  main._audioCaptureEpoch++;
+  provider.emit('error', new Error('network timeout'));
+  assert.equal(states.at(-1).reconnectAttempts, 1);
+  provider.emit('error', new Error('quota exceeded'));
+  provider.emit('transcript', { isFinal: true, text: '' });
+  assert.equal(states.at(-1).state, 'failed');
+  provider.emit('transcript', { isFinal: true, text: 'fixture' });
+  assert.equal(states.at(-1).state, 'connected');
+  main.googleSTT = null;
+  const count = states.length;
+  provider.emit('error', new Error('quota exceeded'));
+  provider.emit('persistent-reconnect', { attempts: 10 });
+  provider.emit('transcript', { isFinal: true, text: 'late' });
+  assert.equal(states.length, count);
 });

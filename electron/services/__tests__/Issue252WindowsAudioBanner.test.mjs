@@ -83,7 +83,7 @@ test('issue #252: Open Settings button does not unconditionally fire x-apple.sys
   // warning kind so that the audio-capture-failure case renders an
   // in-app settings action instead of the macOS URL.
   const bannerJsx = ui.match(
-    /\{systemAudioWarning && \([\s\S]*?<X className="w-3 h-3" \/>/
+    /\{systemAudioWarning && !inlineSystemFailure && \([\s\S]*?<X className="w-3 h-3" \/>/
   );
   assert.ok(bannerJsx, 'banner JSX block should be present');
   assert.match(
