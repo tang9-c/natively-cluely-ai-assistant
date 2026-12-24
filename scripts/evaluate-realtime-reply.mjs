@@ -75,7 +75,7 @@ export function evaluate(rows) {
       group.prepare95 = percentile(subset.map(r=>r.prepareMs),.95);
       group.median = percentile(delays,.5);
       group.p95 = percentile(delays,.95);
-      if (!delays.length || group.prepare95>50 || group.median>1500 || group.p95>3000) failures.add(name+'/latency');
+      if (!delays.length || group.prepare95>50 || group.p95>1000) failures.add(name+'/latency');
     }
   }
   return {pass:!failures.size,failures:[...failures],groups};

@@ -10,7 +10,7 @@ for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid
       target:goal==='yes',hit:true,correct:true,usable:true,record:true,valid:true,
       unsupported:false,promise:false,unauthorized:false,artifact:false,duplicate:false,withdrawn:false,
       waited:false,parallelLoad:false,idle:true,fallback:true,recovered:true,exclusive:true,
-      prepareMs:12,readableMs:1250,calls:1,tokens:800,cost:0.01,rss:200,cold:false
+      prepareMs:12,readableMs:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:false
     });
 test('exact one sided lower bounds',()=>{
   for(const [n,p] of [[59,.95],[29,.90],[19,.85]]){
@@ -28,4 +28,13 @@ test('requires paired independent families and all gates',()=>{
     assert.ok(!evaluate([{...rows[0],...change},...rows.slice(1)]).pass,JSON.stringify(change));
   }
   assert.ok(!evaluate([...rows,{...rows[0],correct:false}]).pass);
+});
+
+test('each mode and path must reach readable P95 within one second',()=>{
+  // 140 shown cards per group. Seven slower cards leave rank 133 at 1000 ms.
+  const slow = n => evaluate(rows.map((r,i)=>i<n ? {...r,readableMs:1001} : r));
+  assert.ok(slow(7).pass);
+  const result=slow(8);
+  assert.equal(result.groups['sales/hybrid'].p95,1001);
+  assert.deepEqual(result.failures,['sales/hybrid/latency']);
 });
