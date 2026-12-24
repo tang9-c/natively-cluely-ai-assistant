@@ -146,7 +146,10 @@ export class MeetingPersistence {
             console.warn('[MeetingPersistence] Failed to capture mode snapshot:', modeErr?.message);
         }
 
-        const meetingId = crypto.randomUUID();
+        const history = this.session.getFullUsage('history');
+        // Retry a failed insert under the same ID until SessionTracker resets.
+        const meetingId = history.some(item => item.metadata?.source === 'realtime_reply')
+            ? this.session.getSessionGeneration() : crypto.randomUUID();
 
         // 4. Initial Save (Placeholder)
         const minutes = Math.floor(durationMs / 60000);
@@ -161,7 +164,7 @@ export class MeetingPersistence {
             summary: "Generating summary...",
             detailedSummary: { actionItems: [], keyPoints: [] },
             transcript: snapshot.transcript,
-            usage: this.session.getFullUsage('history'),
+            usage: history,
             isProcessed: false,
             calendarEventId: metadataSnapshot?.calendarEventId,
             source: metadataSnapshot?.source ?? 'manual',
@@ -236,7 +239,8 @@ export class MeetingPersistence {
         const [savedMinutes, savedSeconds] = saved.duration.split(':').map(Number);
         const durationMs = data?.durationMs ?? ((savedMinutes || 0) * 60 + (savedSeconds || 0)) * 1000;
         // Local card previews may contain transcript excerpts. Keep them out of summary retries.
-        const usage = (data?.usage ?? saved.usage ?? []).filter(item => !item.card);
+        const usage = (data?.usage ?? saved.usage ?? []).filter(item =>
+            !item.card && item.metadata?.source !== 'realtime_reply');
         let title = retry ? saved.title : "Untitled Session";
         let titleGeneration: Promise<string> | null = null;
         let summaryData: PostCallSummaryData = { actionItems: [], keyPoints: [], decisions: [], openQuestions: [] };

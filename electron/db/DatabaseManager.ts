@@ -3473,7 +3473,10 @@ export class DatabaseManager {
             if (meeting.usage) {
                 for (const usage of meeting.usage) {
                     let metadata = null;
-                    if (usage.card) {
+                    if (usage.type === 'assist' && usage.metadata?.source === 'realtime_reply') {
+                        const { source, triggerId, sessionGeneration, version, segmentId, revision, originalTime, shownAt, sources } = usage.metadata;
+                        metadata = JSON.stringify({ source, triggerId, sessionGeneration, version, segmentId, revision, originalTime, shownAt, sources });
+                    } else if (usage.card) {
                         metadata = JSON.stringify({ card: usage.card });
                     } else if (usage.items) {
                         metadata = JSON.stringify(usage.items);
@@ -3898,6 +3901,7 @@ export class DatabaseManager {
         const usage = usageRows.map(row => {
             let items: string[] | undefined;
             let card: import('../../shared/meetingEdits').MeetingActionCard | undefined;
+            let realtime: import('../../shared/meetingEdits').RealtimeReplyMetadata | undefined;
             let answer = row.ai_response;
 
             if (row.metadata_json) {
@@ -3907,6 +3911,8 @@ export class DatabaseManager {
                         items = parsed;
                         // Special case: for 'followup_questions', earlier we treated 'answer' as the array in memory
                         // UI expects appropriate field. If type is 'followup_questions', usually answer is null and items has the questions.
+                    } else if (row.type === 'assist' && parsed?.source === 'realtime_reply') {
+                        realtime = parsed;
                     } else if (parsed?.card && typeof parsed.card === 'object') {
                         card = parsed.card;
                     }
@@ -3920,6 +3926,7 @@ export class DatabaseManager {
                 answer: answer,
                 items: items,
                 ...(card ? { card } : {}),
+                ...(realtime ? { metadata: realtime } : {}),
             };
         });
 

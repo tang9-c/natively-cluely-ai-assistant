@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
-import type { MeetingActionCard } from '../shared/meetingEdits';
+import type { ShownReply } from './services/realtime-reply/RealtimeReplyEngine';
+import type { Meeting, MeetingActionCard } from '../shared/meetingEdits';
 import type { DynamicAction } from './services/dynamic-actions/DynamicAction';
 // SessionTracker.ts
 // Manages session state, transcript arrays, context windows, and epoch compaction.
@@ -97,6 +98,7 @@ export class SessionTracker {
     // Full Session Tracking (Persisted)
     private fullTranscript: TranscriptSegment[] = [];
     private fullUsage: any[] = []; // UsageInteraction
+    private readonly shownReplies = new Map<string, NonNullable<Meeting['usage']>[number]>();
     private shownCards = new Map<string, {
         timestamp: number;
         expiresAt: number;
@@ -715,6 +717,19 @@ export class SessionTracker {
             .map(segment => this.applySpeakerVerificationOverride(segment));
     }
 
+    recordShownReply(item: ShownReply): boolean {
+        if (item.sessionGeneration !== this.sessionGeneration || this.shownReplies.has(item.triggerId)) return false;
+        const { triggerId, sessionGeneration, version, question, shownAt, sources } = item;
+        this.shownReplies.set(triggerId, {
+            type: 'assist', question: question.text, answer: item.reply, timestamp: shownAt,
+            metadata: {
+                source: 'realtime_reply', triggerId, sessionGeneration, version, shownAt, sources,
+                segmentId: question.id, revision: question.revision, originalTime: question.time,
+            },
+        });
+        return true;
+    }
+
     recordShownCard(action: DynamicAction): void {
         if (this.shownCards.has(action.id)) return;
         const { userAction, whyNow, evidenceSummary, outputPromise } = action.productContract;
@@ -741,6 +756,7 @@ export class SessionTracker {
             const status = card.status === 'shown' && expiresAt <= now ? 'expired' : card.status;
             history.push({ type: 'assist', ...entry, card: { ...card, status } });
         }
+        history.push(...this.shownReplies.values());
         return history.sort((a, b) => a.timestamp - b.timestamp);
     }
 
@@ -819,6 +835,7 @@ export class SessionTracker {
         this.fullTranscript = [];
         this.fullUsage = [];
         this.shownCards.clear();
+        this.shownReplies.clear();
         this.transcriptEpochSummaries = [];
         this.sessionStartTime = Date.now();
         this.lastAssistantMessage = null;

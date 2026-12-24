@@ -199,6 +199,19 @@ describe('DatabaseManager — saveMeeting / getMeetingDetails', () => {
     });
   });
 
+  it('round trips 501 realtime replies independently of transcript and legacy cards', () => {
+    const usage = Array.from({length:501},(_,i)=>({
+      type:'assist',timestamp:i,question:'可以吗？',answer:'可以。',
+      metadata:{source:'realtime_reply',triggerId:String(i),sessionGeneration:'one',version:1,
+        segmentId:'s1',revision:1,originalTime:1,shownAt:i,sources:[]},
+    }));
+    manager.saveMeeting({id:'replies',title:'t',date:'2026-01-01',usage},1,5000);
+    const saved=manager.getMeetingDetails('replies');
+    assert.equal(saved.usage.length,501);
+    assert.deepEqual(saved.usage[500].metadata,usage[500].metadata);
+    assert.equal(saved.transcript.length,0);
+  });
+
   it('saveMeeting with usage writes ai_interactions rows', () => {
     manager.saveMeeting(
       {

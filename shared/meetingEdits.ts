@@ -1,6 +1,18 @@
 import type { TranscriptSpeakerVerificationMetadata } from './transcriptIpc';
 import type { SpeakerIdentityCorrection } from './speakerIdentity';
 
+export interface RealtimeReplyMetadata {
+    source: 'realtime_reply';
+    triggerId: string;
+    sessionGeneration: string;
+    version: number;
+    segmentId: string;
+    revision: number;
+    originalTime: number;
+    shownAt: number;
+    sources: Array<{ id: string; revision: number; kind: 'transcript' | 'reference_files' }>;
+}
+
 export interface MeetingActionCard {
     status: 'shown' | 'dismissed' | 'expired' | 'accepted' | 'auto_generated' | 'completed' | 'generated_failed';
     whyNow: string;
@@ -55,6 +67,7 @@ export interface Meeting {
         answer?: string;
         items?: string[];
         card?: MeetingActionCard;
+        metadata?: RealtimeReplyMetadata;
     }>;
     calendarEventId?: string;
     source?: 'manual' | 'calendar';
