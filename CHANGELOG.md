@@ -1,5 +1,17 @@
 # Changelog
 
+## [2.7.35] - 2026-12-24
+
+### Added
+
+- Show possible gaps in meeting audio and combine simultaneous microphone and system capture warnings.
+
+### Fixed
+
+- Distinguish silence from capture loss, recover after device changes or wake, and ignore callbacks from earlier meetings.
+- Process long transcripts in sections and preserve original evidence and timestamps for skill exports.
+- Reject incomplete exports, preserve existing files on repeat exports, and avoid treating transcript text as a service error.
+
 ## [2.7.34] - 2026-12-23
 
 ### Added
