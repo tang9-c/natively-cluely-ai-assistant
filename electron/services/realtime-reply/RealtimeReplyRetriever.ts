@@ -57,6 +57,13 @@ export class RealtimeReplyRetriever {
     return true;
   }
 
+  caughtUp(exclude: ReadonlySet<string>): boolean {
+    for (const {turn,vector} of this.entries.values()) {
+      if (!exclude.has(turn.id) && !vector) return false;
+    }
+    return true;
+  }
+
   search(query: string, exclude: ReadonlySet<string>, queryVector?: number[]) {
     const docs = [...this.entries.values()].filter(e => !exclude.has(e.turn.id));
     const vector = queryVector && docs.every(e => e.vector) ? normalize(queryVector) : undefined;

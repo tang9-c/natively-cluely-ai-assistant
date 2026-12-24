@@ -1,0 +1,164 @@
+import { randomUUID } from 'node:crypto';
+import type { LLMHelper } from '../../LLMHelper';
+import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
+import { parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
+import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
+
+export type ReplyKey = { sessionGeneration: string; triggerId: string; version: number };
+export type ReplyCard = ReplyKey & { reply: string; expiresAt: number };
+export type ReplyEvent = {type: 'show'; card: ReplyCard} | {type: 'retract'; key: ReplyKey};
+export type ShownReply = ReplyCard & {
+  question: Turn; shownAt: number; sources: Pick<Source, 'id' | 'revision' | 'kind'>[];
+};
+
+type ReplyDeps = {
+  sessionGeneration: string;
+  modeId: string;
+  llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModelExecutionKind' | 'generateContentStructured'>;
+  allowed: (source: Source) => boolean;
+  materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
+  thirdParties: () => readonly string[];
+  emit: (event: ReplyEvent) => void;
+  local?: IEmbeddingProvider;
+};
+
+export class RealtimeReplyEngine {
+  private readonly index: RealtimeReplyRetriever;
+  private recent: Turn[] = [];
+  private version = 0;
+  private active?: AbortController;
+  private pending?: Turn;
+  private ready = false;
+  private stopped = false;
+  private speaking = false;
+  private debounce?: NodeJS.Timeout;
+  private expiry?: NodeJS.Timeout;
+  private expiresAt = 0;
+  private candidate?: {card: ReplyCard; question: Turn; prepared: Prepared; ids: string[]; visible: boolean};
+
+  constructor(private readonly deps: ReplyDeps) {
+    this.index = new RealtimeReplyRetriever(deps.local?.space ?? '');
+  }
+
+  private allowed = (source: Source) => this.deps.allowed(source) &&
+    (source.kind !== 'transcript' || this.index.get(source.id)?.revision === source.revision);
+
+  onFinal(turn: Turn): void {
+    if (this.stopped || !turn.text.trim() || (this.index.get(turn.id)?.revision ?? -1) >= turn.revision) return;
+    const revised = !!this.index.get(turn.id);
+    this.index.upsert(turn);
+    this.recent = [...this.recent.filter(t => t.id !== turn.id),turn].slice(-7);
+    const local = this.deps.local;
+    if (local?.name === 'local') {
+      void local.embed(turn.text).then(vector =>
+        this.index.acceptVector(turn.id, turn.revision, local.space, vector)).catch(() => {});
+    }
+    if (turn.speaker === 'me') {
+      this.speaking = false;
+      if (!/^(嗯+|哦+)[。]?$/u.test(turn.text)) this.invalidate();
+      else this.show();
+      return;
+    }
+    const q = selectRequest(turn, this.deps.thirdParties());
+    if (!q) {
+      if (revised || /撤回|不用|先别|跳过|找到了/u.test(turn.text)) this.invalidate();
+      return;
+    }
+    this.invalidate();
+    this.pending = {...turn, text:q};
+    this.expiresAt = Date.now() + 3000;
+    this.expiry = setTimeout(() => this.invalidate(),3000);
+    this.debounce = setTimeout(() => { this.ready = true; void this.drain(); },350);
+  }
+
+  onSelfSpeaking(active: boolean): void {
+    this.speaking = active;
+    if (active && this.candidate?.visible) this.invalidate();
+    if (!active) this.show();
+  }
+
+  private async drain(): Promise<void> {
+    if (this.active || !this.pending || !this.ready || this.stopped) return;
+    const question = this.pending;
+    this.pending = undefined;
+    const controller = new AbortController();
+    this.active = controller;
+    const {signal} = controller;
+    const {modeId,sessionGeneration,llm,local} = this.deps;
+    const version = this.version;
+    const triggerId = randomUUID();
+    try {
+      if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
+      const recent = this.recent.filter(t=>t.id !== question.id).slice(-6);
+      const query = /^(这个|那个|还有呢)/u.test(question.text)
+        ? [...recent.slice(-2).map(t=>t.text),question.text].join(' ') : question.text;
+      const exclude = new Set([question.id,...recent.map(t=>t.id)]);
+      const [materials,vector] = await Promise.all([
+        this.deps.materials(query,signal),
+        local?.name === 'local' && this.index.caughtUp(exclude)
+          ? Promise.race([local.embedQuery(query).catch((): undefined => undefined),
+              new Promise<undefined>(resolve=>setTimeout(resolve,35))]) : undefined,
+      ]);
+      if (signal.aborted) return;
+      const history = this.index.search(query,exclude,vector).turns;
+      const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
+      const remaining = this.expiresAt - Date.now();
+      if (!prepared || remaining <= 0 || !stillAllowed(prepared,this.allowed) ||
+          llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
+      const raw = await llm.generateContentStructured(prepared.prompt, {
+        requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
+        abortSignal:signal,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
+      });
+      if (signal.aborted || version !== this.version) return;
+      const reply = parseReply(raw,prepared.sent);
+      if (!reply) return;
+      const card = {triggerId,sessionGeneration,version,reply:reply.reply,expiresAt:this.expiresAt};
+      this.candidate = {card,question,prepared,ids:reply.sourceIds,visible:false};
+      this.show();
+    } catch {
+      // No retries or fallback providers for automatic replies.
+    } finally {
+      this.active = undefined;
+      if (this.ready && this.pending) void this.drain();
+    }
+  }
+
+  private show(): void {
+    const c = this.candidate;
+    if (!c || c.visible || this.speaking || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return;
+    c.visible = true;
+    this.deps.emit({type:'show',card:c.card});
+  }
+
+  ack(key: ReplyKey): ShownReply | null {
+    const c = this.candidate;
+    if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
+        key.triggerId !== c.card.triggerId || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return null;
+    this.candidate = undefined;
+    const sources = c.ids.map(id => {
+      const {id:sourceId,revision,kind} = c.prepared.sent.get(id)!;
+      return {id:sourceId,revision,kind};
+    });
+    return {...c.card,question:c.question,shownAt:Date.now(),sources};
+  }
+
+  invalidate(): void {
+    this.version++;
+    this.active?.abort();
+    clearTimeout(this.debounce);
+    clearTimeout(this.expiry);
+    this.pending = undefined;
+    this.ready = false;
+    const c = this.candidate;
+    this.candidate = undefined;
+    if (c?.visible) this.deps.emit({type:'retract',key:c.card});
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.invalidate();
+    this.index.clear();
+    this.recent = [];
+  }
+}
