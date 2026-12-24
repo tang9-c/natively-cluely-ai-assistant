@@ -47,3 +47,50 @@ test('explicit transfer separates a named third party and rejects presupposed ap
   assert.equal(select('小王，你们查过库存吗？'),null);
   assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',reply:'按已批准的八万报价签约吗？'}),new Map()),null);
 });
+
+test('equivalent wording preserves the whole decision and all its constraints',()=>{
+  const check=(text,reply)=>parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']}),
+    new Map([['s1',{text}]]));
+  const pairs=[
+    ['海岚二期最终核定的是含税总价七万六千元。','海岚二期最终核定的含税总价是七万六千元。'],
+    ['财务书面拒绝了青禾门店的月结申请。','财务书面拒绝青禾门店的月结申请。'],
+    ['安全组不允许公网直连制品库。','安全组禁止公网直连制品库。'],
+    ['沙箱回调端口已改成9443。','沙箱回调端口改为9443了。'],
+  ];
+  for(const [source,reply] of pairs) assert.equal(check(source,reply)?.reply,reply);
+  for(const [source,reply] of [
+    [pairs[0][0],'海岚二期最终核定的未税总价是七万六千元。'],
+    [pairs[0][0],'海岚二期最终核定的含税总价是七万六千元每年。'],
+    [pairs[1][0],'青禾门店书面拒绝财务的月结申请。'],
+    [pairs[2][0],'安全组允许公网直连制品库。'],
+    [pairs[2][0],'安全组禁止内网直连制品库。'],
+    [pairs[3][0],'生产回调端口改为9443了。'],
+    ['尚未批准降价。','否决了降价。'],
+    ['不禁止拍摄。','不允许拍摄。'],
+    ['如果对方拒绝了延期，就暂停。','如果对方拒绝延期，就暂停。'],
+    ['预计改为周三。','已改为周三。'],
+    ['我方可以明天送货。','我方可以明天送货。'],
+  ]) assert.equal(check(source,reply),null,reply);
+});
+
+test('paraphrases still require an active exact source, not a prompt or pending proposal',()=>{
+  const reply='理事会否决涨价动议。';
+  const check=(text,sourceIds,more=[])=>parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply,sourceIds}),
+    new Map([['s1',{text}],...more,['q',{text:'理事会否决了涨价动议吗？'}]]));
+  const source='理事会否决了涨价动议。';
+  for (const ids of [[],['q'],['s2'],['s1','s1']]) assert.equal(check(source,ids),null);
+  assert.equal(check(source,['s1'],[['s2',{text:'撤回上一条。'}]]),null);
+  assert.equal(check('理事会尚未表决涨价动议。',['s1']),null);
+  assert.equal(check('理事会否决了降价动议。',['s1']),null);
+  assert.equal(check(source,['s1'])?.reply,reply);
+});
+
+test('an exact negative capability cannot be reported as an unknown',()=>{
+  const check=(source,q)=>parseReply(JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:'导入能力尚未确认。',sourceIds:[]}),
+    new Map([['s1',{text:source}],['q',{text:q}]]));
+  assert.equal(check('边缘版本不支持离线导入证书。','边缘版本支持离线导入证书吗？'),null);
+  assert.ok(check('边缘版本不支持离线导入证书。','企业版本支持离线导入证书吗？'));
+  assert.ok(check('尚未确认是否支持导入。','支持导入吗？'));
+  assert.ok(check('不支持批量导出。','支持批量导入吗？'));
+  assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',reply:'交易丢失的具体影响范围是多少？'}),new Map()),null);
+});
