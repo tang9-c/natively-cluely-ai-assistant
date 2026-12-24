@@ -10,6 +10,7 @@ const PACKAGE_ENTRY_POINTS = [
   'electron/services/knowledge/pptx/createPptxFontMapping.ts',
   'electron/llm/intentClassifierWorkerProcess.ts',
   'electron/rag/vectorSearchWorker.ts',
+  'electron/rag/localEmbeddingWorker.ts',
 ];
 
 function findTypeScriptFiles(dir, rootDir) {

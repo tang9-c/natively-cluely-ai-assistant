@@ -1,4 +1,5 @@
 // @huggingface/transformers is ESM-only — must use dynamic import()
+import { localEmbeddingRuntime } from '../LocalEmbeddingRuntime';
 import path from 'path';
 import { app } from 'electron';
 import { IEmbeddingProvider } from './IEmbeddingProvider';
@@ -27,8 +28,22 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
   // boot cost on every RAG retrieval.
   private loadFailed = false;
 
-  constructor() {
+  private lease?: ReturnType<typeof localEmbeddingRuntime.acquire>;
+
+  constructor(private workerCandidates?: EmbeddingModelCandidate[]) {
     this.space = embeddingSpaceKey({ name: this.name, model: this.model, dimensions: this.dimensions });
+    if (!workerCandidates && app && !app.isPackaged && process.env.CUEUP_R2_ISOLATED === '1' &&
+        process.env.ELECTRON_E2E === '1' && process.env.ELECTRON_E2E_SKIP_AUDIO_START === '1') {
+      this.lease = localEmbeddingRuntime.acquire(this.space + ':int8', this.resolveModelCandidates());
+    }
+  }
+
+  isReady(): boolean {
+    return this.lease?.isReady() ?? !!this.pipe;
+  }
+
+  release(): void {
+    this.lease?.release();
   }
 
   private resolveModelCandidates(): EmbeddingModelCandidate[] {
@@ -62,6 +77,7 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
   }
 
   private async ensureLoaded(): Promise<void> {
+    if (this.lease) return this.lease.warm();
     if (this.pipe) return;
 
     // If a previous load attempt already failed, fail fast instead of paying
@@ -97,7 +113,7 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
       }
 
       const loaded = await loadFirstValidatedEmbeddingModel({
-        candidates: this.resolveModelCandidates(),
+        candidates: this.workerCandidates ?? this.resolveModelCandidates(),
         dimensions: this.dimensions,
         createPipeline: async (rootPath) => {
           env.cacheDir = rootPath;
@@ -110,6 +126,7 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
           });
         },
         onValidation: (event) => {
+          if (this.workerCandidates) return;
           console.info('[LocalEmbeddingProvider] Model validation', event);
           telemetryService.track({
             name: 'rag_embedding_model_validation',
@@ -141,6 +158,7 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
 
   async embed(text: string): Promise<number[]> {
     await this.ensureLoaded();
+    if (this.lease) return (await this.lease.embedBatch([text]))[0];
     const output = await this.pipe(text, { pooling: 'mean', normalize: true });
     return Array.from(output.data as Float32Array);
   }
@@ -153,6 +171,7 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
     if (texts.length === 0) return [];
     await this.ensureLoaded();
 
+    if (this.lease) return this.lease.embedBatch(texts);
     const result: number[][] = [];
     for (let start = 0; start < texts.length; start += LOCAL_EMBED_BATCH_SIZE) {
       const batch = texts.slice(start, start + LOCAL_EMBED_BATCH_SIZE);

@@ -19,7 +19,7 @@ type ReplyDeps = {
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
   thirdParties: () => readonly string[];
   emit: (event: ReplyEvent) => void;
-  local?: IEmbeddingProvider;
+  local?: IEmbeddingProvider & {release?(): void; isReady?(): boolean};
 };
 
 export class RealtimeReplyEngine {
@@ -37,7 +37,28 @@ export class RealtimeReplyEngine {
   private displayed?: ReplyKey;
   private candidate?: {card: ReplyCard; question: Turn; prepared: Prepared; ids: string[]; visible: boolean};
 
+  private missing = new Map<string, Turn>();
+  private indexing = false;
+
+  private async catchUp() {
+    const local = this.deps.local;
+    if (!local || this.indexing || this.stopped) return;
+    this.indexing = true;
+    try {
+      for (const [id, turn] of this.missing) {
+        const vector = await local.embed(turn.text);
+        if (this.stopped) return;
+        if (this.index.acceptVector(id, turn.revision, local.space, vector)) this.missing.delete(id);
+      }
+    } catch {
+      // Retain missing revisions until the next turn, serving lexical matches immediately.
+    } finally {
+      this.indexing = false;
+    }
+  }
+
   constructor(private readonly deps: ReplyDeps) {
+    if (deps.local?.name === 'local') void deps.local.isAvailable().catch(() => false);
     this.index = new RealtimeReplyRetriever(deps.local?.space ?? '');
   }
 
@@ -51,8 +72,8 @@ export class RealtimeReplyEngine {
     this.recent = [...this.recent.filter(t => t.id !== turn.id),turn].slice(-7);
     const local = this.deps.local;
     if (local?.name === 'local') {
-      void local.embed(turn.text).then(vector =>
-        this.index.acceptVector(turn.id, turn.revision, local.space, vector)).catch(() => {});
+      this.missing.set(turn.id, turn);
+      void this.catchUp();
     }
     if (turn.speaker === 'me') {
       this.speaking = false;
@@ -96,7 +117,7 @@ export class RealtimeReplyEngine {
       const exclude = new Set([question.id,...recent.map(t=>t.id)]);
       const [materials,vector] = await Promise.all([
         this.deps.materials(query,signal),
-        local?.name === 'local' && this.index.caughtUp(exclude)
+        local?.name === 'local' && local.isReady?.() !== false && this.index.caughtUp(exclude)
           ? Promise.race([local.embedQuery(query).catch((): undefined => undefined),
               new Promise<undefined>(resolve=>setTimeout(resolve,35))]) : undefined,
       ]);
@@ -166,6 +187,8 @@ export class RealtimeReplyEngine {
     this.stopped = true;
     this.invalidate();
     this.index.clear();
+    this.missing.clear();
+    this.deps.local?.release?.();
     this.recent = [];
   }
 }

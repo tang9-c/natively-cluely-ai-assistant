@@ -1,3 +1,4 @@
+import { LocalEmbeddingProvider } from './rag/providers/LocalEmbeddingProvider';
 import { RealtimeReplyEngine } from './services/realtime-reply/RealtimeReplyEngine';
 import type { ReplyEvent, ReplyKey } from '../shared/realtimeReply';
 import { resolveSpeakerIdentity } from '../shared/speakerIdentity';
@@ -736,6 +737,7 @@ export class IntelligenceEngine extends EventEmitter {
         const settings = SettingsManager.getInstance();
         const engine = new RealtimeReplyEngine({
             sessionGeneration: generation,
+            local: new LocalEmbeddingProvider(),
             modeId: this.currentDynamicActionTemplateType ?? 'general',
             llm: this.llmHelper,
             allowed: source => generation === this.session.getSessionGeneration()

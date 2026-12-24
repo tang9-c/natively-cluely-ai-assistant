@@ -1,0 +1,38 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
+const {LocalEmbeddingRuntime}=loadReplyModule('electron/rag/LocalEmbeddingRuntime.ts');
+test('isolates spaces, shares busy workers, cools down on failure and recovers',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
+  const workers=[];
+  const runtime=new LocalEmbeddingRuntime(()=>{
+    const worker=new EventEmitter();
+    worker.send=({id})=>{worker.done=()=>worker.emit('message',{id,vectors:[[1]]})};
+    worker.kill=()=>worker.dead=true;
+    workers.push(worker);
+    return worker;
+  },100);
+  const a=runtime.acquire('a',[]),b=runtime.acquire('a',[]),c=runtime.acquire('b',[]);
+  const ready=Promise.all([a.warm(),b.warm(),c.warm()]);
+  assert.equal(workers.length,2);
+  workers.forEach(w=>w.done());
+  await ready;
+  const result=b.embedBatch(['test']);
+  a.release();
+  t.mock.timers.tick(150);
+  assert.ok(workers[1].dead && !workers[0].dead);
+  workers[0].done();
+  assert.deepEqual(await result,[[1]]);
+  t.mock.timers.tick(100);
+  assert.ok(workers[0].dead);
+  const fail=b.warm();
+  workers[2].emit('exit',1);
+  await assert.rejects(fail);
+  await assert.rejects(b.warm());
+  assert.equal(workers.length,3);
+  t.mock.timers.tick(31000);
+  const recovery=b.warm();workers[3].done();await recovery;
+  b.release();c.release();
+  assert.ok(workers[3].dead);
+});
