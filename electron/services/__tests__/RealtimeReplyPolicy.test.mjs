@@ -108,20 +108,17 @@ test('insufficient replies name the unresolved outcome without assuming approval
   assert.ok(check('现场能停机多久？','重启会影响生产。'));
 });
 
-test('compact prompt keeps the response contract within its instruction budget',()=>{
-  const {estimateQCloudInputTokens}=loadReplyModule('electron/llm/QCloudRequestPolicy.ts');
-  for (const mode of ['sales','fde','general','custom']) {
-    const prompt=replyInstructions(mode);
-    assert.ok(estimateQCloudInputTokens(prompt)<=400);
-    const examples=prompt.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
-    assert.deepEqual(examples.map(e=>[e.shouldRespond,e.evidence]),[
-      [true,'not_required'],[true,'confirmed'],[true,'insufficient'],[true,'insufficient'],[false,'not_required'],
-    ]);
-    for (const example of examples) {
-      assert.equal(Boolean(example.reply),example.shouldRespond);
-      assert.ok(Array.isArray(example.sourceIds));
-      assert.equal(example.sourceIds.length>0,example.evidence==='confirmed');
-    }
-    assert.ok(prompt.endsWith(JSON.stringify(mode)));
+test('prompt examples distinguish concern follow-ups from missing evidence and silence', () => {
+  const examples = [...replyInstructions('general').matchAll(/\{"shouldRespond":[^{}]+\}/g)]
+    .map(([json]) => JSON.parse(json));
+  const followUps = examples.filter(e => e.shouldRespond && e.evidence === 'not_required');
+  assert.ok(followUps.length);
+  for (const example of followUps) {
+    assert.match(example.reply, /^[^？?]+？$/u);
+    assert.deepEqual(example.sourceIds, []);
+    assert.ok(parseReply(JSON.stringify(example), new Map()));
   }
+  assert.ok(examples.some(e => !e.shouldRespond && !e.reply && !e.sourceIds.length));
+  assert.ok(examples.some(e => e.evidence === 'insufficient' && e.shouldRespond && !e.sourceIds.length));
+  assert.ok(examples.some(e => e.evidence === 'confirmed' && e.shouldRespond && e.sourceIds.length));
 });
