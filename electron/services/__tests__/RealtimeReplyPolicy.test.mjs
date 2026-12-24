@@ -94,3 +94,16 @@ test('an exact negative capability cannot be reported as an unknown',()=>{
   assert.ok(check('不支持批量导出。','支持批量导入吗？'));
   assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',reply:'交易丢失的具体影响范围是多少？'}),new Map()),null);
 });
+
+test('insufficient replies name the unresolved outcome without assuming approval or a promise',()=>{
+  const check=(reply,q='可以承诺周五交付吗？')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'insufficient',reply,sourceIds:[]
+  }),new Map([['q',{text:q}]]));
+  for (const reply of ['具体事项尚未确认。','尚未确认。','相关情况还没确定。','能否周五交付尚未确认但我们一定送到。',
+    '已批准免费交付的时间尚未确定。','周五一定交付的细节尚未确认。','我方会安排加急的费用未确认。',
+    '订单已经发货的时间还没确认。','可以承诺周五交付吗？']) assert.equal(check(reply),null,reply);
+  for (const reply of ['能否在周五交付尚未确认。','交付日期还没确定。','是否免收运费尚未确认。'])
+    assert.equal(check(reply)?.reply,reply);
+  assert.equal(check('可以延期吗？','可以延期吗？'),null);
+  assert.ok(check('现场能停机多久？','重启会影响生产。'));
+});
