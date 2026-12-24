@@ -42,3 +42,13 @@ test('actual transcript route selects exactly one automatic path, including roll
   e.handleTranscript(seg);
   assert.deepEqual([r2,legacy,manual],[1,1,1]);
 });
+
+test('preflight refuses an unrelated sender before releasing any card text',async()=>{
+  const overlay={webContents:{},isDestroyed:()=>false,isVisible:()=>true,isMinimized:()=>false};
+  const appState={getWindowHelper:()=>({getOverlayWindow:()=>overlay}),
+    getIntelligenceManager:()=>({readRealtimeReply:()=>({reply:'ok'})})};
+  const read=ipcHandler('read-realtime-reply',{appState});
+  const key={sessionGeneration:'a',triggerId:'x',version:1};
+  assert.equal(await read({sender:{}},key),null);
+  assert.equal((await read({sender:overlay.webContents},key)).reply,'ok');
+});

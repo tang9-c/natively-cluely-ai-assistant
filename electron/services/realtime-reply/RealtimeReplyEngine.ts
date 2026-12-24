@@ -31,12 +31,14 @@ export class RealtimeReplyEngine {
   private ready = false;
   private stopped = false;
   private speaking = false;
+  private speakingTimeout?: NodeJS.Timeout;
   private debounce?: NodeJS.Timeout;
   private expiry?: NodeJS.Timeout;
   private expiresAt = 0;
   private displayed?: ReplyKey;
   private candidate?: {card: ReplyCard; question: Turn; prepared: Prepared; ids: string[]; visible: boolean};
 
+  private withdrawn = new Set<string>();
   private missing = new Map<string, Turn>();
   private indexing = false;
 
@@ -66,8 +68,16 @@ export class RealtimeReplyEngine {
     (source.kind !== 'transcript' || this.index.get(source.id)?.revision === source.revision);
 
   onFinal(turn: Turn): void {
-    if (this.stopped || !turn.text.trim() || (this.index.get(turn.id)?.revision ?? -1) >= turn.revision) return;
+    if (this.stopped || this.withdrawn.has(turn.id) || !turn.text.trim() || (this.index.get(turn.id)?.revision ?? -1) >= turn.revision) return;
     const revised = !!this.index.get(turn.id);
+    const previous = this.recent.at(-1);
+    if (previous && previous.speaker === turn.speaker && /^(?:撤回刚才|刚才(?:那句|的话)作废)/u.test(turn.text)) {
+      this.withdrawn.add(previous.id);
+      this.index.remove(previous.id);
+      this.missing.delete(previous.id);
+      this.recent.pop();
+      this.invalidate();
+    }
     this.index.upsert(turn);
     this.recent = [...this.recent.filter(t => t.id !== turn.id),turn].slice(-7);
     const local = this.deps.local;
@@ -76,6 +86,7 @@ export class RealtimeReplyEngine {
       void this.catchUp();
     }
     if (turn.speaker === 'me') {
+      clearTimeout(this.speakingTimeout);
       this.speaking = false;
       if (!/^(嗯+|哦+)[。]?$/u.test(turn.text)) this.invalidate();
       else this.show();
@@ -94,7 +105,12 @@ export class RealtimeReplyEngine {
   }
 
   onSelfSpeaking(active: boolean): void {
+    clearTimeout(this.speakingTimeout);
     this.speaking = active;
+    if (active) this.speakingTimeout = setTimeout(() => {
+      this.speaking = false;
+      this.invalidate();
+    }, 3000);
     if (active && this.candidate?.visible) this.invalidate();
     if (!active) this.show();
   }
@@ -149,13 +165,20 @@ export class RealtimeReplyEngine {
     const c = this.candidate;
     if (!c || c.visible || this.speaking || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return;
     c.visible = true;
-    this.deps.emit({type:'show',card:c.card});
+    const {sessionGeneration,triggerId,version} = c.card;
+    this.deps.emit({type:'show',key:{sessionGeneration,triggerId,version}});
+  }
+
+  read(key: ReplyKey): ReplyCard | null {
+    const c = this.candidate;
+    if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
+        key.triggerId !== c.card.triggerId || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return null;
+    return c.card;
   }
 
   ack(key: ReplyKey): ShownReply | null {
     const c = this.candidate;
-    if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
-        key.triggerId !== c.card.triggerId || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return null;
+    if (!c || !this.read(key)) return null;
     clearTimeout(this.expiry);
     this.displayed = key;
     this.candidate = undefined;
@@ -184,10 +207,12 @@ export class RealtimeReplyEngine {
   }
 
   stop(): void {
+    clearTimeout(this.speakingTimeout);
     this.stopped = true;
     this.invalidate();
     this.index.clear();
     this.missing.clear();
+    this.withdrawn.clear();
     this.deps.local?.release?.();
     this.recent = [];
   }

@@ -753,6 +753,10 @@ export class IntelligenceEngine extends EventEmitter {
         });
     }
 
+    readRealtimeReply(key: import('../shared/realtimeReply').ReplyKey) {
+        return this.realtimeReply?.read(key) ?? null;
+    }
+
     ackRealtimeReply(key: ReplyKey): boolean {
         const item = this.realtimeReply?.ack(key);
         return item ? this.session.recordShownReply(item) : false;
@@ -761,6 +765,7 @@ export class IntelligenceEngine extends EventEmitter {
     private routeRealtimeTurn(segment: TranscriptSegment): void {
         if (!segment.segmentId || !['interviewer', 'user'].includes(segment.speaker)) return;
         const identity = resolveSpeakerIdentity(segment).identity;
+        this.replyRevision = Math.max(this.replyRevision, segment.editRevision ?? 0);
         this.realtimeReply?.onFinal({
             id: segment.segmentId, revision: ++this.replyRevision, text: segment.text,
             time: segment.timestamp, speaker: identity === 'numbered' ? 'unknown' : identity,

@@ -235,6 +235,10 @@ export class IntelligenceManager extends EventEmitter {
         this.engine.setRealtimeReplyEnabled(enabled);
     }
 
+    readRealtimeReply(key: import('../shared/realtimeReply').ReplyKey) {
+        return this.engine.readRealtimeReply(key);
+    }
+
     ackRealtimeReply(key: import('../shared/realtimeReply').ReplyKey): boolean {
         return this.engine.ackRealtimeReply(key);
     }

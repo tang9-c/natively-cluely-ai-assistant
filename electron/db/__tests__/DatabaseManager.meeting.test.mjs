@@ -205,7 +205,11 @@ describe('DatabaseManager — saveMeeting / getMeetingDetails', () => {
       metadata:{source:'realtime_reply',triggerId:String(i),sessionGeneration:'one',version:1,
         segmentId:'s1',revision:1,originalTime:1,shownAt:i,sources:[]},
     }));
-    manager.saveMeeting({id:'replies',title:'t',date:'2026-01-01',usage},1,5000);
+    manager.saveMeeting({id:'replies',title:'t',date:'2026-01-01',usage,
+      isProcessed:true,detailedSummary:{generationStatus:'failed'}},1,5000);
+    const initial=manager.getMeetingDetails('replies');
+    assert.ok(manager.mergeGeneratedMeetingResult({...initial,usage:[],detailedSummary:{generationStatus:'success'}},
+      initial.editState.transcriptRevision,true));
     const saved=manager.getMeetingDetails('replies');
     assert.equal(saved.usage.length,501);
     assert.deepEqual(saved.usage[500].metadata,usage[500].metadata);

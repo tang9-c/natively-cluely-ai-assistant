@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReplyCard, ReplyKey } from '../../shared/realtimeReply';
 
-function matches(card: ReplyCard | null, key: ReplyKey) {
+function matches(card: ReplyKey | null, key: ReplyKey) {
   return card?.triggerId === key.triggerId && card.version === key.version &&
     card.sessionGeneration === key.sessionGeneration;
 }
@@ -10,17 +10,24 @@ export function RealtimeReplyCard() {
   const [card, setCard] = useState<ReplyCard | null>(null);
   const element = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const clear = () => setCard(null);
+    let pending: ReplyKey | null = null;
+    const clear = () => { pending = null; setCard(null); };
     const off = window.electronAPI?.onRealtimeReply?.(event => {
       if (event.type === 'retract') {
-        setCard(current => matches(current, event.key) ? null : current);
-      } else if (!document.hidden && Date.now() < event.card.expiresAt) {
-        setCard(event.card);
+        if (matches(pending, event.key)) clear();
+      } else if (!document.hidden && !matches(pending, event.key)) {
+        pending = event.key;
+        setCard(null);
+        void window.electronAPI.readRealtimeReply(event.key).then(next => {
+          if (pending === event.key && next && matches(next, event.key) &&
+              !document.hidden && Date.now() < next.expiresAt) setCard(next);
+        }, () => { if (pending === event.key) clear(); });
       }
     });
     const reset = window.electronAPI?.onSessionReset?.(clear);
     document.addEventListener('visibilitychange', clear);
     return () => {
+      pending = null;
       off?.();
       reset?.();
       document.removeEventListener('visibilitychange', clear);

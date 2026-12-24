@@ -159,7 +159,7 @@ export class SettingsManager {
         if (key === 'providerDataScopes') {
             const before = previousValue as AppSettings['providerDataScopes'];
             const after = value as AppSettings['providerDataScopes'];
-            if ((before?.transcript !== false) !== (after?.transcript !== false)) this.notifyConfigurationChanged('ai');
+            if ((before?.transcript !== false) !== (after?.transcript !== false) ||                (before?.reference_files !== false) !== (after?.reference_files !== false)) this.notifyConfigurationChanged('ai');
         } else if (previousValue !== value) {
             if (['localWhisperModel', 'localWhisperPerChannelEnabled', 'localWhisperModelMic', 'localWhisperModelSystem'].includes(key)) {
                 this.notifyConfigurationChanged('stt');

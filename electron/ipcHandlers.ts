@@ -4347,6 +4347,14 @@ export function initializeIpcHandlers(appState: AppState): void {
   // Phase 3 — Dynamic Actions IPC. Accept/dismiss/list. The action emission
   // direction is push-only (intelligence-dynamic-action channel from main →
   // renderer); these handlers are the renderer → main control plane.
+  safeHandle('read-realtime-reply', (event, key: import('../shared/realtimeReply').ReplyKey) => {
+    const overlay = appState.getWindowHelper().getOverlayWindow();
+    if (!overlay || overlay.isDestroyed() || !overlay.isVisible() || overlay.isMinimized()
+        || event.sender !== overlay.webContents || !key || typeof key.triggerId !== 'string'
+        || typeof key.sessionGeneration !== 'string' || !Number.isSafeInteger(key.version)) return null;
+    return appState.getIntelligenceManager().readRealtimeReply(key);
+  });
+
   safeHandle('ack-realtime-reply', (event, key: import('../shared/realtimeReply').ReplyKey) => {
     const overlay = appState.getWindowHelper().getOverlayWindow();
     if (!overlay || overlay.isDestroyed() || !overlay.isVisible() || overlay.isMinimized()

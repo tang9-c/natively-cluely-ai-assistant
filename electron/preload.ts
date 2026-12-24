@@ -118,6 +118,7 @@ type MeetingStartStatus = {
 
 interface ElectronAPI extends OnboardingAPI {
   onRealtimeReply: (listener: (event: import('../shared/realtimeReply').ReplyEvent) => void) => () => void;
+  readRealtimeReply: (key: import('../shared/realtimeReply').ReplyKey) => Promise<import('../shared/realtimeReply').ReplyCard | null>;
   ackRealtimeReply: (key: import('../shared/realtimeReply').ReplyKey) => Promise<boolean>;
   meetingPreparationSave: (input: MeetingPreparationSaveInput) => Promise<MeetingPreparationRecord>;
   meetingPreparationGet: (id: string) => Promise<MeetingPreparationRecord | null>;
@@ -1797,6 +1798,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('realtime-reply', listener);
     return () => ipcRenderer.removeListener('realtime-reply', listener);
   },
+  readRealtimeReply: (key: import('../shared/realtimeReply').ReplyKey) => ipcRenderer.invoke('read-realtime-reply', key),
   ackRealtimeReply: (key: import('../shared/realtimeReply').ReplyKey) => ipcRenderer.invoke('ack-realtime-reply', key),
   onIntelligenceDynamicAction: (callback: (data: { action: any }) => void) => {
     const subscription = (_: any, data: any) => callback(data);
