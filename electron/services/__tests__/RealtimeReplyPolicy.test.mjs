@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
-const { selectRequest, parseReply } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
 test('address, handoff, withdrawal and shared microphone', () => {
   const select = text => selectRequest({text,speaker:'unknown'}, ['小王']);
   assert.equal(select('小王，你报一下库存。'), null);
@@ -106,4 +106,22 @@ test('insufficient replies name the unresolved outcome without assuming approval
     assert.equal(check(reply)?.reply,reply);
   assert.equal(check('可以延期吗？','可以延期吗？'),null);
   assert.ok(check('现场能停机多久？','重启会影响生产。'));
+});
+
+test('compact prompt keeps the response contract within its instruction budget',()=>{
+  const {estimateQCloudInputTokens}=loadReplyModule('electron/llm/QCloudRequestPolicy.ts');
+  for (const mode of ['sales','fde','general','custom']) {
+    const prompt=replyInstructions(mode);
+    assert.ok(estimateQCloudInputTokens(prompt)<=400);
+    const examples=prompt.split('\n').filter(line=>line.startsWith('{')).map(line=>JSON.parse(line));
+    assert.deepEqual(examples.map(e=>[e.shouldRespond,e.evidence]),[
+      [true,'not_required'],[true,'confirmed'],[true,'insufficient'],[true,'insufficient'],[false,'not_required'],
+    ]);
+    for (const example of examples) {
+      assert.equal(Boolean(example.reply),example.shouldRespond);
+      assert.ok(Array.isArray(example.sourceIds));
+      assert.equal(example.sourceIds.length>0,example.evidence==='confirmed');
+    }
+    assert.ok(prompt.endsWith(JSON.stringify(mode)));
+  }
 });
