@@ -1,0 +1,33 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
+const { RealtimeReplyRetriever, rrfScore } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyRetriever.ts');
+const vec = Array(384).fill(1);
+const turn = (id,text,revision=1) => ({id,text,time:revision,revision,speaker:'other'});
+test('long meetings, edits, deletion, late vectors and isolation', () => {
+  const index = new RealtimeReplyRetriever('local');
+  index.upsert(turn('a','乙单报价三万'));
+  index.upsert(turn('b','乙单报价更正为两万'));
+  for (let i=2;i<1801;i++) index.upsert(turn(String(i),'项目排班'));
+  index.upsert(turn('a','乙单旧报价作废',2));
+  assert.equal(index.acceptVector('a',1,'local',vec),false);
+  assert.equal(index.acceptVector('a',2,'wrong',vec),false);
+  assert.equal(index.acceptVector('a',2,'local',[1]),false);
+  assert.equal(index.search('乙单报价',new Set(),vec).path,'bm25');
+  assert.ok(index.search('乙单报价',new Set()).turns.some(t=>t.id==='b'));
+  index.remove('a');
+  assert.deepEqual(index.search('乙单报价',new Set()).turns.map(t=>t.id),['b']);
+  index.clear();
+  assert.equal(index.acceptVector('b',1,'local',vec),false);
+  assert.deepEqual(index.search('乙单报价',new Set()).turns,[]);
+});
+test('hybrid excludes recent turns and revised vectors',()=>{
+  assert.equal(rrfScore([1,2]),1/61+1/62);
+  const index = new RealtimeReplyRetriever('local');
+  index.upsert(turn('x','合同日期'));
+  assert.ok(index.acceptVector('x',1,'local',vec));
+  assert.equal(index.search('日期',new Set(),vec).path,'hybrid');
+  assert.deepEqual(index.search('合同',new Set(['x']),vec).turns,[]);
+  index.upsert(turn('x','日期取消',2));
+  assert.equal(index.search('日期',new Set(),vec).path,'bm25');
+});
