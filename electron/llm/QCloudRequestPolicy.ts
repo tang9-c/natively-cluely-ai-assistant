@@ -1,10 +1,12 @@
 export type QCloudRequestClass =
+  | 'realtime_reply'
   | 'realtime_answer'
   | 'dynamic_action'
   | 'meeting_summary'
   | 'post_call';
 
 export const QCLOUD_INPUT_TOKEN_BUDGETS: Readonly<Record<QCloudRequestClass, number>> = {
+  realtime_reply: 8_000,
   realtime_answer: 3_000,
   dynamic_action: 2_000,
   meeting_summary: 12_000,
@@ -20,6 +22,7 @@ export const QCLOUD_TIMEOUT_POLICIES: Readonly<Record<QCloudRequestClass, {
   idleMs: number;
   totalMs: number;
 }>> = {
+  realtime_reply: { firstTokenMs: 3000, idleMs: 3000, totalMs: 3000 },
   realtime_answer: { firstTokenMs: 12_000, idleMs: 5_000, totalMs: 30_000 },
   dynamic_action: { firstTokenMs: 6_000, idleMs: 5_000, totalMs: 6_000 },
   meeting_summary: { firstTokenMs: 60_000, idleMs: 15_000, totalMs: 60_000 },

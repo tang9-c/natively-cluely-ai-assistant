@@ -1,0 +1,19 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
+const { prepareContext,stillAllowed } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyContext.ts');
+const { applyQCloudInputBudget,QCLOUD_INPUT_TOKEN_BUDGETS:budgets } = loadReplyModule('electron/llm/QCloudRequestPolicy.ts');
+const turn = (id,text) => ({id,text,time:1,revision:1,speaker:'other'});
+const input = { mode:'FDE',current:turn('private-id','这个呢？'),recent:[turn('a','乙单联调')],
+  history:[turn('b','乙单改为六月十二日')],allowed:s=>s.id!=='secret',
+  materials:['secret','public'].map(id=>({kind:'reference_files',revision:1,id,text:id==='secret'?'内部底价':'联调说明'})) };
+test('wire budget and permissions',()=>{
+  for (const n of [4000,8000,16000]) assert.match(prepareContext(input,n).prompt,/改为六月十二日/);
+  const p=prepareContext(input);
+  assert.doesNotMatch(p.prompt,/内部底价|private-id/);
+  assert.deepEqual(p.scopes,['transcript','reference_files']);
+  assert.equal(stillAllowed(p,s=>s.kind!=='reference_files'),false);
+  assert.equal(prepareContext({...input,current:turn('x','中'.repeat(9000))}),null);
+  assert.equal(applyQCloudInputBudget(p.prompt,'realtime_reply').text,p.prompt);
+  assert.deepEqual([budgets.dynamic_action,budgets.realtime_answer,budgets.meeting_summary,budgets.post_call,budgets.realtime_reply],[2000,3000,12000,6000,8000]);
+});
