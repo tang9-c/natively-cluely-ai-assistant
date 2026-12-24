@@ -28,6 +28,7 @@ test('merge, single attempt and ack once',async t=>{
   assert.equal(engine.ack({...key,sessionGeneration:'other'}),null);
   assert.equal(engine.ack(key).reply,'最多能放多少箱？');
   assert.equal(engine.ack(key),null);
+  await tick(3500);assert.equal(events.length,1);engine.stop();assert.equal(events[1].type,'retract');
 });
 test('one pending request, no stale results or retry',async t=>{
   const {engine,requests,events,tick}=fixture(t);

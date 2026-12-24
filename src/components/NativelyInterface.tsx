@@ -78,6 +78,7 @@ import type {
 import { genMessageId } from '../utils/messageId';
 import { getModelDisplayName } from '../utils/modelUtils';
 import { getModifierSymbol, isMac } from '../utils/platformUtils';
+import { RealtimeReplyCard } from './RealtimeReplyCard';
 import { DynamicActionBar } from './dynamic-actions/DynamicActionBar';
 import GlassEffectLayer from './ui/GlassEffectLayer';
 import RollingTranscript from './ui/RollingTranscript';
@@ -4549,6 +4550,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                                 Appears between status pills and rolling transcript so users see
                                 actionable suggestions in their primary scan path. Bar self-hides
                                 when no actions are present. */}
+              <RealtimeReplyCard />
               <DynamicActionBar
                 onAcceptAction={(action: DynamicActionPayload, options) => {
                   return handleWhatToSay(action.promptInstruction, {

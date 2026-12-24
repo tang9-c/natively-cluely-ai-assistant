@@ -117,6 +117,8 @@ type MeetingStartStatus = {
 };
 
 interface ElectronAPI extends OnboardingAPI {
+  onRealtimeReply: (listener: (event: import('../shared/realtimeReply').ReplyEvent) => void) => () => void;
+  ackRealtimeReply: (key: import('../shared/realtimeReply').ReplyKey) => Promise<boolean>;
   meetingPreparationSave: (input: MeetingPreparationSaveInput) => Promise<MeetingPreparationRecord>;
   meetingPreparationGet: (id: string) => Promise<MeetingPreparationRecord | null>;
   meetingPreparationList: () => Promise<MeetingPreparationRecord[]>;
@@ -1790,6 +1792,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     };
   },
   // Phase 3 — Dynamic Action Cards
+  onRealtimeReply: (callback: (data: import('../shared/realtimeReply').ReplyEvent) => void) => {
+    const listener = (_event: unknown, data: import('../shared/realtimeReply').ReplyEvent) => callback(data);
+    ipcRenderer.on('realtime-reply', listener);
+    return () => ipcRenderer.removeListener('realtime-reply', listener);
+  },
+  ackRealtimeReply: (key: import('../shared/realtimeReply').ReplyKey) => ipcRenderer.invoke('ack-realtime-reply', key),
   onIntelligenceDynamicAction: (callback: (data: { action: any }) => void) => {
     const subscription = (_: any, data: any) => callback(data);
     ipcRenderer.on('intelligence-dynamic-action', subscription);

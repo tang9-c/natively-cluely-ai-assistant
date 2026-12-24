@@ -61,6 +61,7 @@ export class IntelligenceManager extends EventEmitter {
             // Sprint 7: dedicated channel for negotiation coaching payloads.
             'negotiation_coaching',
             // Phase 3: Cluely-style dynamic action card emissions.
+            'realtime_reply',
             'dynamic_action_emitted',
             'dynamic_action_gate_trace',
             'dynamic_action_gate_availability',
@@ -230,7 +231,16 @@ export class IntelligenceManager extends EventEmitter {
     // Meeting Lifecycle (delegates to persistence)
     // ============================================
 
+    setRealtimeReplyEnabled(enabled: boolean): void {
+        this.engine.setRealtimeReplyEnabled(enabled);
+    }
+
+    ackRealtimeReply(key: import('../shared/realtimeReply').ReplyKey): boolean {
+        return this.engine.ackRealtimeReply(key);
+    }
+
     async stopMeeting(): Promise<string | null> {
+        this.engine.setRealtimeReplyEnabled(false);
         try {
             return await this.persistence.stopMeeting();
         } finally {

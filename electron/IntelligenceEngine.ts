@@ -1,3 +1,5 @@
+import { RealtimeReplyEngine } from './services/realtime-reply/RealtimeReplyEngine';
+import type { ReplyEvent, ReplyKey } from '../shared/realtimeReply';
 import { resolveSpeakerIdentity } from '../shared/speakerIdentity';
 // IntelligenceEngine.ts
 // LLM mode routing and orchestration.
@@ -127,6 +129,7 @@ function buildClarifyNoTranscriptFallbackContext(modeTemplateType?: string | nul
 
 // Events emitted by IntelligenceEngine
 export interface IntelligenceModeEvents {
+    'realtime_reply': (event: ReplyEvent) => void;
     'assist_update': (insight: string) => void;
     'suggested_answer': (answer: string, question: string, confidence: number, requestId?: string) => void;
     'suggested_answer_token': (token: string, question: string, confidence: number, requestId?: string) => void;
@@ -714,12 +717,69 @@ export class IntelligenceEngine extends EventEmitter {
     /**
      * Process transcript from native audio, and trigger follow-up if appropriate
      */
+    private realtimeReply?: RealtimeReplyEngine;
+    private replyRevision = 0;
+    private unsubscribeReply?: () => void;
+
+    setRealtimeReplyEnabled(enabled: boolean): void {
+        this.realtimeReply?.stop();
+        this.realtimeReply = undefined;
+        this.unsubscribeReply?.();
+        this.unsubscribeReply = undefined;
+        if (!enabled) return;
+        if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
+        this.speculativeTimer = null;
+        this.clearSpeculativeAnswerState();
+        this.cancelDynamicActionGateRuns('realtime_reply');
+        this.dynamicActionContinuationService.cancelForContext(this.currentSessionId ?? undefined);
+        const generation = this.session.getSessionGeneration();
+        const settings = SettingsManager.getInstance();
+        const engine = new RealtimeReplyEngine({
+            sessionGeneration: generation,
+            modeId: this.currentDynamicActionTemplateType ?? 'general',
+            llm: this.llmHelper,
+            allowed: source => generation === this.session.getSessionGeneration()
+                && settings.get('providerDataScopes')?.[source.kind] !== false,
+            // Never infer external publication approval from mere access to a file.
+            materials: async () => [],
+            thirdParties: () => [],
+            emit: event => this.emit('realtime_reply', event),
+        });
+        this.realtimeReply = engine;
+        this.unsubscribeReply = settings.onConfigurationChanged(target => {
+            if (target === 'ai') engine.invalidate();
+        });
+    }
+
+    ackRealtimeReply(key: ReplyKey): boolean {
+        const item = this.realtimeReply?.ack(key);
+        return item ? this.session.recordShownReply(item) : false;
+    }
+
+    private routeRealtimeTurn(segment: TranscriptSegment): void {
+        if (!segment.segmentId || !['interviewer', 'user'].includes(segment.speaker)) return;
+        const identity = resolveSpeakerIdentity(segment).identity;
+        this.realtimeReply?.onFinal({
+            id: segment.segmentId, revision: ++this.replyRevision, text: segment.text,
+            time: segment.timestamp, speaker: identity === 'numbered' ? 'unknown' : identity,
+        });
+    }
+
     handleTranscript(
         segment: TranscriptSegment,
         skipRefinementCheck: boolean = false,
     ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
         const result = this.session.handleTranscript(segment);
         this.lastTranscriptTime = Date.now();
+
+        if (this.realtimeReply) {
+            if (segment.final && result) {
+                this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(result.segment));
+            } else if (!segment.final && resolveSpeakerIdentity(segment).identity === 'me') {
+                this.realtimeReply.onSelfSpeaking(true);
+            }
+            return result;
+        }
 
         if (segment.speaker !== 'assistant' && !segment.final) {
             this.maybeSpeculate(segment);
@@ -761,6 +821,11 @@ export class IntelligenceEngine extends EventEmitter {
     ): void {
         if (!segment.final) return;
 
+        if (this.realtimeReply) {
+            this.realtimeReply.invalidate();
+            this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(segment));
+            return;
+        }
         if (action === 'force_not_me') {
             this.retractDynamicActionsForSpeakerCorrection(segment, true);
             const latencyContext: DynamicActionLatencyContext = {
@@ -853,9 +918,11 @@ export class IntelligenceEngine extends EventEmitter {
         this.currentSessionId = sessionId;
         this.currentDynamicActionModeId = modeId;
         this.currentDynamicActionTemplateType = modeTemplateType;
+        if (this.realtimeReply && contextChanged) this.setRealtimeReplyEnabled(true);
     }
 
     clearDynamicActionContext(): void {
+        this.setRealtimeReplyEnabled(false);
         this.dynamicActionContinuationService.cancelForContext(this.currentSessionId ?? undefined);
         this.cancelDynamicActionGateRuns('dynamic_action_context_cleared');
         this.currentSessionId = null;
@@ -1412,7 +1479,7 @@ export class IntelligenceEngine extends EventEmitter {
      * This is the primary auto-trigger path
      */
     async handleSuggestionTrigger(trigger: SuggestionTrigger): Promise<void> {
-        if (trigger.confidence < 0.5) return;
+        if (this.realtimeReply || trigger.confidence < 0.5) return;
 
         if (this.tryPublishSpeculativeAnswer(trigger)) return;
 
@@ -2407,6 +2474,7 @@ export class IntelligenceEngine extends EventEmitter {
      * Reset engine state (cancels any in-flight operations)
      */
     reset(): void {
+        this.setRealtimeReplyEnabled(false);
         this.activeMode = 'idle';
         this.currentGenerationId++; // Increment to break all active LLM streams
         if (this.assistCancellationToken) {

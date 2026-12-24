@@ -5,9 +5,8 @@ import { parseReply, selectRequest, type Turn, type Source } from './RealtimeRep
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
-export type ReplyKey = { sessionGeneration: string; triggerId: string; version: number };
-export type ReplyCard = ReplyKey & { reply: string; expiresAt: number };
-export type ReplyEvent = {type: 'show'; card: ReplyCard} | {type: 'retract'; key: ReplyKey};
+import type { ReplyCard, ReplyEvent, ReplyKey } from '../../../shared/realtimeReply';
+
 export type ShownReply = ReplyCard & {
   question: Turn; shownAt: number; sources: Pick<Source, 'id' | 'revision' | 'kind'>[];
 };
@@ -35,6 +34,7 @@ export class RealtimeReplyEngine {
   private debounce?: NodeJS.Timeout;
   private expiry?: NodeJS.Timeout;
   private expiresAt = 0;
+  private displayed?: ReplyKey;
   private candidate?: {card: ReplyCard; question: Turn; prepared: Prepared; ids: string[]; visible: boolean};
 
   constructor(private readonly deps: ReplyDeps) {
@@ -135,6 +135,8 @@ export class RealtimeReplyEngine {
     const c = this.candidate;
     if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
         key.triggerId !== c.card.triggerId || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return null;
+    clearTimeout(this.expiry);
+    this.displayed = key;
     this.candidate = undefined;
     const sources = c.ids.map(id => {
       const {id:sourceId,revision,kind} = c.prepared.sent.get(id)!;
@@ -152,7 +154,12 @@ export class RealtimeReplyEngine {
     this.ready = false;
     const c = this.candidate;
     this.candidate = undefined;
-    if (c?.visible) this.deps.emit({type:'retract',key:c.card});
+    const key = this.displayed ?? (c?.visible ? c.card : undefined);
+    this.displayed = undefined;
+    if (key) {
+      const {sessionGeneration,triggerId,version} = key;
+      this.deps.emit({type:'retract',key:{sessionGeneration,triggerId,version}});
+    }
   }
 
   stop(): void {

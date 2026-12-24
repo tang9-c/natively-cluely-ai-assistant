@@ -477,6 +477,8 @@ export interface LauncherAd {
 }
 
 export interface ElectronAPI extends OnboardingAPI {
+  onRealtimeReply: (listener: (event: import('../../shared/realtimeReply').ReplyEvent) => void) => () => void;
+  ackRealtimeReply: (key: import('../../shared/realtimeReply').ReplyKey) => Promise<boolean>;
   // @ipc-channel meeting-preparation-save
   meetingPreparationSave: (input: MeetingPreparationSaveInput) => Promise<MeetingPreparationRecord>
   // @ipc-channel meeting-preparation-get
