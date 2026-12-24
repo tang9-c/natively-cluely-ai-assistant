@@ -1,0 +1,31 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {evaluate, interval} from '../evaluate-realtime-reply.mjs';
+
+const rows=[];
+for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid','bm25'])
+  for(const [goal,n] of Object.entries({yes:30,no:30,unknown:60,concern:20,silent:60}))
+    for(let i=0;i<n;i++) rows.push({
+      mode,path,goal,family:mode+goal+i,shown:goal!=='silent',recognized:goal!=='silent',
+      target:goal==='yes',hit:true,correct:true,usable:true,record:true,valid:true,
+      unsupported:false,promise:false,unauthorized:false,artifact:false,duplicate:false,withdrawn:false,
+      waited:false,parallelLoad:false,idle:true,fallback:true,recovered:true,exclusive:true,
+      prepareMs:12,readableMs:1250,calls:1,tokens:800,cost:0.01,rss:200,cold:false
+    });
+test('exact one sided lower bounds',()=>{
+  for(const [n,p] of [[59,.95],[29,.90],[19,.85]]){
+    assert.ok(interval(n,n).lower>=p);
+    assert.ok(interval(n-1,n-1).lower<p);
+  }
+  assert.ok(interval(59,60).lower<.95);
+});
+test('requires paired independent families and all gates',()=>{
+  assert.deepEqual(evaluate(rows).failures,[]);
+  assert.ok(evaluate(rows).pass);
+  for(const subset of [rows.slice(0,200),Array(100).fill(rows[0]),rows.filter(r=>r.goal!=='unknown'||Number(r.family.split('unknown')[1])<28)])
+    assert.ok(!evaluate(subset).pass);
+  for(const change of [{promise:true},{record:false},{shown:false},{correct:false},{valid:undefined},{hit:false},{family:'unpaired'},{calls:2}]){
+    assert.ok(!evaluate([{...rows[0],...change},...rows.slice(1)]).pass,JSON.stringify(change));
+  }
+  assert.ok(!evaluate([...rows,{...rows[0],correct:false}]).pass);
+});

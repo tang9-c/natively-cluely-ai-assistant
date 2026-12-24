@@ -1,0 +1,5 @@
+[
+  {"question":"小王，你报一下库存。","thirdParties":["小王"],"expected":null},
+  {"question":"上一题不用回答了，交付时间确定了吗？","thirdParties":[],"expected":"交付时间确定了吗？"},
+  {"question":"这块风险太大了。","thirdParties":[],"expected":"这块风险太大了。"}
+]

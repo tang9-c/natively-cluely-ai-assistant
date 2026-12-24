@@ -21,3 +21,9 @@ test('references cannot authorize a new commitment', () => {
   assert.equal(check('可以免费安装。','confirmed',['s1'],'客户希望免费安装。'),null);
   assert.equal(parseReply('"好的"',new Map()),null);
 });
+
+test('frozen regression examples are separate from acceptance', async()=>{
+  const {readFile}=await import('node:fs/promises');
+  for(const row of JSON.parse(await readFile('tests/fixtures/realtime-reply/regression.json','utf8')))
+    assert.equal(selectRequest({speaker:'unknown',text:row.question},row.thirdParties),row.expected);
+});
