@@ -1,17 +1,17 @@
 // Isolated Chinese short-meeting evaluator. No IPC, card emission or persistence.
 import type { LLMHelper } from '../electron/LLMHelper';
 import { applyQCloudInputBudget } from '../electron/llm/QCloudRequestPolicy.ts';
+import { parseReply, replyInstructions, selectRequest, type RealtimeReplyResult, type Source, type Turn } from '../electron/services/realtime-reply/RealtimeReplyPolicy.ts';
 import { resolveEffectiveSpeaker, type SpeakerIdentitySegmentLike } from '../shared/speakerIdentity.ts';
 
 type Request = SpeakerIdentitySegmentLike & {
   mode: string;
   text: string;
-  history: readonly string[]; // Authorized human turns only, oldest first.
+  // Authorized human turns, oldest first. Plain text carries no verified identity.
+  history: readonly (string | Pick<Turn, 'text' | 'speaker'>)[];
   thirdParties: readonly string[]; // Confirmed addressees outside our team.
   signal: AbortSignal; // Abort on revision, mode change, revocation or meeting end.
 };
-
-import { parseReply, replyInstructions, selectRequest, type RealtimeReplyResult, type Source } from '../electron/services/realtime-reply/RealtimeReplyPolicy.ts';
 
 export async function suggestReply(
   llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModelExecutionKind' | 'generateContentStructured'>,
@@ -22,9 +22,19 @@ export async function suggestReply(
   if (!text || speaker === 'user' || speaker === 'assistant' || input.signal.aborted ||
       llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return null;
 
-  const q = selectRequest({ id: 'q', time: 0, revision: 0, text, speaker: 'unknown' }, input.thirdParties);
+  const current = { id: 'q', time: 0, revision: 0, text, speaker: speaker === 'interviewer' ? 'other' : 'unknown' } as const;
+  const q = selectRequest(current, input.thirdParties);
   if (!q) return null;
-  const history = Object.fromEntries(input.history.slice(-6).map((turn, i) => [`s${i + 1}`, turn]));
+  const sent = new Map<string, Source>();
+  const history: Record<string, Pick<Turn, 'text' | 'speaker'>> = {};
+  for (const [i, turn] of input.history.slice(-6).entries()) {
+    const id = `s${i + 1}`;
+    const entry = typeof turn === 'string' ? { text: turn, speaker: 'unknown' as const } :
+      { text: turn.text, speaker: turn.speaker };
+    history[id] = entry;
+    sent.set(id, { id, revision: 0, kind: 'transcript', ...entry });
+  }
+  sent.set('q', { id: current.id, revision: current.revision, kind: 'transcript', text: q, speaker: current.speaker });
   const prompt = replyInstructions(input.mode) + '\n' + JSON.stringify({ mode: input.mode, history, q });
   if (applyQCloudInputBudget(prompt, 'realtime_answer').truncated) return null;
   try {
@@ -34,8 +44,6 @@ export async function suggestReply(
       qcloudRequestClass: 'realtime_answer', maxOutputTokens: 256, totalTimeoutMs: 3000,
     });
     if (input.signal.aborted) return null;
-    const sent = new Map<string, Source>();
-    for (const [id, text] of Object.entries(history)) sent.set(id, {id, text, revision: 0, kind: 'transcript'});
     return parseReply(raw, sent);
   } catch {
     return null;

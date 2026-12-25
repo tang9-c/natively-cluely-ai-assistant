@@ -32,7 +32,7 @@ test('concern question survives either evidence label; no metadata or history be
   for (const evidence of ['insufficient', 'not_required']) {
     assert.equal((await run({ evidence })).reply, answer.reply);
   }
-  assert.equal((await run({ sourceIds: ['q'] })).reply, answer.reply);
+  assert.equal(await run({ sourceIds: ['q'] }), null);
   assert.equal(await run({ evidence: 'confirmed', sourceIds: ['q'] }), null);
   let calls = 0;
   const llm = provider(async (prompt, opts) => {
@@ -57,7 +57,41 @@ test('rejects promises, offers to act, malformed replies and invented references
     { sourceIds: ['s2'] }, { sourceIds: ['s1','s1'] }, { sourceIds: null }, { reply: '' }]) {
     assert.equal(await run(patch), null);
   }
-  assert.equal((await run({ evidence: 'confirmed', reply: request.history[0], sourceIds: ['s1'] })).reply, request.history[0]);
+  const input = { ...request, text: '冷库周一收货吗？' };
+  assert.equal((await run({ evidence: 'confirmed', reply: request.history[0], sourceIds: ['s1'] }, input)).reply, request.history[0]);
+});
+
+test('validate a cited fact against the question sent after withdrawal', async () => {
+  const reply = '南站的票价是九十元。';
+  const candidate = { evidence: 'confirmed', reply, sourceIds: ['s1'] };
+  const input = { ...request, history: [reply], text: '撤回刚才的问题，北站的票价是多少？' };
+  assert.equal(await run(candidate, input), null);
+  const matching = { ...input, text: '南站的票价是多少？' };
+  assert.equal((await run(candidate, matching))?.reply, reply);
+  assert.equal(await run({ ...candidate, sourceIds: ['s1', 'q'] }, matching), null);
+});
+
+test('only matching first-party approval authorizes a commitment in the six-turn window', async () => {
+  const reply = '我方已批准周五发货。';
+  const candidate = { evidence: 'confirmed', reply, sourceIds: ['s1'] };
+  const input = { ...request, text: '周五能发货吗？' };
+  for (const turn of [reply, { text: reply, speaker: 'other' }, { text: reply, speaker: 'unknown' }]) {
+    assert.equal(await run(candidate, { ...input, history: [turn] }), null);
+  }
+  const approval = { text: reply, speaker: 'me' };
+  const history = [approval, '收到。'];
+  assert.equal(await run(candidate, { ...input, history, text: '周六能发货吗？' }), null);
+  assert.equal(await run(candidate, { ...input, history: [...history, '我方不允许周五发货。'] }), null);
+  const llm = provider(async prompt => {
+    const context = JSON.parse(prompt.split('\n').at(-1));
+    assert.equal(context.q, input.text);
+    assert.deepEqual(context.history.s1, approval);
+    assert.deepEqual(context.history.s2, { text: '收到。', speaker: 'unknown' });
+    assert.equal(Object.keys(context.history).length, 6);
+    return JSON.stringify({ ...answer, ...candidate });
+  });
+  const result = await suggestReply(llm, { ...input, history: ['窗口外', ...history, '一', '二', '三', '四'] });
+  assert.equal(result?.reply, reply);
 });
 
 test('no second attempt on invalid JSON or failure, no stale or local-only results', async () => {
