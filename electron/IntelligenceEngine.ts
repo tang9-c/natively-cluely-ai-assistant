@@ -289,6 +289,7 @@ export class IntelligenceEngine extends EventEmitter {
     private currentDynamicActionTemplateType: string | null = null;
     private intentClassificationOptionsForTest: IntentClassificationOptions | null = null;
     private dynamicActionLatencySequence = 0;
+    private dynamicActionGateGeneration = 0;
     private dynamicActionGateRuns = new Map<string, {
         fingerprint: string;
         controller: AbortController;
@@ -412,7 +413,7 @@ export class IntelligenceEngine extends EventEmitter {
             .trim();
     }
 
-    private buildIntentClassificationOptions(): IntentClassificationOptions {
+    private buildIntentClassificationOptions(abortSignal?: AbortSignal): IntentClassificationOptions {
         if (this.intentClassificationOptionsForTest) {
             return this.intentClassificationOptionsForTest;
         }
@@ -441,12 +442,13 @@ export class IntelligenceEngine extends EventEmitter {
             localIntentEnhancementEnabled,
             localIntentEnhancementAvailable,
             customIntentKeywords,
-            cloudIntentClassifier: (input) => this.classifyIntentWithCloud(input),
+            cloudIntentClassifier: (input) => this.classifyIntentWithCloud(input, abortSignal),
         };
     }
 
     private async classifyIntentWithCloud(
         input: CloudIntentClassifierInput,
+        abortSignal?: AbortSignal,
     ): Promise<CloudIntentClassifierResult | null> {
         const candidateSet = new Set(input.candidateIntents);
         const prompt = [
@@ -467,6 +469,8 @@ export class IntelligenceEngine extends EventEmitter {
         try {
             const raw = await this.llmHelper.generateContentStructured(prompt, {
                 taskLabel: 'intent-classification',
+                abortSignal,
+                dataScopes: ['transcript'],
                 maxOutputTokens: 96,
                 perProviderTimeoutMs: 6000,
                 maxRotations: 1,
@@ -485,9 +489,7 @@ export class IntelligenceEngine extends EventEmitter {
                 confidence: Math.max(0, Math.min(1, confidence)),
             };
         } catch (error) {
-            console.warn('[IntelligenceEngine] Cloud intent classifier failed', {
-                error: error instanceof Error ? error.message : String(error),
-            });
+            if (!abortSignal?.aborted) console.warn('[IntelligenceEngine] Cloud intent classifier failed', redactForLog([error]));
             return null;
         }
     }
@@ -815,11 +817,13 @@ export class IntelligenceEngine extends EventEmitter {
                 requestId: `dynamic_gate_${segment.timestamp}_${++this.dynamicActionLatencySequence}`,
                 startedAt: performance.now(),
             };
+            const generation = this.dynamicActionGateGeneration;
             const dynamicActionGate = this.detectConfirmAndEmitDynamicActions(effectiveSegment, latencyContext).catch((err) => {
                 console.warn('[IntelligenceEngine] detectConfirmAndEmitDynamicActions failed', (err as Error)?.message);
             });
             void dynamicActionGate.then(() =>
-                this.observeDynamicActionContinuation(effectiveSegment, providerDataScopes)
+                generation === this.dynamicActionGateGeneration && !this.realtimeReply
+                    ? this.observeDynamicActionContinuation(effectiveSegment, providerDataScopes) : undefined
             ).catch((error) => {
                 console.warn('[IntelligenceEngine] continuation observation failed', redactForLog([error]));
             });
@@ -1243,6 +1247,7 @@ export class IntelligenceEngine extends EventEmitter {
     }
 
     private cancelDynamicActionGateRuns(reason: string): void {
+        this.dynamicActionGateGeneration++;
         for (const run of this.dynamicActionGateRuns.values()) {
             run.controller.abort(new Error(reason));
         }
@@ -1289,22 +1294,12 @@ export class IntelligenceEngine extends EventEmitter {
             latencyContext.candidateCount = detectedTriggers?.length;
         }
 
-        if (!detectorOnlyMode || !detectedTriggers) {
-            return this.runDynamicActionGate(
-                segment,
-                text,
-                detectorOnlyMode,
-                detectedTriggers,
-                undefined,
-                latencyContext,
-            );
-        }
-
-        const candidateTypes = [...new Set(detectedTriggers.map(candidate => candidate.trigger.type))].sort();
+        // Intent-only turns are independent but must also be cancellable on rollback or mode switch.
+        const candidateTypes = (detectedTriggers ?? []).map(candidate => candidate.trigger.type);
         const fingerprint = text.replace(/\s+/g, ' ').trim().toLocaleLowerCase();
-        const candidateKey = candidateTypes.length > 0
-            ? candidateTypes.join(',')
-            : `detectorless:${fingerprint}`;
+        const candidateKey = !detectedTriggers
+            ? `intent:${latencyContext?.requestId ?? ++this.dynamicActionLatencySequence}`
+            : candidateTypes.length ? [...new Set(candidateTypes)].sort().join(',') : `detectorless:${fingerprint}`;
         const gateKey = [
             this.currentSessionId,
             this.currentDynamicActionModeId,
@@ -1349,7 +1344,7 @@ export class IntelligenceEngine extends EventEmitter {
         const anchorRole = segment.speaker === 'user' ? 'user' : 'interviewer';
         this.appendSegmentAnchorIfMissing(transcriptTurns, segment, anchorRole);
         const preparedTranscript = prepareTranscriptForWhatToAnswer(transcriptTurns, 12);
-        const baseIntentOptions = this.buildIntentClassificationOptions();
+        const baseIntentOptions = this.buildIntentClassificationOptions(abortSignal);
         const intentOptions = detectorOnlyMode
             ? {
                 ...baseIntentOptions,

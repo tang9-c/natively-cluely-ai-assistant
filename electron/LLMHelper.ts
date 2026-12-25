@@ -2241,7 +2241,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         name: `Codex CLI (${this.codexCliConfig.model})`,
         execute: () => {
           this.assertOutboundScopes('codex', message, undefined, options.dataScopes ?? []);
-          return this.generateWithCodexCli(message);
+          return this.generateWithCodexCli(message, undefined, undefined, options.abortSignal);
         },
       });
     }
@@ -2254,6 +2254,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           maxOutputTokens,
           timeoutMs: perProviderTimeoutMs,
           dataScopes: options.dataScopes,
+          abortSignal: options.abortSignal,
         }),
       });
     }
@@ -2267,6 +2268,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           maxOutputTokens,
           timeoutMs: perProviderTimeoutMs,
           dataScopes: options.dataScopes,
+          abortSignal: options.abortSignal,
         }),
       });
     }
@@ -2278,13 +2280,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         execute: async () => {
           this.assertOutboundScopes('gemini', message, undefined, options.dataScopes ?? []);
           // Call the API directly with the Pro model instead of touching shared state
-          await this.rateLimiters.gemini.acquire();
+          await this.rateLimiters.gemini.acquire(options.abortSignal);
           const response = await this.withRetry(async () => {
             // @ts-ignore
             const res = await this.client!.models.generateContent({
               model: GEMINI_PRO_MODEL,
               contents: [{ role: 'user', parts: [{ text: message }] }],
-              config: { maxOutputTokens: maxOutputTokens ?? MAX_OUTPUT_TOKENS, temperature: 0.4 }
+              config: { maxOutputTokens: maxOutputTokens ?? MAX_OUTPUT_TOKENS, temperature: 0.4, abortSignal: options.abortSignal }
             });
             const candidate = res.candidates?.[0];
             if (!candidate) return '';
@@ -2301,13 +2303,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         name: `Gemini Flash (${GEMINI_FLASH_MODEL})`,
         execute: async () => {
           this.assertOutboundScopes('gemini', message, undefined, options.dataScopes ?? []);
-          await this.rateLimiters.gemini.acquire();
+          await this.rateLimiters.gemini.acquire(options.abortSignal);
           const response = await this.withRetry(async () => {
             // @ts-ignore
             const res = await this.client!.models.generateContent({
               model: GEMINI_FLASH_MODEL,
               contents: [{ role: 'user', parts: [{ text: message }] }],
-              config: { maxOutputTokens: maxOutputTokens ?? MAX_OUTPUT_TOKENS, temperature: 0.4 }
+              config: { maxOutputTokens: maxOutputTokens ?? MAX_OUTPUT_TOKENS, temperature: 0.4, abortSignal: options.abortSignal }
             });
             const candidate = res.candidates?.[0];
             if (!candidate) return '';
@@ -2329,6 +2331,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           maxOutputTokens,
           timeoutMs: perProviderTimeoutMs,
           dataScopes: options.dataScopes,
+          abortSignal: options.abortSignal,
         }),
       });
     }
@@ -2349,7 +2352,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (!requireCloudProvider && this.useOllama && await this.checkOllamaAvailable()) {
       providers.push({
         name: `Ollama (${this.ollamaModel})`,
-        execute: () => this.callOllama(message)
+        execute: () => this.callOllama(message, undefined, undefined, { abortSignal: options.abortSignal })
       });
     }
 
@@ -2364,13 +2367,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           message,
           '',
           undefined,
-          { dataScopes: options.dataScopes }
+          { dataScopes: options.dataScopes, abortSignal: options.abortSignal }
         )
       });
     } else if (!requireCloudProvider && this.activeCurlProvider) {
       providers.push({
         name: `cURL Provider (${this.activeCurlProvider.name})`,
         execute: () => this.chatWithCurl(message, undefined, undefined, {
+          abortSignal: options.abortSignal,
           dataScopes: options.dataScopes,
         })
       });
@@ -2417,6 +2421,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
 
       for (const provider of providers) {
+        options.abortSignal?.throwIfAborted();
         try {
           console.log(`[LLMHelper] 🧠 Structured generation: trying ${provider.name}...`);
           const startedAt = Date.now();
@@ -2425,6 +2430,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
             perProviderTimeoutMs,
             `${provider.name} ${taskLabel} structured generation`,
           );
+          options.abortSignal?.throwIfAborted();
           console.log('[LLMHelper] Structured generation provider duration', {
             taskLabel,
             provider: provider.name,
@@ -2437,6 +2443,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           console.warn(`[LLMHelper] ⚠️ ${provider.name} returned empty response`);
           lastFailureByProvider.set(provider.name, 'empty response');
         } catch (error: any) {
+          options.abortSignal?.throwIfAborted();
           const rawReason = (error?.message ?? String(error)).toString();
           const reason = requireCloudProvider
             ? (/timeout|timed out/i.test(rawReason) ? 'provider_timeout' : 'provider_request_failed')

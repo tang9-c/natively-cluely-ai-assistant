@@ -895,3 +895,43 @@ test('generation rereads saved transcript and reconstructs context before invoki
  assert.ok(contexts.every(context=>!context.includes('stale-1')&&!context.includes('old snapshot context')));
  assert.equal(db.getMeetingDetails(id).editState.summarySourceRevision,1);
 });
+
+test('same generation retries a rolled-back SQLite insert once, summary retry never consumes the 501 replies',async t=>{
+  const {IntelligenceManager}=cjsRequire(path.resolve(repoRoot,'dist-electron/electron/IntelligenceManager.js'));
+  const db=DatabaseManager.getInstance(),sql=db.getDb(),calls=[];
+  let succeed=false;
+  const llm={setNegotiationCoachingHandler(){},generateMeetingSummary:async(...args)=>{
+    calls.push(JSON.stringify(args));
+    return succeed?JSON.stringify({overview:'合成会议',keyPoints:['复查进度'],actionItems:['记录进度']}):null;
+  }};
+  const manager=new IntelligenceManager(llm),session=manager.session;
+  const restore=setRetention('forever');t.after(restore);
+  const id=session.getSessionGeneration();
+  session.sessionStartTime=Date.now()-20000;
+  for(let i=0;i<4;i++)session.handleTranscript({speaker:i%2?'interviewer':'user',final:true,
+    text:'合成发言'+i+'。',timestamp:session.sessionStartTime+i*4000});
+  for(let i=0;i<501;i++)assert.ok(session.recordShownReply({sessionGeneration:id,triggerId:String(i),version:1,
+    reply:'只供卡片的内容',shownAt:i+1,question:{id:'s',text:'仅在历史的问题',time:1,revision:1},sources:[]}));
+  const clear=t.mock.method(session,'clearSpeakerVerificationOverrides');
+  sql.exec("CREATE TEMP TRIGGER fail_r2 BEFORE INSERT ON ai_interactions BEGIN SELECT RAISE(ABORT,'synthetic first write failure'); END");
+  try {await assert.rejects(manager.stopMeeting(),/synthetic first write failure/);}
+  finally {sql.exec('DROP TRIGGER fail_r2');}
+  assert.equal(session.getSessionGeneration(),id);
+  assert.equal(session.getFullUsage('history').length,501);
+  assert.equal(sql.prepare('SELECT count(*) n FROM meetings WHERE id=?').get(id).n,0);
+  assert.equal(calls.length,0);
+  assert.equal(clear.mock.callCount(),1); // Session-only overrides never become durable evidence.
+  assert.equal(await manager.stopMeeting(),id);
+  await waitFor(()=>db.getMeetingDetails(id)?.isProcessed);
+  const saved=db.getMeetingDetails(id);
+  assert.equal(saved.usage.length,501);
+  assert.equal(saved.detailedSummary.generationStatus,'failed');
+  succeed=true;
+  assert.equal((await manager.retryMeetingSummary(id)).ok,true);
+  assert.ok(calls.length>=2);
+  assert.doesNotMatch(calls.join(' '),/只供卡片|仅在历史/);
+  const details=db.getMeetingDetails(id);
+  assert.equal(new Set(details.usage.map(x=>x.metadata.triggerId)).size,501);
+  assert.equal(details.usage.length,501);
+  assert.equal(details.detailedSummary.generationStatus,'success');
+});

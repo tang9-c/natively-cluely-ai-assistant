@@ -769,3 +769,22 @@ test('manual structured Doubao requests keep the default SDK retry policy', asyn
   assert.equal(await helper.generateContentStructured('test', {providerStrategy:'selected_model_only'}), '{}');
   assert.equal(calls, 2);
 });
+
+test('aborting legacy intent propagates to transport and prevents fallback during R2 handoff',async t=>{
+  const {LLMHelper}=cjsRequire(helperPath);
+  const helper=new LLMHelper();
+  const controller=new AbortController();
+  const calls=[];
+  helper.openaiClient={};
+  helper.claudeClient={};
+  helper.getProviderScopePolicy=()=>({transcript:true});
+  t.mock.method(helper,'generateWithOpenai',async(...args)=>{
+    calls.push(args.at(-1).abortSignal);
+    controller.abort(new Error('switch to R2'));
+    throw new Error('late transport failure');
+  });
+  t.mock.method(helper,'generateWithClaude',async()=>{calls.push('fallback');return '{}';});
+  await assert.rejects(helper.generateContentStructured('synthetic',{taskLabel:'intent-classification',
+    dataScopes:['transcript'],maxRotations:1,abortSignal:controller.signal}),/switch to R2/);
+  assert.deepEqual(calls,[controller.signal]);
+});

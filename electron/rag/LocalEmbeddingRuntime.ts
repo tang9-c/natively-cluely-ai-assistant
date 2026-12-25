@@ -72,6 +72,7 @@ export class LocalEmbeddingRuntime {
         if (slot.child) slot.ready = promise;
         return promise;
       }
+      if (slot.loaded) idle();
       return slot.ready;
     };
     return {
@@ -86,7 +87,9 @@ export class LocalEmbeddingRuntime {
         if (released) return;
         released = true;
         slot.owners--;
-        idle();
+        // Only the last consumer may interrupt an in-flight load or batch.
+        if (!slot.owners && slot.jobs.size) fail();
+        else idle();
       },
     };
   }
