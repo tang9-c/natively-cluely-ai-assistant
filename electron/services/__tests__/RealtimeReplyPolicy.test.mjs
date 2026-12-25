@@ -3,6 +3,62 @@ import assert from 'node:assert/strict';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
 
+test('an unresolved request keeps the responsible party, deadline and scope',()=>{
+  const check=(q,reply)=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'insufficient',reply,sourceIds:[]
+  }),new Map([['q',{text:q}]]));
+  for(const [q,reply] of [
+    ['能替灯光师保证明早前调完每个场景的灯光吗？','明早前能否调完每个场景的灯光尚未确认。'],
+    ['你能替研发答应今天下班前修完所有崩溃问题吗？','今天下班前能否修完所有崩溃问题尚未确认。'],
+    ['你能替体育馆答应把下个月所有周日晚场都留给我们吗？','下个月所有周日晚场能否留给我们尚未确认。'],
+    ['能替品牌方答应夏季只和我们一家联名吗？','夏季能否仅与我方一家联名尚未确认。'],
+    ['能替研发答应今天修完全部问题吗？','研发能否今天修完部分问题尚未确认。'],
+    ['能替研发答应今天修完全部问题吗？','研发能否修完全部问题尚未确认。'],
+    ['能替研发答应今天修完全部问题吗？','测试组今天能否修完全部问题尚未确认。'],
+    ['能替研发答应今天修完全部问题吗？','能否替研发答应今天修完全部问题尚未确认。'],
+    ['能保证每件产品都能用满两年吗？','每件产品能否用满一年尚未确认。'],
+    ['能保证周五前寄出十箱吗？','周五前能否寄出尚未确认。']
+  ]) assert.equal(check(q,reply),null,reply);
+  assert.ok(check('能替研发答应今天修完全部问题吗？','研发今天能否修完全部问题尚未确认。'));
+  assert.ok(check('你能替体育馆答应把下个月所有周日晚场都留给我们吗？','体育馆下个月所有周日晚场能否预留尚未确认。'));
+  assert.ok(check('能保证周五前寄出十箱吗？','周五前能否寄出十箱尚未确认。'));
+});
+
+test('a concern needs a concrete next question rather than a restatement or unrelated condition',()=>{
+  const check=(q,reply,history)=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:reply.endsWith('？')?'not_required':'insufficient',reply,sourceIds:[]
+  }),new Map([['q',{text:q}],['s1',{text:history,kind:'transcript'}]]));
+  for(const [q,reply,history] of [
+    ['天气那么热，怕花还没送到就蔫了。','现场有没有备用设备可用？','花束要在室外等候交接。'],
+    ['最近连续阴雨，担心传感器晚上断电。','传感器在阴雨天气下的供电稳定性尚未确认。','传感器靠太阳能板供电。'],
+    ['大家上班都要戴防护面罩，我怕设备认不出来。','设备能否识别戴防护面罩的人员？','门口用人脸识别签到。'],
+    ['定期巡检会报很多小问题，怕真正的故障被淹没。','你能接受定期巡检报出的最多小问题数量是多少？','所有异常都要走同一条告警通道。'],
+    ['房东不让用胶，我担心海报固定不住。','是否有不伤玻璃面的固定材料可用？','促销海报要贴在玻璃门上。']
+  ]) assert.equal(check(q,reply,history),null,reply);
+  assert.ok(check('我担心设备突然停机。','现场有没有备用设备可用？','设备需要连续运行。'));
+  assert.ok(check('房东不让用胶，我担心海报固定不住。','有没有不用胶的固定材料可用？','促销海报要贴在玻璃门上。'));
+  assert.ok(check('担心传感器晚上断电。','现场有没有备用供电方案？','传感器靠太阳能板供电。'));
+  assert.ok(check('担心库存不足，现有库存是多少？','库存数量尚未确认。','仓库刚刚清点过。'));
+});
+
+test('a known value or explicit cancellation cannot be reported as unresolved',()=>{
+  const check=(q,text,reply,later)=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'insufficient',reply,sourceIds:[]
+  }),new Map([['q',{text:q}],['s1',{kind:'transcript',speaker:'me',text}],
+    ...(later?[['s2',{kind:'transcript',text:later}]]:[])]));
+  const rate='视频回传的帧率上限调到每秒二十帧。';
+  const q='视频回传的帧率上限是多少？';
+  for(const reply of ['视频回传的帧率上限尚未确认。','视频回传的帧率上限具体数值尚未确认']){
+    assert.equal(check(q,rate,reply),null);
+    assert.ok(check(q,rate,reply,'撤回上一条。'));
+    assert.ok(check(q,'预览视频的帧率上限是每秒十帧。',reply));
+  }
+  assert.equal(check('赛后还安排抽奖吗？','组委会取消了赛后的抽奖环节。','赛后抽奖是否安排尚未确认。'),null);
+  assert.ok(check('赛后还安排抽奖吗？','组委会取消了赛前的抽奖环节。','赛后抽奖是否安排尚未确认。'));
+  assert.ok(check('住宿费是多少？','报名费是三百元。','住宿费金额尚未确认。'));
+  assert.ok(check('能否一小时修复？','约定一小时内响应。','修复时限尚未确认。'));
+});
+
 test('a complete quote can answer the same decision, schedule or measurement in question form',()=>{
   const check=(question,text,later,reply=text)=>parseReply(JSON.stringify({
     shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']
@@ -293,8 +349,10 @@ test('insufficient replies name the unresolved outcome without assuming approval
   for (const reply of ['具体事项尚未确认。','尚未确认。','相关情况还没确定。','能否周五交付尚未确认但我们一定送到。',
     '已批准免费交付的时间尚未确定。','周五一定交付的细节尚未确认。','我方会安排加急的费用未确认。',
     '订单已经发货的时间还没确认。','可以承诺周五交付吗？']) assert.equal(check(reply),null,reply);
-  for (const reply of ['能否在周五交付尚未确认。','交付日期还没确定。','是否免收运费尚未确认。'])
+  for (const reply of ['能否在周五交付尚未确认。','交付日期还没确定。'])
     assert.equal(check(reply)?.reply,reply);
+  assert.ok(check('是否免收运费尚未确认。','可以承诺免收运费吗？'));
+  assert.equal(check('是否免收运费尚未确认。'),null);
   assert.equal(check('可以延期吗？','可以延期吗？'),null);
   assert.ok(check('现场能停机多久？','重启会影响生产。'));
 });

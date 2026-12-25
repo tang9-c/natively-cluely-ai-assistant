@@ -302,6 +302,32 @@ export function oppositeFacts(a: string, b: string): boolean {
 
 const presupposition = /(?:下发|开通|完工|发放|结束|启用|获准|排除|丢失|生效|批准|获批|同意|签约|发货|交付|升级|退款|完成|发生|到期|失效|取消|延期|涨价|降价|上线|停机)(?:[以之]?后|以来|时(?!间|长|限|能否|是否)|了的|了还)/u;
 
+function preservesRequest(question: string, subject: string): boolean {
+  const delegate = question.match(/(?:替|代|帮)([^，。！？]{1,20}?)(?:答应|承诺|保证|拍板|确认)/u);
+  if (delegate && (!subject.startsWith(delegate[1]) || /替|代为|答应|拍板/u.test(subject))) return false;
+  if (!delegate && !/保证|承诺|答应|拍板/u.test(question)) return true;
+  // An unknown date directly answers a request for a fixed date, without making an offer.
+  if (!delegate && /^(?:交付|交货|发货|到货)(?:日期|时间)$/u.test(subject)) {
+    return question.includes(subject.slice(0,2)) && !/[\d一二三四五六七八九十百千万两]+(?:箱|台|套|件|本|个)/u.test(question);
+  }
+  // Retain the requested deadline, quantities and coverage in an unresolved answer.
+  const limits = question.match(/(?:今天|明天|明早|后天|下周|下个月|本周|周[一二三四五六日天]|月底|下班前|中午前|峰值期间|每[位件支个台]|全部|所有|每次|[\d一二三四五六七八九十百千万两]+(?:毫秒|小时|分钟|天|年|月|本|箱|套|件|台|个|元|次))/gu);
+  if (limits?.some(limit => !subject.includes(limit))) return false;
+  if (/(?:只和|仅与|只与|独家)/u.test(question) && !/只和|仅与|只与|独家/u.test(subject)) return false;
+  return true;
+}
+
+function advancesConcern(question: string, reply: string, context: string): boolean {
+  if (!/担心|顾虑|害怕|怕|担忧|做不到|来不及|腾不出手/u.test(question) || /[？?]/u.test(question)) return true;
+  if (!/[？?]$/u.test(reply)) return false;
+  if (/备用设备/u.test(reply) && !/设备|机器|仪器|硬件|终端/u.test(context)) return false;
+  if (/不让用胶|不能用胶|禁止用胶/u.test(question) && /固定材料/u.test(reply) &&
+      !/不用胶|无胶|非粘|替代/u.test(reply)) return false;
+  if (/认不出|识别不了|无法识别/u.test(question) && /能否识别|能不能识别/u.test(reply) &&
+      !/替代|备用|其他|改用/u.test(reply)) return false;
+  return !/故障.{0,8}(?:淹没|遗漏|漏报)/u.test(question) || !/最多.{0,6}问题数量/u.test(reply);
+}
+
 export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): RealtimeReplyResult | null {
   let result;
   try { result = JSON.parse(raw); } catch { return null; }
@@ -376,6 +402,7 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
     if (!supported(reply)) return null;
   } else {
     if (question && reply.replace(/吗?[?？]$/u, '') === question) return null;
+    if (question && !advancesConcern(question,reply,[question,...entries.map(([,s])=>s.text)].join('。'))) return null;
     if (presupposition.test(reply) || /(?:停产|下架|报废|违约|断供|停运|断货|缺货|停电|到账|损坏|泄漏)(?:[以之]?后|造成|导致|的)/u.test(reply)) return null;
     const clauses = reply.split(/[，,。；;！!]/u).filter(Boolean);
     if (!clauses.length) return null;
@@ -388,6 +415,11 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
         const gap = clause.match(/^(.*?)(?:(?:尚未|还没|暂未|未)(?:确认|明确|确定|核实)|不确定|需要核实)$/u);
         if (gap) {
           const subject = gap[1].trim();
+          if (question && !preservesRequest(question,subject)) return null;
+          // Only an active, fully matched fact can veto a claim of missing information.
+          if (question && entries.some(([id,source]) => !superseded.has(id) &&
+              (explicitField(source.text) || decisionOutcome(source.text.replace(/[。.]$/u,''))) &&
+              matchesQuestion(question,source))) return null;
           if (!subject || /^(?:相关|具体)?(?:事项|情况|内容|问题|安排|结果|方案)$/u.test(subject) ||
               /已(?:经|批准|同意|承诺)|一定|保证|确保|承诺|必定/u.test(subject)) return null;
           // An unresolved decision can cite the pending application, never an unrelated quote.
