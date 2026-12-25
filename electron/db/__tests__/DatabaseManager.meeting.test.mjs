@@ -4,13 +4,14 @@
 import { describe, it, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import Database from 'better-sqlite3';
+import * as sqliteVec from 'sqlite-vec';
 import { DatabaseManager } from '../../../dist-electron/electron/db/DatabaseManager.js';
 
 function makeManager() {
   const db = new Database(':memory:');
   const manager = Object.create(DatabaseManager.prototype);
   manager.db = db;
-  manager.ensuredDims = new Map();
+  manager.ensuredDims = new Set();
   return { db, manager };
 }
 
@@ -262,6 +263,34 @@ describe('DatabaseManager — saveMeeting / getMeetingDetails', () => {
 
   it('getMeetingDetails returns null for an unknown id', () => {
     assert.equal(manager.getMeetingDetails('nope'), null);
+  });
+});
+
+describe('DatabaseManager — vector migrations', () => {
+  it('creates only dimensioned vector tables and preserves existing embedding blobs', t => {
+    const { db, manager } = makeManager();
+    t.after(() => db.close());
+    sqliteVec.load(db);
+    const chunk = Buffer.alloc(768 * 4, 1);
+    const summary = Buffer.alloc(1536 * 4, 2);
+    db.exec(`
+      CREATE TABLE chunks (id INTEGER PRIMARY KEY, meeting_id TEXT, embedding BLOB);
+      CREATE TABLE chunk_summaries (id INTEGER PRIMARY KEY, meeting_id TEXT, embedding BLOB);
+    `);
+    db.prepare('INSERT INTO chunks (id, embedding) VALUES (1, ?)').run(chunk);
+    db.prepare('INSERT INTO chunk_summaries (id, embedding) VALUES (1, ?)').run(summary);
+    const exec = t.mock.method(db, 'exec');
+    manager.runMigrations();
+    const creates = exec.mock.calls.map(call => call.arguments[0]).join('\n');
+    assert.doesNotMatch(creates, /CREATE VIRTUAL TABLE IF NOT EXISTS vec_(?:chunks|summaries)\s+USING vec0/i);
+    for (const dim of DatabaseManager.KNOWN_DIMS) {
+      for (const table of ['vec_chunks', 'vec_summaries']) {
+        assert.equal(db.prepare(`SELECT count(*) AS n FROM ${table}_${dim}`).get().n, 0);
+      }
+    }
+    assert.deepEqual(db.prepare('SELECT embedding FROM chunks').get().embedding, chunk);
+    assert.deepEqual(db.prepare('SELECT embedding FROM chunk_summaries').get().embedding, summary);
+    assert.equal(db.pragma('user_version', { simple: true }), 39);
   });
 });
 
