@@ -3,6 +3,49 @@ import assert from 'node:assert/strict';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
 
+test('a decision suffix, superseded fact or partial field match cannot authorize a reply',()=>{
+  const check=(q,reply,other,speaker='other',kind='transcript')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']
+  }),new Map([['q',{text:q}],['s1',{text:reply,kind,speaker,id:'a'}],
+    ...(other?[['s2',{text:other,kind,id:'b'}]]:[])]));
+  for(const [q,text] of [
+    ['押金抵尾款可以吗？','押金抵尾款。'],
+    ['保管费由甲方掏能不能？','保管费由甲方掏。'],
+    ['逾期费用由我方支付可以吗？','逾期费用由我方支付。'],
+    ['首月租金抵扣押金行吗？','首月租金抵扣押金。'],
+    ['租金按季支付可以吗？','租金按季支付。']
+  ]){
+    assert.equal(check(q,text),null,q);
+    assert.equal(check(q,text,null,'me'),null,q);
+  }
+  assert.ok(check('押金抵尾款可以吗？','我方已同意押金抵尾款。',null,'me'));
+  assert.equal(check('押金抵尾款可以吗？','我方已同意押金抵尾款。'),null);
+  assert.ok(check('南区允许自助换票吗？','南区允许自助换票。'));
+  for(const kind of ['transcript','reference_files']){
+    for(const [q,old,latest] of [
+      ['北站允许携带自行车吗？','北站允许携带自行车。','北站暂时不允许携带自行车。'],
+      ['大厅支持打印票据吗？','大厅支持打印票据。','大厅已停用打印票据功能。'],
+      ['机场允许自助托运吗？','机场允许自助托运。','机场已经取消自助托运。'],
+      ['南区允许自助换票吗？','南区允许自助换票。','南区已经取消自助换票。']
+    ]) assert.equal(check(q,old,latest,'me',kind),null,latest);
+    assert.ok(check('南区允许自助换票吗？','南区允许自助换票。','北区已经取消自助换票。','me',kind));
+  }
+  assert.equal(check('周一能交付吗？','我方已批准周一交付。','周一交付的授权已经过期。','me'),null);
+  for(const [q,text] of [
+    ['城店的单价是多少？','新城店的单价为六十元。'],
+    ['一号楼的租金是多少？','北区一号楼的租金为九千元。'],
+    ['中央库房的通道宽度有几米？','中央库房的通道宽度是五厘米。'],
+    ['竹园的租金是多少？','竹园的租金不含税。'],
+    ['松林馆的租金有多少元？','松林馆的租金是五美元。'],
+    ['码头的通道宽度有几厘米？','码头的通道宽度是五毫米。']
+  ]) assert.equal(check(q,text),null,q);
+  assert.ok(check('城店的单价是多少？','城店的单价为六十元。'));
+  assert.ok(check('中央库房的通道宽度有几厘米？','中央库房的通道宽度是五厘米。'));
+  for(const reply of ['设备损坏后的检修时间尚未确认。','发生泄漏之后谁来清理？']){
+    assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'insufficient',reply,sourceIds:[]}),new Map()),null);
+  }
+});
+
 test('a proposed deal, a suspended capability or an adjacent attribute cannot establish an answer',()=>{
   const check=(q,reply,other,speaker='other',kind='transcript')=>parseReply(JSON.stringify({
     shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']
@@ -109,6 +152,11 @@ test('address, handoff, withdrawal and shared microphone', () => {
   assert.equal(select('撤回上一个问题，运费多少？'),'运费多少？');
   assert.equal(select('前一条提问作废。'),null);
   assert.equal(select('前一条提问作废，展期多久？'),'展期多久？');
+  for(const cancel of ['前一个问题作废','刚才那道题不算','把上一条提问撤回']){
+    assert.equal(select(cancel+'。'),null);
+    assert.equal(select(cancel+'，展期多久？'),'展期多久？');
+  }
+  assert.equal(select('把上一条提问撤回可以吗？'),'把上一条提问撤回可以吗？');
   assert.equal(select('前一条提问可以作废吗？'),'前一条提问可以作废吗？');
   assert.equal(select('怎么撤回申请？'),'怎么撤回申请？');
 });

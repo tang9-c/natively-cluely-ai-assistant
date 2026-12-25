@@ -24,6 +24,7 @@ type ReplyDeps = {
 };
 
 export class RealtimeReplyEngine {
+  private static readonly lifetimeMs = 3000;
   private readonly index: RealtimeReplyRetriever;
   private recent: Turn[] = [];
   private version = 0;
@@ -123,10 +124,19 @@ export class RealtimeReplyEngine {
       this.missing.set(turn.id, turn);
       void this.catchUp();
     }
+    const now = Date.now();
+    const finalizedAt = Math.min(now, turn.finalizedAt ?? turn.time);
+    const deadline = finalizedAt + RealtimeReplyEngine.lifetimeMs;
+    // Keep late turns in history. They cannot answer a question that came later.
+    if (!Number.isFinite(deadline) || deadline <= now ||
+        finalizedAt < this.expiresAt - RealtimeReplyEngine.lifetimeMs) {
+      if (revised) this.invalidate();
+      return;
+    }
     if (turn.speaker === 'me') {
       clearTimeout(this.speakingTimeout);
       this.speaking = false;
-      if (!/^(嗯+|哦+)[。]?$/u.test(turn.text)) this.invalidate();
+      if (!isFiller(turn.text) || revised) this.invalidate();
       else this.show();
       return;
     }
@@ -136,9 +146,7 @@ export class RealtimeReplyEngine {
       return;
     }
     // A delayed final can update history without displacing an unrelated live question.
-    const now = Date.now();
-    const deadline = Math.min(now, turn.finalizedAt ?? turn.time) + 3000;
-    if (!Number.isFinite(deadline) || deadline <= now + 350) {
+    if (deadline <= now + 350) {
       if (revised) this.invalidate();
       return;
     }
@@ -240,6 +248,7 @@ export class RealtimeReplyEngine {
 
   invalidate(): void {
     this.version++;
+    this.expiresAt = 0;
     this.active?.abort();
     clearTimeout(this.debounce);
     clearTimeout(this.expiry);

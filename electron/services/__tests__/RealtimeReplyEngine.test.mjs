@@ -52,6 +52,51 @@ test('unrelated navigation does not reset the debounce or replace the in-flight 
   engine.stop();
 });
 
+test('meeting navigation and late self speech preserve the current question',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  const q=turn('上车时间确定了吗？');
+  engine.onFinal(q);
+  await tick(150);
+  engine.onFinal(turn('请大家先看图表。'));
+  await tick(200);
+  assert.equal(requests.length,1);
+  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,q.text);
+  for(const text of ['大家先看这张图。','我们先暂停五分钟。','请大家看一下屏幕。']){
+    engine.onFinal(turn(text));
+    assert.equal(requests[0].opts.abortSignal.aborted,false,text);
+  }
+  engine.onFinal({...turn('上一轮已经说过了。'),speaker:'me',time:Date.now()-4800});
+  assert.equal(requests[0].opts.abortSignal.aborted,false);
+  engine.onFinal({...turn('早先的说明。'),speaker:'me',finalizedAt:q.time-100});
+  assert.equal(requests[0].opts.abortSignal.aborted,false);
+  engine.onFinal({...turn('好的。'),speaker:'me'});
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.ok(engine.ack(events[0].key));
+  engine.onFinal({...turn('早先的发言。'),speaker:'me',time:q.time-4000});
+  assert.equal(events.length,1);
+  engine.onFinal({...turn('我已经找到答案了。'),speaker:'me'});
+  assert.deepEqual(events.map(e=>e.type),['show','retract']);
+  engine.onFinal(turn('请大家先看图表，入场费是多少？'));
+  await tick(350);
+  assert.equal(requests.length,2);
+  engine.stop();
+});
+
+test('late self identity revisions still invalidate the original question',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  const q=turn('车票还有吗？');
+  engine.onFinal(q);
+  await tick(350);
+  engine.onFinal({...q,revision:2,speaker:'me',finalizedAt:Date.now()-3100});
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(events.length,0);
+  engine.stop();
+});
+
 test('an old final is indexed but cannot replace a live request or renew its deadline',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal(turn('库存够吗？'));
@@ -447,9 +492,11 @@ test('withdrawal resolves the named topic across paraphrases and preserves a dif
     assert.equal(engine.index.get(original),undefined);
     assert.ok(engine.index.get(other));
   }
-  for(const text of ['别管刚才那道题了。','上一条提问撤销。','前一条提问作废。']){
+  for(const text of ['别管刚才那道题了。','上一条提问撤销。','前一条提问作废。',
+    '前一个问题作废。','刚才那道题不算。','把上一条提问撤回。']){
     engine.onFinal(turn('新问题？',text+'q'));
     engine.onFinal(turn(text));
+    assert.equal(engine.index.get(text+'q'),undefined);
     await tick(350);
     assert.equal(requests.length,0);
   }
