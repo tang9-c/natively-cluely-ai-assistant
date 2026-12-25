@@ -2412,8 +2412,8 @@ test('an internal revision retracts the visible answer and removes its source fr
   const second={...first,segmentId:'b',timestamp:1100,text:'场租是多少？'};
   const deliver=segment=>engine.handleTranscript({...segment,finalizedAt:Date.now()});
   const wait=()=>new Promise(resolve=>setTimeout(resolve,420));
-  const reply=JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:'场租尚未确认。',sourceIds:[]});
-  helper.structuredResponses.push(reply,reply);
+  const reply=venue=>JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:venue+'的场租尚未确认。',sourceIds:[]});
+  helper.structuredResponses.push(reply('北馆'),reply('南馆'));
   deliver(first);
   deliver(second);
   await wait();
@@ -2426,6 +2426,7 @@ test('an internal revision retracts the visible answer and removes its source fr
   await wait();
   assert.equal(helper.structuredCalls.length,2);
   assert.doesNotMatch(helper.structuredCalls[1].prompt,/北馆|internal synthetic/);
+  assert.equal(events.at(-1).type,'show');
 });
 
 test('R2 ignores internal prompts and repeated source revisions, preserving the full original question',async t=>{

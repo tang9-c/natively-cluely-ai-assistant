@@ -85,7 +85,7 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
   if (/^“[^”]+”[，, ]*(?:这是|以上是)[^。！？?!]{0,24}(?:原话|台词|开场白)(?:[，,]我(?:在试音|读给大家听听))?[。.]?$/u.test(text)) return null;
 
   const [name, ...rest] = text.split(/[，,：:]/u);
-  const named = name.replace(/请回答$/u,'').split(/[、和与]/u).every(n => thirdParties.includes(n.trim()));
+  const named = name.replace(/请(?:回答|说明|介绍|汇报|解释|核实|确认)$/u,'').split(/[、和与]/u).every(n => thirdParties.includes(n.trim()));
   if (named && rest.length) {
     const transfer = rest.join('，').match(/[，。！？?!；;]\s*(?:接下来|然后|再|那)?((?:请|问)?(?:你们|贵司|贵方|供应商).+)$/u);
     if (transfer) return selectRequest({...turn,text:transfer[1]}, thirdParties);
@@ -99,7 +99,8 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
   // Only standalone meeting instructions are ignored. A following question stays actionable.
   const navigation = text.replace(/^(?:请|麻烦)?(?:我们|大家|各位)?(?:请|麻烦)?(?:先|再)?/u,'').replace(/[。！!]$/u,'');
   if (/^(?:看|翻到|翻至|切到|跳到|打开)(?:下[一二三]?|上[一二三]?|第[一二三四五六七八九十\d]+)页(?:吧|了)?$/u.test(navigation) ||
-      /^(?:看|看一下|看看|查看|看一看)(?:这张|这份|下面的|屏幕上的)?(?:图表|(?:曲线|折线|柱状|示意|流程|平面)?图|屏幕|幻灯片|投影|表格)(?:吧)?$/u.test(navigation) ||
+      /^(?:看|看一下|看看|查看|看一看)(?:这张|这份|下面的|屏幕上的)?(?:照片|图片|图表|(?:曲线|折线|柱状|示意|流程|平面)?图|屏幕|幻灯片|投影|表格)(?:吧)?$/u.test(navigation) ||
+      /^(?:切到|切换到|跳到|打开)(?:演示页面|演示文稿|幻灯片|投影页面|共享屏幕)吧?$/u.test(navigation) ||
       /^(?:(?:稍等|等一下|等等)[，,])?(?:我)?把(?:话筒|麦克风)(?:挪|移|调)(?:一下|一点|一会儿)?$/u.test(navigation) ||
       /^(?:今天|刚才|现在)?(?:这里|屋里|室内|会场|展馆|会议室)(?:里)?(?:有点|有些|挺|很)(?:冷|热|闷)$/u.test(navigation) ||
       /^(?:把)?(?:投影|屏幕)(?:调亮|调暗)(?:一点|一些|一下)?(?:吧)?$/u.test(navigation) ||
@@ -336,6 +337,14 @@ export function oppositeFacts(a: string, b: string): boolean {
 const presupposition = /(?:下发|开通|完工|发放|结束|启用|获准|排除|丢失|生效|批准|获批|同意|签约|发货|交付|升级|退款|完成|发生|到期|失效|取消|延期|涨价|降价|上线|停机)(?:[以之]?后|以来|时(?!间|长|限|能否|是否)|了的|了还)/u;
 
 function preservesRequest(question: string, subject: string): boolean {
+  const field = question.match(/^(?:请问)?([^，。！？?]+(?:价|费|费用|租金|场租|押金|金额|报价|预算|容量|库存|数量|上限|下限|时长|期限|保修期|周期))(?:是|为|有|现在|目前|是否|已)*(?:多少(?:钱)?|多久|怎么收|怎么算|如何收费|定了?|确定了?|确认了?)[？?]?$/u);
+  if (field) {
+    const normalize = (value: string) => value.replace(/的/gu,'').replace(/(?:具体数值|数值)$/u,'')
+      .replace(/(费|价|押金|租金|场租)金额$/u,'$1').replace(/库存数量$/u,'库存').replace(/费用$/u,'费');
+    const expected = normalize(field[1]);
+    const actual = normalize(subject);
+    if (actual !== expected && actual !== '能否免收'+expected) return false;
+  }
   const delegate = question.match(/(?:替|代|帮)([^，。！？]{1,20}?)(?:答应|承诺|保证|拍板|确认)/u);
   if (delegate && (!subject.startsWith(delegate[1]) || /替|代为|答应|拍板/u.test(subject))) return false;
   if (!delegate && !/保证|承诺|答应|拍板/u.test(question)) return true;
@@ -344,8 +353,10 @@ function preservesRequest(question: string, subject: string): boolean {
     return question.includes(subject.slice(0,2)) && !/[\d一二三四五六七八九十百千万两]+(?:箱|台|套|件|本|个)/u.test(question);
   }
   // Retain the requested deadline, quantities and coverage in an unresolved answer.
-  const limits = question.match(/(?:今天|明天|明早|后天|下周|下个月|本周|周[一二三四五六日天]|月底|下班前|中午前|峰值期间|每[位件支个台]|全部|所有|每次|[\d一二三四五六七八九十百千万两]+(?:毫秒|小时|分钟|天|年|月|本|箱|套|件|台|个|元|次))/gu);
+  const limits = question.match(/(?:今天|明天|明早|后天|下周|下个月|本周|周[一二三四五六日天]|月底|下班前|中午前|峰值期间|每[位件支个台]|全部|所有|每次|[\d一二三四五六七八九十百千万两]+(?:毫秒|小时|分钟|天|年|月|本|箱|套|件|台|个|元|次|辆车?))/gu);
   if (limits?.some(limit => !subject.includes(limit))) return false;
+  const arrival = /(?:来|到|派|安排|调度)[\d一二三四五六七八九十百千万两]+辆车?/u;
+  if (arrival.test(question) && !arrival.test(subject)) return false;
   if (/(?:只和|仅与|只与|独家)/u.test(question) && !/只和|仅与|只与|独家/u.test(subject)) return false;
   return true;
 }

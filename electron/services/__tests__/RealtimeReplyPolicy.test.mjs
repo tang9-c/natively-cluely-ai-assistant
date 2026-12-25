@@ -607,6 +607,29 @@ test('an unsupported event cannot be presented as a premise of a follow-up',()=>
   assert.ok(check('最担心运输中的哪个环节？'));
 });
 
+test('unresolved answers preserve the subject, the requested action and the quantity',()=>{
+  const check=(text,subject)=>parseReply(JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:subject+'尚未确认。',sourceIds:[]}),
+    new Map([['q',{text}]]));
+  for(const [q,subject] of [
+    ['西站的运费是多少？','东站的运费'],['南站的票价是多少？','南站的运费'],
+    ['南站的运费定了吗？','南站的运费预算'],['西站的运费是多少？','运费'],
+    ['能替车队答应明早来三辆车吗？','车队明早能否到达'],
+    ['能替车队答应明早来三辆车吗？','车队明早能否来三辆船'],
+    ['能替车队答应明早来三辆车吗？','车队明早能否修好三辆车']
+  ]) assert.equal(check(q,subject),null,subject);
+  assert.ok(check('西站的运费是多少？','西站运费金额'));
+  assert.ok(check('能替车队答应明早来三辆车吗？','车队明早能否来三辆车'));
+});
+
+test('standalone navigation and named requests stay silent unless the speaker hands over',()=>{
+  const select=text=>selectRequest({text,speaker:'other'},['小郑']);
+  for(const text of ['各位先看一下这张照片。','大家先切到演示页面。','小郑请说明，货位在哪里？',
+    '小郑请介绍，仓库有多大？','麻烦大家先打开演示文稿。']) assert.equal(select(text),null,text);
+  assert.equal(select('大家先切到演示页面，库存是多少？'),'大家先切到演示页面，库存是多少？');
+  assert.equal(select('小郑请说明，货位在哪里？然后请贵方说明运费。'),'请贵方说明运费。');
+  assert.equal(select('小赵请说明，货位在哪里？'),'小赵请说明，货位在哪里？');
+});
+
 test('an offer for an outcome requires approval even when the action has no familiar verb',()=>{
   const check=(q,text,later,speaker='other')=>{
     const source={kind:'transcript',text,speaker};
