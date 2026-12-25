@@ -51,6 +51,31 @@ test('deduplication survives merged aliases and history compaction',async()=>{
   assert.equal(tracker.handleTranscript({...origin}),null);
   assert.equal(tracker.handleTranscript({...next}),null);
   assert.equal(tracker.getFullTranscript().length,1301);
+  const changed=tracker.handleTranscript({...next,editRevision:1,text:'安排在周四。'});
+  assert.equal(changed.segment.segmentId,'first');
+  assert.equal(changed.segment.text,'本次培训安排在周四。');
+  assert.equal(changed.segment.editRevision,2);
+  assert.equal(tracker.handleTranscript({...next,editRevision:1}),null);
+  assert.equal(tracker.handleTranscript({...origin,editRevision:1,text:'本次演练'}).segment.text,'本次演练安排在周四。');
+  assert.deepEqual(tracker.getFullTranscript().filter(s=>s.segmentId==='first').map(s=>s.editRevision),[3]);
+  assert.ok(tracker.setSpeakerVerificationOverride({segmentId:'second',action:'force_me',sessionGeneration:tracker.getSessionGeneration()}));
+  assert.equal(tracker.getFullTranscript().find(s=>s.segmentId==='first').editRevision,4);
+});
+
+test('an edit during asynchronous compaction survives the summary completion',async()=>{
+  const tracker=new SessionTracker();
+  let finish;
+  tracker.setRecapLLM({generate:()=>new Promise(resolve=>{finish=resolve;})});
+  const first={speaker:'interviewer',segmentId:'a',timestamp:1000,final:true,text:'展厅的'};
+  const second={...first,segmentId:'b',timestamp:1200,text:'租期多长？'};
+  tracker.handleTranscript({...first});
+  tracker.handleTranscript({...second});
+  for(let i=0;i<1800;i++) tracker.handleTranscript({...first,segmentId:'n'+i,timestamp:10000+i*4000,text:'编号'+i});
+  tracker.handleTranscript({...second,editRevision:1,text:'面积多大？'});
+  finish('合成摘要');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(tracker.getFullTranscript().find(s=>s.segmentId==='a').text,'展厅的面积多大？');
+  assert.equal(tracker.handleTranscript({...first,editRevision:1,text:'北厅的'}).segment.text,'北厅的面积多大？');
 });
 
 test('merged questions get distinct revisions and edits to their aliases replace only that part',()=>{
