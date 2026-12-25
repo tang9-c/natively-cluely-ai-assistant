@@ -787,8 +787,6 @@ export class IntelligenceEngine extends EventEmitter {
         segment: TranscriptSegment,
         skipRefinementCheck: boolean = false,
     ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
-        if (this.realtimeReply && segment.final && segment.segmentId &&
-            this.realtimeReply.isDuplicate(segment.segmentId, segment.editRevision ?? 0)) return null;
         const result = this.session.handleTranscript(segment);
         this.lastTranscriptTime = Date.now();
 

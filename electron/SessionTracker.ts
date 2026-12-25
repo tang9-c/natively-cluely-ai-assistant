@@ -103,6 +103,8 @@ export class SessionTracker {
 
     // Full Session Tracking (Persisted)
     private fullTranscript: TranscriptSegment[] = [];
+    // Meeting lifetime, including compacted turns and aliases of merged finals.
+    private readonly finalRevisions = new Map<string, number>();
     private fullUsage: any[] = []; // UsageInteraction
     private readonly shownReplies = new Map<string, NonNullable<Meeting['usage']>[number]>();
     private shownCards = new Map<string, {
@@ -282,11 +284,49 @@ export class SessionTracker {
         segment.segmentId ??= randomUUID();
         segment.sessionGeneration = this.sessionGeneration;
         const incomingSegmentKey = segment.segmentId;
-        this.speakerVerificationOverrideAliases.set(legacyKey, incomingSegmentKey);
         const role = this.mapSpeakerToRole(segment.speaker);
         const text = segment.text.trim();
 
         if (!text) return null;
+
+        const revision = segment.editRevision ?? 0;
+        const known = this.finalRevisions.get(incomingSegmentKey);
+        if (known !== undefined && revision <= known) return null;
+        this.speakerVerificationOverrideAliases.set(legacyKey, incomingSegmentKey);
+        this.finalRevisions.set(incomingSegmentKey, revision);
+        for (const id of segment.rawSegmentIds ?? []) {
+            if (!this.finalRevisions.has(id)) this.finalRevisions.set(id, 0);
+        }
+
+        const contextItem: ContextItem = {
+            role, segmentId: segment.segmentId, text, timestamp: segment.timestamp,
+            speakerId: segment.speakerId, providerSpeakerId: segment.providerSpeakerId,
+            diarizationProvider: segment.diarizationProvider, rawSegmentIds: segment.rawSegmentIds,
+            coalescedFromCount: segment.coalescedFromCount, speakerLabel: segment.speakerLabel,
+            emotion: segment.emotion, emotionSource: segment.emotionSource,
+            speakerVerification: segment.speakerVerification,
+            speakerIdentityCorrection: segment.speakerIdentityCorrection,
+        };
+        if (known !== undefined) {
+            // A revision replaces the canonical row in place. Historical replies retain their original text.
+            const index = this.fullTranscript.findIndex(item => item.segmentId === incomingSegmentKey);
+            const contextIndex = this.contextItems.findIndex(item => item.segmentId === incomingSegmentKey);
+            if (index >= 0) {
+                const previous = this.fullTranscript[index];
+                if (revision <= (previous.editRevision ?? 0)) return null;
+                segment.rawSegmentIds ??= previous.rawSegmentIds;
+                segment.speakerIdentityCorrection ??= previous.speakerIdentityCorrection;
+                this.fullTranscript[index] = segment;
+            } else if (!isInternalTranscriptPrompt(text)) {
+                // A newer revision of a compacted turn must remain available for persistence.
+                this.fullTranscript.push(segment);
+            }
+            if (contextIndex >= 0) {
+                this.contextItems[contextIndex] = {...contextItem,rawSegmentIds:segment.rawSegmentIds,
+                    speakerIdentityCorrection:segment.speakerIdentityCorrection};
+            }
+            return {role, segment};
+        }
 
         // Deduplicate: check if this exact item already exists
         const lastItem = this.contextItems[this.contextItems.length - 1];
@@ -337,21 +377,7 @@ export class SessionTracker {
                 return { role, segment: mergedSegment, mergedIntoPrevious: true };
             }
 
-            this.contextItems.push({
-                role,
-                segmentId: segment.segmentId,
-                text,
-                timestamp: segment.timestamp,
-                speakerId: segment.speakerId,
-                providerSpeakerId: segment.providerSpeakerId, diarizationProvider: segment.diarizationProvider,
-                rawSegmentIds: segment.rawSegmentIds, coalescedFromCount: segment.coalescedFromCount,
-                speakerLabel: segment.speakerLabel,
-                emotion: segment.emotion,
-                emotionSource: segment.emotionSource,
-                speakerVerification: segment.speakerVerification,
-                speakerIdentityCorrection: segment.speakerIdentityCorrection,
-            });
-
+            this.contextItems.push(contextItem);
             this.evictOldEntries();
 
             this.fullTranscript.push(segment);
@@ -361,20 +387,7 @@ export class SessionTracker {
                 console.warn('[SessionTracker] compactTranscript error (non-fatal):', e)
             );
         } else {
-            this.contextItems.push({
-                role,
-                segmentId: segment.segmentId,
-                text,
-                timestamp: segment.timestamp,
-                speakerId: segment.speakerId,
-                providerSpeakerId: segment.providerSpeakerId, diarizationProvider: segment.diarizationProvider,
-                rawSegmentIds: segment.rawSegmentIds, coalescedFromCount: segment.coalescedFromCount,
-                speakerLabel: segment.speakerLabel,
-                emotion: segment.emotion,
-                emotionSource: segment.emotionSource,
-                speakerVerification: segment.speakerVerification,
-                speakerIdentityCorrection: segment.speakerIdentityCorrection,
-            });
+            this.contextItems.push(contextItem);
             this.evictOldEntries();
         }
 
@@ -469,6 +482,9 @@ export class SessionTracker {
             } else {
                 this.lastInterimInterviewer = null;
 
+                if (segment.segmentId && (this.finalRevisions.get(segment.segmentId) ?? -1) >= (segment.editRevision ?? 0)) {
+                    return null;
+                }
                 // Add segment to rolling buffer and evict old entries
                 this.recentInterviewerBuffer.push({ text: segment.text, timestamp: segment.timestamp });
                 const bufferCutoff = Date.now() - SessionTracker.INTERVIEWER_BUFFER_WINDOW_MS;
@@ -571,7 +587,10 @@ export class SessionTracker {
                 text: segment.text,
             }));
             if (segmentKey !== targetKey) return;
-            if ('final' in segment) segment.editRevision = (segment.editRevision ?? 0) + 1;
+            if ('final' in segment) {
+                segment.editRevision = (segment.editRevision ?? 0) + 1;
+                if (segment.segmentId) this.finalRevisions.set(segment.segmentId, segment.editRevision);
+            }
             if (correction) {
                 segment.speakerIdentityCorrection = correction;
             } else {
@@ -836,6 +855,7 @@ export class SessionTracker {
         this.sessionGeneration = randomUUID();
         this.contextItems = [];
         this.fullTranscript = [];
+        this.finalRevisions.clear();
         this.fullUsage = [];
         this.shownCards.clear();
         this.shownReplies.clear();

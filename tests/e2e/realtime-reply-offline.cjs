@@ -142,27 +142,43 @@ async function run(){
   win.showInactive();await sleep(200);
   assert.equal(await js('document.querySelector("[role=status]")===null'),true);
   manager.setDynamicActionContext({sessionId:'rotated',modeId:'b',modeTemplateType:'sales'});
-  turn('现场停机风险太大。');
+  const original={speaker:'interviewer',segmentId:'r2-replay',editRevision:0,
+    text:'现场停机风险太大。',final:true,timestamp:time+=5000};
+  manager.handleTranscript({...original});
   await until(()=>history().length===2,'second painted ack');
   assert.equal(legacy,1);
+  manager.setRealtimeReplyEnabled(false);
+  manager.setRealtimeReplyEnabled(true);
+  turn('嗯。');
+  manager.handleTranscript({...original});
+  await sleep(450);
+  assert.equal(calls,4);
+  assert.equal(history().length,2);
+  const revised={...original,editRevision:1,text:'现场停机风险太大，夜间可以操作吗？'};
+  manager.handleTranscript({...revised});
+  await until(()=>history().length===3,'revised painted ack');
   turn('回退前尚未发送。');
   manager.setRealtimeReplyEnabled(false);
   turn('采购预算不够，你们报价太高了。');await sleep(450);
   assert.ok(actions.some(a=>a.sessionId==='rotated'&&a.type==='pricing_objection'));
-  assert.equal(legacy,2);assert.equal(calls,4);
+  assert.equal(legacy,2);assert.equal(calls,5);
   assert.equal(await js('document.querySelector("[role=status]")===null'),true);
   const id=await manager.stopMeeting(),db=DatabaseManager.getInstance();
   await until(()=>db.getMeetingDetails(id)?.isProcessed,'committed');
   const saved=db.getMeetingDetails(id);
-  assert.equal(saved.usage.length,2);
+  assert.equal(saved.usage.length,3);
+  assert.deepEqual(saved.transcript.filter(s=>s.segmentId===original.segmentId).map(s=>[s.editRevision,s.text]),
+    [[1,revised.text]]);
+  assert.deepEqual(saved.usage.filter(u=>u.metadata.segmentId===original.segmentId).map(u=>[u.metadata.revision,u.question]),
+    [[0,original.text],[1,revised.text]]);
   assert.ok(saved.usage.every(u=>u.answer===reply&&u.metadata.source==='realtime_reply'));
   assert.ok(saved.transcript.every(s=>s.text!==reply));
   const reopened=new (require('better-sqlite3'))(db.getDb().name,{readonly:true,fileMustExist:true});
   try {
     const rows=reopened.prepare('SELECT metadata_json FROM ai_interactions WHERE meeting_id=?').all(id);
-    assert.equal(new Set(rows.map(row=>JSON.parse(row.metadata_json).triggerId)).size,2);
+    assert.equal(new Set(rows.map(row=>JSON.parse(row.metadata_json).triggerId)).size,3);
   } finally {reopened.close();}
-  console.log('R2_OFFLINE_PASS legacy=2 automatic=4 revoked=1 acknowledged=2 sqlite=2');
+  console.log('R2_OFFLINE_PASS legacy=2 automatic=5 revoked=1 acknowledged=3 sqlite=3');
 }
 const timeout=setTimeout(()=>app.exit(2),30000);
 run().then(()=>app.exit(0),err=>{console.error(err);app.exit(1)}).finally(()=>clearTimeout(timeout));
