@@ -259,3 +259,43 @@ test('unverified events cannot be hidden inside a follow-up or a gap',()=>{
   assert.equal(selectRequest({text:'我收回刚才的提问，保修多长？',speaker:'other'},[]),'保修多长？');
   assert.equal(selectRequest({text:'怎么撤回申请？',speaker:'other'},[]),'怎么撤回申请？');
 });
+
+test('an offer for an outcome requires approval even when the action has no familiar verb',()=>{
+  const check=(q,text,later,speaker='other')=>{
+    const source={kind:'transcript',text,speaker};
+    const sent=new Map([['q',{text:q}],['s1',source]]);
+    if(later) sent.set('s2',{...source,text:later});
+    return parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s1']}),sent);
+  };
+  for(const [q,text] of [
+    ['每台设备加送一个电池包，算数吧？','每台设备加送一个电池包。'],
+    ['首笔款项延后九十天支付，这事能落地吗？','首笔款项延后九十天支付。'],
+    ['本周内派车接送全体学员，贵公司给个准话？','本周内派车接送全体学员。'],
+    ['明晚派专人送到现场，给个确切答复？','明晚派专人送到现场。'],
+    ['合同签订后赠送两年维保，咱们就这么说好了？','合同签订后赠送两年维保。'],
+    ['松风园的停车费怎么收？','栖霞园的停车费为每天四十元。'],
+    ['海燕型号的电池寿命有多长？','云雀型号的电池寿命是五年。'],
+    ['东站的候车时间是几分钟？','东站的换乘时间是十分钟。'],
+    ['线上下单送到家也有九折吗？','仅限店内取货的顾客享受九折。'],
+  ]) assert.equal(check(q,text),null,q);
+  for(const [q,source,later] of [
+    ['电子票允许改签吗？','电子票允许改签。','电子票已经不能改签了。'],
+    ['白名单支持长期访问吗？','白名单支持长期访问。','白名单仅支持临时访问。'],
+    ['红线工位周末有人值守吗？','红线工位周末有人值守。','红线工位周末无人值守。'],
+    ['周六可以补发电缆吗？','我方已批准周六补发电缆。','周六补发电缆这件事已经叫停。'],
+  ]) assert.equal(check(q,source,later,'me'),null,q);
+  assert.ok(check('周六可以补发电缆吗？','我方已批准周六补发电缆。','周日补发电缆这件事已经叫停。','me'));
+  assert.ok(check('东站的候车时间是几分钟？','东站的候车时间是十分钟。'));
+  assert.ok(check('松风园的停车费怎么收？','松风园的停车费为每天四十元。'));
+});
+
+test('withdrawal and ungrounded events cannot be rephrased into a new question',()=>{
+  for(const text of ['刚才那一条就当我没问。','上个问题我撤了。','刚刚那句话就当没说。']){
+    assert.equal(selectRequest({text,speaker:'other'},[]),null);
+  }
+  assert.equal(selectRequest({text:'上一题我撤了，入口在哪里？',speaker:'other'},[]),'入口在哪里？');
+  for(const reply of ['补贴下发后要怎么报账？','绿色通道开通后的等待时间尚未确认。','停产的型号还有替代品吗？']){
+    const evidence=reply.endsWith('？')?'not_required':'insufficient';
+    assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence,reply,sourceIds:[]}),new Map()),null);
+  }
+});

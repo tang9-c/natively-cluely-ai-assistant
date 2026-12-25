@@ -67,11 +67,11 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
       const results: Source[] = [];
       for (const file of sources) {
         const selected = chunks.filter(c => c.sourceId === file.id);
-        if (!selected.length) continue;
         // A corrected value need not match a query for the old value.
         for (const [chunkIndex, text] of chunkReferenceText(file.text).entries()) {
           const related = selected.some(c => c.chunkIndex === chunkIndex ||
-            (chunkIndex > c.chunkIndex && materialConflict(text, c.text)));
+            (chunkIndex > c.chunkIndex && materialConflict(text, c.text))) ||
+            chunks.some(c => c.sourceId !== file.id && (materialConflict(text,c.text) || materialConflict(c.text,text)));
           if (related) results.push({kind:'reference_files',id:file.id,revision:grant.revision,chunkIndex,text});
         }
       }

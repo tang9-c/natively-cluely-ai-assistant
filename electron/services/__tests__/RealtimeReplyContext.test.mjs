@@ -39,3 +39,19 @@ test('same file corrections survive deduplication and cannot be truncated into a
   assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:texts[0],sourceIds:['m1']}),p.sent),null);
   assert.equal(prepareContext({...req,materials:[req.materials[0],{...req.materials[1],text:texts[1]+'中'.repeat(4000)}]}),null);
 });
+
+test('conflicting authorized files stay together or are rejected, including a tight budget',()=>{
+  const {parseReply}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+  const materials=['蓝鲸馆的会场租金为两千元。','蓝鲸馆的会场租金为三千元。'].map((text,i)=>({
+    id:'file'+i,kind:'reference_files',text,revision:1,chunkIndex:0
+  }));
+  const req={...input,current:turn('q','蓝鲸馆的会场租金是多少？'),history:[],recent:[],materials};
+  const p=prepareContext(req);
+  for(const [i,source] of materials.entries()){
+    assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:source.text,
+      sourceIds:['m'+(i+1)]}),p.sent),null);
+  }
+  const {estimateQCloudInputTokens}=loadReplyModule('electron/llm/QCloudRequestPolicy.ts');
+  const single=prepareContext({...req,materials:materials.slice(0,1)});
+  assert.equal(prepareContext(req,estimateQCloudInputTokens(single.prompt)),null);
+});

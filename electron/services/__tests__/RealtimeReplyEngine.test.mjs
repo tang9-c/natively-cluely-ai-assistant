@@ -369,3 +369,14 @@ test('withdraw the named fact across intervening turns without deleting the inte
   assert.match(requests[0].prompt,/请看下一页/);
   engine.stop();
 });
+
+test('withdrawing a fee schedule invalidates the price across intervening unrelated turns',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal(turn('西馆年费四万元。'));
+  engine.onFinal(turn('请打开平面图。'));
+  engine.onFinal(turn('撤回刚才的收费标准。'));
+  engine.onFinal(turn('西馆年费怎么收？'));await tick(350);
+  assert.doesNotMatch(requests[0].prompt,/四万元/);
+  assert.match(requests[0].prompt,/平面图/);
+  engine.stop();
+});

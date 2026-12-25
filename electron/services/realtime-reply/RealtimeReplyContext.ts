@@ -1,6 +1,6 @@
 import type { ProviderDataScope } from '../../llm/ProviderRouter';
 import { estimateQCloudInputTokens, QCLOUD_INPUT_TOKEN_BUDGETS } from '../../llm/QCloudRequestPolicy';
-import { correction, correctsEarlier, explicitField, oppositeFacts, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
+import { correction, correctsEarlier, explicitField, materialConflict, oppositeFacts, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
 
 type ContextInput = {
   mode: string;
@@ -72,7 +72,9 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
     if (estimateQCloudInputTokens(JSON.stringify(materials)) > 2000 || estimateQCloudInputTokens(serialize()) > budget) {
       // Dropping a correction or a conflicting chunk can turn a stale claim into a confirmed answer.
       if (correction.test(source.text) || input.materials.some(other =>
-          other !== source && other.id === source.id && other.revision === source.revision)) return null;
+          other !== source && other.kind === 'reference_files' && allowed(other) &&
+          ((other.id === source.id && other.revision === source.revision) ||
+            materialConflict(source.text,other.text) || materialConflict(other.text,source.text)))) return null;
       delete materials[key];
       continue;
     }
