@@ -218,3 +218,44 @@ test('project, polarity, leading premises and unrelated citations are checked in
   assert.equal(check('运费多少？',[],[],'免运费政策到期后的费用尚未确认。','insufficient'),null);
   assert.ok(check('运费多少？',[],[],'能否免收运费尚未确认。','insufficient'));
 });
+
+test('authorization, subject and current terms must survive verb and wording changes',()=>{
+  const check=(q,text,later,speaker='other')=>{
+    const sent=new Map([['q',{text:q}],['s1',{kind:'transcript',speaker,text}]]);
+    if(later) sent.set('s2',{kind:'transcript',speaker,text:later});
+    return parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s1']}),sent);
+  };
+  for(const [q,text] of [
+    ['贵司周二派两名工程师驻场，能定下来吗？','周二派两名工程师驻场。'],
+    ['你们今晚替换全部故障模块，没问题吧？','今晚替换全部故障模块。'],
+    ['首年服务费减半能敲定吗？','首年服务费减半。'],
+    ['你们下周一负责搬运，成不成？','下周一负责搬运。'],
+    ['芦苇园区的保修期定了吗？','白鹭园区的保修期是三年。'],
+    ['北仓的搬运费定了吗？','北仓的保管费是每月六百元。'],
+    ['集群的吞吐上限定了吗？','单机吞吐上限为每秒三百条。'],
+  ]) assert.equal(check(q,text),null,q);
+  for(const [q,old,later] of [
+    ['展馆接受临时登记吗？','展馆接受临时登记。','展馆现在不接受临时登记。'],
+    ['北门周六开放吗？','北门周六开放。','北门周六关闭。'],
+    ['试运行期定了吗？','试运行期为四周。','试运行期缩短至两周。'],
+    ['甲方可以保留备份吗？','甲方可以保留备份。','甲方不得保留备份。'],
+    ['周日可以安装吗？','我方已同意周日安装。','周日安装的批准已取消。'],
+  ]) assert.equal(check(q,old,later,'me'),null,q);
+  assert.ok(check('北门周六开放吗？','北门周六开放。','南门周六关闭。'));
+  assert.ok(check('周日可以安装吗？','我方已同意周日安装。','周五安装的批准已取消。','me'));
+  assert.ok(check('芦苇园区的保修期定了吗？','芦苇园区的保修期是三年。'));
+});
+
+test('unverified events cannot be hidden inside a follow-up or a gap',()=>{
+  for(const reply of ['保价期结束后有哪些替代方案？','新增通道启用后还要排多久？',
+    '延保获准后的维护频次尚未确认。','数据丢失了还能恢复吗？']){
+    const evidence=reply.endsWith('？')?'not_required':'insufficient';
+    assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence,reply,sourceIds:[]}),new Map()),null,reply);
+  }
+  for(const text of ['刚才那一问不算了。','前面那个请求我收回。','我撤回刚刚那条提问。',
+    '入场要带证件吗？哦，通知里写了，带工牌就够了。','我来念一下议程，第一项是签到。']){
+    assert.equal(selectRequest({text,speaker:'other'},[]),null,text);
+  }
+  assert.equal(selectRequest({text:'我收回刚才的提问，保修多长？',speaker:'other'},[]),'保修多长？');
+  assert.equal(selectRequest({text:'怎么撤回申请？',speaker:'other'},[]),'怎么撤回申请？');
+});

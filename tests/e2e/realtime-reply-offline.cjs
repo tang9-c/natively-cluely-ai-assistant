@@ -96,6 +96,14 @@ async function run(){
     load('react-dom/client').createRoot(document.getElementById('root')).render(load('react').createElement(load('card').RealtimeReplyCard));
   })()`);
   await sleep(200);
+  const {matchesReceipt}=await import(path.resolve('scripts/evaluate-realtime-reply.mjs'));
+  const receipts=[];
+  const record=manager.session.recordShownReply.bind(manager.session);
+  manager.session.recordShownReply=item=>{
+    const accepted=record(item);
+    if(accepted) receipts.push(item);
+    return accepted;
+  };
   let key;
   manager.on('realtime_reply',evt=>{
     if(evt.type==='show'){key=evt.key;if(!win.isVisible()||win.isMinimized())return;}
@@ -175,10 +183,17 @@ async function run(){
   assert.ok(saved.transcript.every(s=>s.text!==reply));
   const reopened=new (require('better-sqlite3'))(db.getDb().name,{readonly:true,fileMustExist:true});
   try {
-    const rows=reopened.prepare('SELECT metadata_json FROM ai_interactions WHERE meeting_id=?').all(id);
-    assert.equal(new Set(rows.map(row=>JSON.parse(row.metadata_json).triggerId)).size,3);
+    const rows=reopened.prepare('SELECT meeting_id,user_query,ai_response,metadata_json FROM ai_interactions WHERE meeting_id=?').all(id);
+    const records=rows.map(row=>({meetingId:row.meeting_id,question:row.user_query,answer:row.ai_response,
+      metadata:JSON.parse(row.metadata_json)}));
+    assert.equal(records.length,receipts.length);
+    for(const display of receipts){
+      const matching=records.filter(r=>matchesReceipt({...display,meetingId:id},r));
+      assert.equal(matching.length,1);
+    }
+    assert.equal(new Set(records.map(r=>r.metadata.triggerId)).size,3);
   } finally {reopened.close();}
-  console.log('R2_OFFLINE_PASS legacy=2 automatic=5 revoked=1 acknowledged=3 sqlite=3');
+  console.log('R2_OFFLINE_PASS legacy=2 automatic=5 revoked=1 acknowledged=3 sqlite=3 matched=3');
 }
 const timeout=setTimeout(()=>app.exit(2),30000);
 run().then(()=>app.exit(0),err=>{console.error(err);app.exit(1)}).finally(()=>clearTimeout(timeout));

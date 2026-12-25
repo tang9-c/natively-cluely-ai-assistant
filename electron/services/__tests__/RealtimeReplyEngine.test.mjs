@@ -357,3 +357,15 @@ test('a merged turn invalidates its prior request and deduplicates the constitue
   assert.deepEqual(engine.ack(events[0].key).question,merged);
   engine.stop();
 });
+
+test('withdraw the named fact across intervening turns without deleting the intervening statement',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal(turn('备件保修期是十八个月。'));
+  engine.onFinal(turn('请看下一页。'));
+  engine.onFinal(turn('嗯。'));
+  engine.onFinal(turn('撤回刚才的保修期。'));
+  engine.onFinal(turn('备件保修期定了吗？'));await tick(350);
+  assert.doesNotMatch(requests[0].prompt,/十八个月/);
+  assert.match(requests[0].prompt,/请看下一页/);
+  engine.stop();
+});

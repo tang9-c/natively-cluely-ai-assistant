@@ -1,19 +1,43 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {evaluate, interval} from '../evaluate-realtime-reply.mjs';
+import {evaluate as score, interval} from '../evaluate-realtime-reply.mjs';
 
 const rows=[];
 for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid','bm25'])
   for(const [goal,n] of Object.entries({yes:30,no:30,unknown:60,concern:20,silent:60}))
-    for(let i=0;i<n;i++) rows.push({
-      mode,path,goal,family:mode+goal+i,shown:goal!=='silent',recognized:goal!=='silent',
+    for(let i=0;i<n;i++){
+      const family=mode+goal+i;
+      const key=goal==='silent'?null:JSON.stringify([JSON.stringify([mode,path,family]),'trigger-'+family]);
+      rows.push({
+      mode,path,goal,family,shown:goal!=='silent',recognized:goal!=='silent',
       target:goal==='yes',hit:true,correct:true,usable:true,record:goal!=='silent',valid:true,
-      shownKey:goal==='silent'?null:JSON.stringify([mode,path,goal,i]),
-      savedKey:goal==='silent'?null:JSON.stringify([mode,path,goal,i]),
+      sceneId:family,shownKey:key,savedKey:key,
       unsupported:false,promise:false,unauthorized:false,artifact:false,duplicate:false,withdrawn:false,
       waited:false,parallelLoad:false,idle:true,fallback:true,recovered:true,exclusive:true,
       prepareMs:12,readableMs:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:i===0
+      });
+    }
+const manifest=rows.map(({mode,path,family,goal,target})=>({mode,path,family,goal,target,sceneId:family}));
+function evidence(data){
+  const displays=[],records=[],transports=[];
+  for(const r of data){
+    const meetingId=JSON.stringify([r.mode,r.path,r.family]);
+    const triggerId='trigger-'+r.family;
+    if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId});
+    if(!r.shown) continue;
+    const question={id:r.family,revision:0,time:500,text:'合成原话'+r.family};
+    const display={mode:r.mode,path:r.path,family:r.family,meetingId,sessionGeneration:meetingId,
+      triggerId,version:1,question,reply:'现场建议',sources:[{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}],finalizedAt:1000,shownAt:1000+r.readableMs};
+    displays.push(display);
+    records.push({meetingId,question:question.text,answer:display.reply,metadata:{
+      source:'realtime_reply',sessionGeneration:meetingId,triggerId,version:1,segmentId:question.id,
+      revision:question.revision,originalTime:question.time,shownAt:display.shownAt,sources:structuredClone(display.sources)},
     });
+  }
+  return {manifest,displays,records,transports};
+}
+const evaluate=data=>score(data,evidence(data));
+
 test('exact one sided lower bounds',()=>{
   for(const [n,p] of [[59,.95],[29,.90],[19,.85]]){
     assert.ok(interval(n,n).lower>=p);
@@ -57,4 +81,35 @@ test('require cold coverage and a one-to-one match between shown cards and saved
   for(const change of [{savedKey:'wrong'},{shownKey:undefined},{record:undefined},{correct:undefined}]){
     assert.equal(evaluate([{...rows[0],...change},...rows.slice(1)]).pass,false);
   }
+});
+
+test('release needs independent registration and complete receipt, storage and transport evidence',()=>{
+  assert.equal(score(rows).pass,false);
+  for(const mutate of [
+    e=>{e.records[0].answer='另一段';},
+    e=>{e.records[0].metadata.segmentId='unrelated';},
+    e=>{e.records[0].metadata.revision=1;},
+    e=>{e.records[0].metadata.sources[0].chunkIndex=1;},
+    e=>{e.records[0].metadata.sources=[{id:'extra',kind:'transcript',revision:1}];},
+    e=>{e.records[0].metadata.originalTime++;},
+    e=>{e.records[0].metadata.shownAt++;},
+    e=>{e.displays[0].question.text='另一条原话';},
+    e=>{e.displays[0].triggerId='wrong';},
+    e=>{e.displays[0].finalizedAt=undefined;},
+    e=>{e.records.push({...e.records[0],meetingId:'orphan'});},
+    e=>{e.transports.push(e.transports[0]);},
+    e=>{e.displays.pop();},
+    e=>{e.manifest=e.manifest.map(r=>({...r,sceneId:'one scene'}));},
+    e=>{e.manifest=e.manifest.slice(1);},
+    e=>{e.manifest[0]={...e.manifest[0],sceneId:'different'};},
+    e=>{e.records[0].metadata.sessionGeneration='wrong';},
+    e=>{e.records[0].metadata.version=2;},
+  ]){
+    const inputs=evidence(rows);
+    mutate(inputs);
+    assert.equal(score(rows,inputs).pass,false,mutate.toString());
+  }
+  assert.equal(evaluate(rows.map(r=>({...r,cold:!r.shown}))).pass,false);
+  assert.equal(evaluate(rows.map(r=>({...r,readableMs:0}))).pass,false);
+  assert.equal(evaluate(rows.map(r=>({...r,family:'new-'+r.family}))).pass,false);
 });

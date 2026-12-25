@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { afterWithdrawal, endsRequest, isFiller, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { afterWithdrawal, withdrawalTarget, endsRequest, isFiller, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
@@ -96,12 +96,12 @@ export class RealtimeReplyEngine {
     if (prior) turn = {...turn, revision:Math.max(turn.revision,prior.revision+1)};
     const remaining = afterWithdrawal(turn.text);
     if (remaining !== undefined) {
-      const withdrawal = turn.text.split(/[，,。；;]/u)[0];
-      const subject = withdrawal.match(/报价|交期|退款|交付|库存/u)?.[0];
-      const questionOnly = /问题|提问/u.test(withdrawal);
+      const target = withdrawalTarget(turn.text);
+      const questionOnly = /^(?:问题|提问|请求|问)$/u.test(target);
+      const general = !target || /^(?:话|说法|内容|那句|那条|那句话|那一问)$/u.test(target);
       const previous = prior ?? this.index.latest(t =>
         t.speaker === turn.speaker && !isFiller(t.text) &&
-        (!questionOnly || /[？?]|吗|呢/u.test(t.text)) && (!subject || t.text.includes(subject)));
+        (questionOnly ? /[？?]|吗|呢/u.test(t.text) : general || t.text.includes(target)));
       if (previous && previous.speaker === turn.speaker) {
         if (!remaining || previous.id !== turn.id) this.withdrawn.add(previous.id);
         this.index.remove(previous.id);

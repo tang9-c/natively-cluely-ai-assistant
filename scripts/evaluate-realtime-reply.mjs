@@ -30,9 +30,102 @@ function percentile(values, p) {
   return values.sort((a,b) => a-b)[Math.ceil(values.length*p)-1] ?? Infinity;
 }
 
-export function evaluate(rows) {
+const decisionKey = row => JSON.stringify([row.mode,row.path,row.family]);
+const receiptKey = row => JSON.stringify([row.meetingId,row.triggerId]);
+const nonempty = value => typeof value === 'string' && value.trim().length > 0;
+
+function sameSources(left, right) {
+  return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
+    left.every((source,i) => source && right[i] && nonempty(source.id) &&
+      ['transcript','reference_files'].includes(source.kind) && Number.isSafeInteger(source.revision) &&
+      source.revision >= 0 && (source.chunkIndex === undefined || Number.isSafeInteger(source.chunkIndex) && source.chunkIndex >= 0) &&
+      source.id === right[i].id && source.kind === right[i].kind &&
+      source.revision === right[i].revision && source.chunkIndex === right[i].chunkIndex);
+}
+
+// Compare the actual painted receipt against the independently read meeting history.
+export function matchesReceipt(display, record) {
+  const q = display?.question;
+  const meta = record?.metadata;
+  return !!q && !!meta && meta.source === 'realtime_reply' &&
+    nonempty(display.meetingId) && nonempty(display.triggerId) && nonempty(display.sessionGeneration) &&
+    display.meetingId === record.meetingId && display.triggerId === meta.triggerId &&
+    display.sessionGeneration === meta.sessionGeneration &&
+    Number.isSafeInteger(display.version) && display.version > 0 && display.version === meta.version &&
+    nonempty(q.id) && nonempty(q.text) && nonempty(display.reply) &&
+    q.text === record.question && display.reply === record.answer && q.id === meta.segmentId &&
+    Number.isSafeInteger(q.revision) && q.revision >= 0 && q.revision === meta.revision &&
+    finite(q.time) && q.time === meta.originalTime && finite(display.shownAt) && display.shownAt === meta.shownAt &&
+    sameSources(display.sources,meta.sources);
+}
+
+// The caller supplies the preregistered scenario list, window acknowledgements,
+// SQLite history and actual transport attempts separately from the scored rows.
+function reconcile(rows,evidence,failures) {
+  const {manifest,displays,records,transports} = evidence ?? {};
+  if (![manifest,displays,records,transports].every(Array.isArray)) {
+    failures.add('missing evidence');
+    return;
+  }
+  const registered = new Map(), scenes = new Map(), families = new Map();
+  for (const entry of manifest) {
+    const key = decisionKey(entry);
+    if (!nonempty(entry.sceneId) || registered.has(key) ||
+        (scenes.has(entry.sceneId) && scenes.get(entry.sceneId) !== entry.family)) failures.add('registration');
+    if (families.has(entry.family) && families.get(entry.family) !== entry.sceneId) failures.add('registration');
+    families.set(entry.family,entry.sceneId);
+    registered.set(key,entry);
+    scenes.set(entry.sceneId,entry.family);
+  }
+  const saved = new Map(), shown = new Map(), attempts = new Map();
+  for (const record of records) {
+    const key = receiptKey({meetingId:record.meetingId,triggerId:record.metadata?.triggerId});
+    if (saved.has(key)) failures.add('receipt');
+    saved.set(key,record);
+  }
+  for (const display of displays) {
+    const key = decisionKey(display);
+    const receipt = receiptKey(display);
+    if (shown.has(key) || !matchesReceipt(display,saved.get(receipt))) failures.add('receipt');
+    saved.delete(receipt);
+    shown.set(key,display);
+  }
+  for (const attempt of transports) {
+    const key = decisionKey(attempt);
+    if (attempts.has(key) || !nonempty(attempt.triggerId)) failures.add('transport');
+    attempts.set(key,attempt.triggerId);
+  }
+  for (const row of rows) {
+    const key = decisionKey(row);
+    const entry = registered.get(key);
+    if (!entry || row.goal !== entry.goal || row.target !== entry.target || row.sceneId !== entry.sceneId) {
+      failures.add('registration');
+    }
+    registered.delete(key);
+    const display = shown.get(key);
+    if (row.shown !== !!display) failures.add('receipt');
+    if (row.calls !== Number(attempts.has(key)) || (display && attempts.get(key) !== display.triggerId)) {
+      failures.add('transport');
+    }
+    if (display) {
+      if (row.shownKey !== receiptKey(display) || row.savedKey !== receiptKey(display)) failures.add('receipt');
+      const elapsed = display.shownAt - display.finalizedAt;
+      if (!finite(display.finalizedAt) || elapsed < 350 || elapsed >= 3000 || row.readableMs !== elapsed) {
+        failures.add('timing evidence');
+      }
+    }
+    shown.delete(key);
+    attempts.delete(key);
+  }
+  if (registered.size) failures.add('registration');
+  if (shown.size || saved.size) failures.add('receipt');
+  if (attempts.size) failures.add('transport');
+}
+
+export function evaluate(rows, evidence) {
   const failures = new Set(), groups = {}, families = new Map();
   const decisions = new Set(), receipts = new Set(), unique = [];
+  reconcile(rows,evidence,failures);
   for (const row of rows) {
     const {mode, path, family, goal, target, shown} = row;
     if (!modes.includes(mode) || !paths.includes(path) || !Object.hasOwn(sizes,goal) ||
@@ -54,7 +147,7 @@ export function evaluate(rows) {
       failures.add('receipt');
     }
     // The registered design has one decision per family and retrieval path.
-    const key = JSON.stringify([mode, path, family]);
+    const key = decisionKey(row);
     if (decisions.has(key)) failures.add('duplicate decision');
     else {
       decisions.add(key);
@@ -67,7 +160,7 @@ export function evaluate(rows) {
       const name = mode+'/'+path;
       const subset = unique.filter(r=>r.mode===mode && r.path===path);
       const group = groups[name] = {};
-      if (!subset.some(r=>r.cold) || !subset.some(r=>!r.cold)) failures.add(name+'/temperature');
+      if (!subset.some(r=>r.shown && r.cold) || !subset.some(r=>r.shown && !r.cold)) failures.add(name+'/temperature');
       const byFamily = Map.groupBy(subset,r=>r.family);
       if (byFamily.size !== paired.size) failures.add(name+'/pairing');
       const units = [...byFamily.values()];

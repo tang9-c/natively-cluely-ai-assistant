@@ -35,8 +35,20 @@ export function endsRequest(text: string): boolean {
 
 // Undefined means ordinary speech. An empty suffix cancels without another request.
 export function afterWithdrawal(text: string): string | undefined {
-  const match = text.trim().match(/^(?:(?:刚刚|刚才)(?:的|那个|那句)?(?:问题|提问|报价|说法|请求)(?:我|我们)?撤回(?:了)?|(?:我(?:要|想)?|请)?撤回(?:刚才|上一条|上一个|上一句)(?:那[句条个])?(?:问题|提问|说法|报价|请求|的[^，,。.!！；;？?]*)?|刚才(?:那句|的话|的问题)作废)(?:[，,。.!！；;\s]+(.*))?$/u);
-  return match ? (match[1] ?? '').trim() : undefined;
+  const [head, ...tail] = text.trim().split(/(?<=[，,。.!！；;])/u);
+  const clause = head.replace(/[，,。.!！；;]$/u, '').trim();
+  const withdrawing = /^(?:我(?:们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|上一条|上一个|上一句|前面|上一个问题)/u.test(clause) ||
+    /^(?:刚刚|刚才|前面|上一句|上一问|上一条).{0,30}(?:撤回|收回|作废|不算了|取消)(?:了)?$/u.test(clause);
+  if (!withdrawing || /[？?]|怎么|如何|能否|可以吗/u.test(clause)) return undefined;
+  return tail.join('').trim();
+}
+
+export function withdrawalTarget(text: string): string {
+  return text.split(/[，,。.!！；;]/u)[0]
+    .replace(/^(?:我(?:们|要|想)?|请)?(?:撤回|收回)/u,'')
+    .replace(/^(?:刚刚|刚才|前面|上一句|上一条|上一个|上一问)(?:的|那[个句条一]|这一)?/u,'')
+    .replace(/(?:我|我们)?(?:撤回|收回|作废|不算了|取消)(?:了)?$/u,'')
+    .replace(/^(?:的|那[个句条一]|一)/u,'').trim();
 }
 
 export function isFiller(text: string): boolean {
@@ -62,6 +74,9 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
 
 
   if (endsRequest(text)) return null;
+  if (/^(?:我来|我先|现在|下面)?(?:念|宣读|朗读)(?:一下|一遍)?(?:议程|评分标准|规则|通知)/u.test(text) &&
+      !/[?？]/u.test(text)) return null;
+  if (/[?？].*(?:通知里写了|我看到了|我找到了|原来是|我知道了).*(?:就够了|就行了|就可以了|不用了)[。！!]?$/u.test(text)) return null;
   const handoff = text.match(/(?:先等一下|不用回答了|先等等|先别答)[，,。；;]\s*(.+)$/u);
   return handoff ? selectRequest({ ...turn, text: handoff[1] }, thirdParties) : text;
 }
@@ -115,11 +130,11 @@ export function materialConflict(text: string, earlier: string): boolean {
 
 export function explicitField(text: string) {
   if (/[？?]|是否|可能|预计|如果|建议/u.test(text)) return null;
-  return text.match(/^([^，。；]+?(?:报价|单价|总价|库存|数量|交期|交货日期|交付日期|上限))(?:是|为|改为|调整为)?([^，。；]+)[。.]?$/u);
+  return text.match(/^([^，。；]+?(?:报价|单价|总价|库存|数量|交期|交货日期|交付日期|上限|时长|期限|周期|运行期|有效期|保修期|租金|运费|押金|保管费|搬运费|容量|费率|价格))(?:是|为|改为|调整为|缩短至|延长至|变为|降至|升至)?([^，。；]+)[。.]?$/u);
 }
 
 // A quoted action can itself be a promise, even when the question ends in “行吗”.
-const action = /退款|退费|赔偿|赔付|降价|打折|免单|免收|包邮|无偿|免费|交付|送货|上门|修复|安装|补发|寄出|发货|协调|反馈|保证|承诺|答应|拍板|一定会/u;
+const action = /驻场|增派|派驻|替换|搬运|减半|减免|打对折|承担|补齐|延长质保|退款|退费|赔偿|赔付|降价|打折|免单|免收|包邮|无偿|免费|交付|送货|上门|修复|安装|补发|寄出|发货|协调|反馈|保证|承诺|答应|拍板|一定会/u;
 const refusal = /^(?:我方|我们)?(?:拒绝|否决|禁止|不支持|不允许|不能|未批准)[^，,。；;！？]+[。.]?$/u;
 
 function matchesQuestion(question: string | undefined, source: Source): boolean {
@@ -132,7 +147,8 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   const approval = text.match(/^我方已(?:经)?(?:批准|同意|授权)([^，,。；;！？]+)[。.]?$/u);
   const commitment = /^我方已(?:经)?(?:批准|同意|授权)/u.test(text) ||
     /(?:你们|贵司|贵方).+(?:行|好|可以|能不能|能否)$/u.test(question ?? '') ||
-    /保证|承诺|答应|拍板/u.test(q) ||
+    /保证|承诺|答应|拍板|敲定|能定下来|能落实|能算数|没问题吧|成不成|能定吗/u.test(q) ||
+    /(?:你们|贵司|贵方).+(?:负责|派|替换|补齐|减免|承担|安排|增派|提供|出具)/u.test(question ?? '') ||
     (action.test(q) && /能否|能不能|能|可以|可否|行吗|好吗|可不可以/u.test(question ?? q)) ||
     (action.test(text) && !completed);
   const negativeCapability = /^[^，,。；;！？]*不(?:支持|提供|允许|接受|开放)[^，,。；;！？]+[。.]?$/u.test(text);
@@ -144,6 +160,12 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   const scope = q.match(/^(.+?(?:项目|版本?|环境|订单|客户|合同)|[甲乙丙丁]单)/u)?.[0];
   if (scope && !text.startsWith(scope) && !text.startsWith('更正，'+scope)) return false;
   const topic = q.slice(scope?.length ?? 0);
+  // For a decision about a named field, the complete subject and attribute must match.
+  const decision = topic.match(/^(.+?)(?:现在|目前|已经|是否|已|还)*(?:定|确定|确认|敲定)(?:了)?$/u);
+  if (decision) {
+    const field = decision[1].replace(/的/gu,'');
+    if (!text.replace(/的/gu,'').includes(field)) return false;
+  }
   if (/报价|单价|总价/u.test(topic)) {
     const subject = topic.split(/报价|单价|总价/u)[0].replace(/的$/u,'');
     if (subject && !text.includes(subject)) return false;
@@ -163,13 +185,20 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
 // Only exact opposites with the same subject, predicate and qualifier conflict.
 export function oppositeFacts(a: string, b: string): boolean {
   const normalize = (text: string) => text.trim().replace(/^(?:更正|不对|刚才说错)[，,：: ]*/u, '')
-    .replace(/[。.!！]$/u, '').replace(/禁止/u, '不允许');
+    .replace(/[。.!！]$/u, '').replace(/(?:现在|目前|已)(?=不|禁止|不得|关闭)/u, '')
+    .replace(/禁止|不得/u, '不允许').replace(/可以/u,'允许').replace(/关闭$/u,'不开放');
   const left = normalize(a), right = normalize(b);
   const positive = (text: string) => text.replace(/(?:不|未)(支持|允许|接受|提供|开放|通过|批准|可以|能)/u, '$1');
-  return left !== right && (positive(left) === right || positive(right) === left);
+  if (left !== right && (positive(left) === right || positive(right) === left)) return true;
+  const revoked = (approved: string, later: string) => {
+    const item = approved.match(/^我方已(?:经)?(?:批准|同意|授权)(.+)$/u)?.[1];
+    const cancelled = later.match(/^(.+?)(?:的)?(?:批准|授权|同意)(?:已|已被|被)?(?:取消|撤销|作废|收回)$/u);
+    return !!item && cancelled?.[1] === item;
+  };
+  return revoked(left,right) || revoked(right,left);
 }
 
-const presupposition = /(?:生效|批准|获批|同意|签约|发货|交付|升级|退款|完成|发生|到期|失效|取消|延期|涨价|降价|上线|停机)(?:之?后|以来|时(?!间|长|限|能否|是否)|了的)/u;
+const presupposition = /(?:结束|启用|获准|排除|丢失|生效|批准|获批|同意|签约|发货|交付|升级|退款|完成|发生|到期|失效|取消|延期|涨价|降价|上线|停机)(?:[以之]?后|以来|时(?!间|长|限|能否|是否)|了的|了还)/u;
 
 export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): RealtimeReplyResult | null {
   let result;
