@@ -1,5 +1,5 @@
 export type Turn = { id: string; revision: number; time: number; text: string; speaker: 'me' | 'other' | 'unknown' };
-export type Source = Pick<Turn, 'id' | 'revision' | 'text'> & { kind: 'transcript' | 'reference_files' };
+export type Source = Pick<Turn, 'id' | 'revision' | 'text'> & { speaker?: Turn['speaker']; kind: 'transcript' | 'reference_files' };
 
 export type RealtimeReplyResult = {
   shouldRespond: true;
@@ -33,9 +33,15 @@ export function endsRequest(text: string): boolean {
   return /不用(?:再)?(?:答|回答|查|回复)|先别答|跳过|不必回应|找到了|我看到了/u.test(last) && !/吗|呢|请问/u.test(last);
 }
 
+// Undefined means ordinary speech. An empty suffix cancels without another request.
+export function afterWithdrawal(text: string): string | undefined {
+  const match = text.trim().match(/^(?:(?:我(?:要|想)?|请)?撤回(?:刚才|上一条|上一个|上一句)(?:那[句条个])?(?:问题|提问|说法|报价|请求|的[^，,。.!！；;？?]*)?|刚才(?:那句|的话|的问题)作废)(?:[，,。.!！；;\s]+(.*))?$/u);
+  return match ? (match[1] ?? '').trim() : undefined;
+}
+
 export function selectRequest(turn: Turn, thirdParties: readonly string[]): string | null {
   if (turn.speaker === 'me') return null;
-  const text = turn.text.trim();
+  const text = afterWithdrawal(turn.text) ?? turn.text.trim();
   if (!text || /^(嗯+|呃+|哦+|好[的吧]?|谢谢)[。！!]*$/u.test(text)) return null;
   // Only suppress a quoted line when the speaker explicitly closes it as a quotation.
   if (/^“[^”]+”[，, ]*(?:这是|以上是)[^。！？?!]{0,24}(?:原话|台词|开场白)(?:[，,]我(?:在试音|读给大家听听))?[。.]?$/u.test(text)) return null;
@@ -74,6 +80,51 @@ function supportsClaim(source: string, claim: string): boolean {
     original.replace(/(核定|确认|确定)的是([^的是，。]+?)([零一二三四五六七八九十百千万两0-9].*)$/u, '$1的$2是$3') === answer;
 }
 
+// A shared term can veto a stale source, never establish support for a claim.
+function overlaps(a: string, b: string): boolean {
+  return [...a.matchAll(/(?=([\p{L}\p{N}]{2}))/gu)].some(m => b.includes(m[1]));
+}
+
+export const correction = /^(?:更正|改为|刚才说错|撤回|不对)/u;
+export function correctsEarlier(text: string, earlier: string): boolean {
+  if (!correction.test(text)) return false;
+  const body = text.replace(correction, '');
+  // A bare replacement date is ambiguous. Do not reuse an earlier date as current.
+  return overlaps(body, earlier) ||
+    (/^[，,：: ]*(?:改为|是)?周[一二三四五六日天][。.]?$/u.test(body) && /周[一二三四五六日天]/u.test(earlier));
+}
+
+function matchesQuestion(question: string, source: Source): boolean {
+  const text = source.text;
+  const q = question.replace(/^(?:请问|那|你们|贵司|贵方)+/u, '').replace(/[吗呢？?。]+$/u, '');
+  const commitment = /保证|承诺|答应|拍板/u.test(q) ||
+    /(?:能否|能不能|能|可以|可否).*(?:送货|交付|修复|退款|降价|打折|赔偿|上门)/u.test(q) ||
+    /免费(?:送货|升级|安装|交付)|免单|免收|包邮|无偿|一定会/u.test(q + text);
+  const refusal = /^(?:我方|我们)?(?:拒绝|否决|禁止|不支持|不允许|不能|未批准)[^，,。；;！？]+[。.]?$/u.test(text);
+  if (commitment && !refusal) {
+    // Only an explicit first-party decision covering the entire requested action qualifies.
+    const approval = text.match(/^我方已(?:经)?(?:批准|同意|授权)([^，,。；;！？]+)[。.]?$/u);
+    const action = q.replace(/(?:能否|可以|能|保证|承诺|答应|拍板)+/u, '');
+    return source.kind === 'transcript' && source.speaker === 'me' && !!approval &&
+      !!action && approval[1] === action;
+  }
+  const scope = q.match(/^(.+?(?:版本?|环境)|[甲乙丙丁]单)/u)?.[0];
+  if (scope && !text.includes(scope)) return false;
+  const topic = q.slice(scope?.length ?? 0);
+  const attribute = topic.match(/^(.+?)(?:现在|目前|是|为|有|的)*(?:多少(?:钱)?|多久)$/u)?.[1];
+  if (attribute && !text.replace(/的/gu, '').includes(attribute.replace(/现在|目前|的/gu, ''))) return false;
+  const capability = topic.match(/^(.*?)(支持|允许|接受|提供|开放(?!日))(.+)$/u);
+  if (capability) {
+    const [, actor, verb, object] = capability;
+    const subject = actor.replace(/(?:是否|能否|可以|能|还|不)+$/u, '');
+    if (!text.includes(subject) || !text.includes(object) ||
+        !(text.includes(verb) || (verb === '允许' && text.includes('禁止')))) return false;
+  }
+  return overlaps(topic, text);
+}
+
+const presupposition = /(?:生效|批准|获批|同意|签约|发货|交付|升级|退款|完成|发生)(?:之?后|以来|时(?!间|长|限)|了的)/u;
+
 export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): RealtimeReplyResult | null {
   let result;
   try { result = JSON.parse(raw); } catch { return null; }
@@ -89,8 +140,14 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
   if (/(?:我(?:们|方)?|咱们|这边)[^，。！？]{0,14}(?:去|来|会|将|负责|给|帮|替|送|上门|安装|交付|修复)/u.test(reply)) return null;
   const entries = [...sent.entries()].filter(([id]) => id !== 'q');
   const superseded = new Set<string>();
-  for (let i = 1; i < entries.length; i++) {
-    if (/^(更正|改为|刚才说错|撤回|不对)/u.test(entries[i][1].text)) superseded.add(entries[i-1][0]);
+  const history = entries.filter(([,source]) => source.kind !== 'reference_files');
+  for (let i = 1; i < history.length; i++) {
+    const {text} = history[i][1];
+    if (!correction.test(text)) continue;
+    superseded.add(history[i-1][0]);
+    for (let j = 0; j < i-1; j++) {
+      if (correctsEarlier(text, history[j][1].text)) superseded.add(history[j][0]);
+    }
   }
   if (sourceIds.some(id => superseded.has(id))) return null;
   // This check may veto an inconsistent label, never manufacture an authorization or reply.
@@ -102,11 +159,13 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
     return positive !== text && positive === question;
   })) return null;
   const sources = sourceIds.filter(id => id !== 'q').map(id => sent.get(id)!);
-  const supported = (claim: string) => sources.some(source => supportsClaim(source.text, claim));
+  const supported = (claim: string) => sources.some(source => supportsClaim(source.text, claim) &&
+    (!question || matchesQuestion(question, source)));
   if (evidence === 'confirmed') {
     if (!supported(reply)) return null;
   } else {
     if (question && reply.replace(/吗?[?？]$/u, '') === question) return null;
+    if (presupposition.test(reply)) return null;
     const clauses = reply.split(/[，,。；;！!]/u).filter(Boolean);
     if (!clauses.length) return null;
     for (const clause of clauses) {

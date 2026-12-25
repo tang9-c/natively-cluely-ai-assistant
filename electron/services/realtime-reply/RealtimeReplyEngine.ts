@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { endsRequest, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { afterWithdrawal, endsRequest, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
@@ -70,13 +70,22 @@ export class RealtimeReplyEngine {
   onFinal(turn: Turn): void {
     if (this.stopped || this.withdrawn.has(turn.id) || !turn.text.trim() || (this.index.get(turn.id)?.revision ?? -1) >= turn.revision) return;
     const revised = !!this.index.get(turn.id);
-    const previous = this.recent.at(-1);
-    if (previous && previous.speaker === turn.speaker && /^(?:撤回刚才|刚才(?:那句|的话)作废)/u.test(turn.text)) {
-      this.withdrawn.add(previous.id);
-      this.index.remove(previous.id);
-      this.missing.delete(previous.id);
-      this.recent.pop();
+    const remaining = afterWithdrawal(turn.text);
+    if (remaining !== undefined) {
+      const previous = revised ? this.index.get(turn.id) : this.recent.at(-1);
+      if (previous && previous.speaker === turn.speaker) {
+        if (!remaining || previous.id !== turn.id) this.withdrawn.add(previous.id);
+        this.index.remove(previous.id);
+        this.missing.delete(previous.id);
+        this.recent = this.recent.filter(t => t.id !== previous.id);
+      }
       this.invalidate();
+      if (!remaining) {
+        this.withdrawn.add(turn.id);
+        if (turn.speaker === 'me') this.onSelfSpeaking(false);
+        return;
+      }
+      turn = {...turn, text:remaining};
     }
     this.index.upsert(turn);
     this.recent = [...this.recent.filter(t => t.id !== turn.id),turn].slice(-7);

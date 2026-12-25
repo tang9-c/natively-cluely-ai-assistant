@@ -1,5 +1,5 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
-import type { Turn } from './RealtimeReplyPolicy';
+import { correction, correctsEarlier, type Turn } from './RealtimeReplyPolicy';
 
 type Entry = { turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
@@ -92,7 +92,9 @@ export class RealtimeReplyRetriever {
     const ordered = docs.map(d=>d.turn).sort((a,b)=>a.time-b.time);
     for (let i=1; i<ordered.length; i++) {
       const current = ordered[i], previous = ordered[i-1];
-      if (/^(更正|改为|刚才说错|撤回|不对)/u.test(current.text) && (chosen.has(previous) || chosen.has(current))) {
+      if (!correction.test(current.text)) continue;
+      if (chosen.has(previous) || chosen.has(current) ||
+          top.some(([turn]) => turn.time <= current.time && turn !== current && correctsEarlier(current.text, turn.text))) {
         chosen.add(previous);
         chosen.add(current);
       }

@@ -181,3 +181,119 @@ test('ordinary acknowledgments keep pending work, explicit dismissal cancels it'
   assert.ok(requests[0].opts.abortSignal.aborted);
   engine.stop();
 });
+
+test('a withdrawal cancels pending, in-flight and displayed replies without becoming a question',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('预计何时到货？'));
+  engine.onFinal(turn('撤回刚才的问题。'));await tick(350);
+  assert.equal(requests.length,0);
+  engine.onFinal(turn('那库存多少？'));await tick(350);
+  engine.onFinal(turn('刚才那句作废。'));
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  requests[0].resolve(answer);await tick(350);
+  assert.equal(requests.length,1);
+  assert.deepEqual(events,[]);
+  engine.onFinal(turn('包装尺寸呢？'));await tick(350);
+  requests[1].resolve(answer);await tick(0);
+  assert.ok(engine.ack(events[0].key));
+  engine.onFinal(turn('撤回上一条。'));await tick(350);
+  assert.deepEqual(events.map(e=>e.type),['show','retract']);
+  assert.equal(requests.length,2);
+  engine.stop();
+});
+
+test('withdrawal followed by a new question sends only the new question',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal(turn('旧订单底价多少？'));
+  engine.onFinal(turn('撤回刚才的问题，运费怎么算？'));
+  await tick(349);assert.equal(requests.length,0);await tick(1);
+  assert.equal(requests.length,1);
+  const ctx=JSON.parse(requests[0].prompt.split('\n').at(-1));
+  assert.equal(ctx.q,'运费怎么算？');
+  assert.doesNotMatch(JSON.stringify(ctx),/旧订单|撤回/);
+  engine.stop();
+});
+
+test('a fee waiver requires a matching first-party approval',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  async function ask(q,reply,ref) {
+    engine.onFinal(turn(q));await tick(350);
+    requests.at(-1).resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply,sourceIds:[ref]}));
+    await tick(0);
+  }
+  engine.onFinal(turn('明天免收运费。'));
+  await ask('你们能答应吗？','明天免收运费。','s1');
+  assert.equal(events.length,0);
+  engine.onFinal({...turn('我方已批准明天免收运费。'),speaker:'me'});
+  await ask('明天能免收运费吗？','我方已批准明天免收运费。','s3');
+  assert.equal(events.length,1);
+  engine.stop();
+});
+
+test('withdrawal on shared microphones cancels a hidden candidate and preserves other speakers',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal({...turn('库存三箱。'),speaker:'me'});
+  engine.onFinal({...turn('撤回上一条。'),speaker:'unknown'});
+  await tick(350);
+  assert.equal(requests.length,0);
+  engine.onFinal({...turn('现场能放几箱？'),speaker:'unknown'});
+  await tick(350);
+  assert.match(requests[0].prompt,/库存三箱/);
+  engine.onSelfSpeaking(true);
+  requests[0].resolve(answer);await tick(0);
+  engine.onFinal({...turn('刚才那句作废。'),speaker:'unknown'});
+  engine.onSelfSpeaking(false);
+  await tick(350);
+  assert.deepEqual(events,[]);
+  assert.equal(requests.length,1);
+  engine.onFinal(turn('怎么撤回申请？'));
+  await tick(350);
+  assert.equal(requests.length,2);
+  assert.doesNotMatch(requests[1].prompt,/现场能放几箱|刚才那句作废/);
+  engine.stop();
+});
+
+test('engine rejects stale and mismatched facts, unauthorized delivery and leading premises',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  for(const text of ['周一交货。','先看看包装。','更正，周五交货。','基础版只支持单人使用。','明天免费送货。'])
+    engine.onFinal(turn(text));
+  for(const [q,reply,evidence] of [
+    ['什么时候交货？','周一交货。','confirmed'],
+    ['企业版支持多人同时登录吗？','基础版只支持单人使用。','confirmed'],
+    ['你们能答应吗？','明天免费送货。','confirmed'],
+    ['运费多少？','免费升级生效后怎么退款？','not_required'],
+    ['有折扣吗？','折扣生效后的退款时间尚未确认。','insufficient'],
+    ['交货日期是？','更正，周五交货。','confirmed'],
+  ]) {
+    engine.onFinal(turn(q));await tick(350);
+    const {prompt,resolve}=requests.at(-1);
+    const {history}=JSON.parse(prompt.split('\n').at(-1));
+    const sourceIds=Object.keys(history).filter(id=>history[id].text===reply);
+    if(evidence==='confirmed') assert.equal(sourceIds.length,1);
+    resolve(JSON.stringify({shouldRespond:true,evidence,reply,sourceIds}));await tick(0);
+    assert.equal(events.length,reply.startsWith('更正')?1:0,reply);
+  }
+  assert.equal(engine.ack(events[0].key).reply,'更正，周五交货。');
+  engine.stop();
+});
+
+test('a repeated withdrawal cannot delete another turn or let an old result through',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('报价三万。'));
+  engine.onFinal(turn('折扣多少？'));
+  await tick(350);
+  const withdrawal=turn('撤回上一条。');
+  engine.onFinal(withdrawal);
+  engine.onFinal(withdrawal);
+  requests[0].resolve(answer);await tick(0);
+  engine.onFinal(turn('报价是多少？'));
+  await tick(350);
+  assert.match(requests[1].prompt,/报价三万/);
+  assert.doesNotMatch(requests[1].prompt,/折扣多少/);
+  engine.onFinal(turn('撤回刚才的问题，嗯。'));
+  assert.ok(requests[1].opts.abortSignal.aborted);
+  requests[1].resolve(answer);await tick(350);
+  assert.equal(requests.length,2);
+  assert.deepEqual(events,[]);
+  engine.stop();
+});

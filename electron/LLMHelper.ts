@@ -125,6 +125,17 @@ interface ProviderRequestOptions {
   qcloudRequestClass?: QCloudRequestClass;
 }
 
+// Automatic replies have a single transport attempt. Keep shared clients' manual defaults.
+function sdkRequestOptions({ timeoutMs, abortSignal, qcloudRequestClass }: ProviderRequestOptions) {
+  const automatic = qcloudRequestClass === 'realtime_reply';
+  if (!timeoutMs && !abortSignal && !automatic) return undefined;
+  return {
+    ...(automatic ? { maxRetries: 0 } : {}),
+    ...(timeoutMs ? { timeout: timeoutMs } : {}),
+    ...(abortSignal ? { signal: abortSignal } : {}),
+  };
+}
+
 type QCloudUserContent = string | Array<
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } }
@@ -675,10 +686,7 @@ export class LLMHelper {
       ...(options.structuredOutput && model === DOUBAO_STRUCTURED_MODEL
         ? { thinking: { type: 'disabled' } } : {}),
       max_completion_tokens: this.clampOpenAiCompatMaxCompletionTokens(model, options.maxOutputTokens),
-    }, options.timeoutMs || options.abortSignal ? {
-      ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}),
-      ...(options.abortSignal ? { signal: options.abortSignal } : {}),
-    } : undefined);
+    }, sdkRequestOptions(options));
 
     return response.choices[0]?.message?.content ?? "";
   }
@@ -1994,6 +2002,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       config: {
         maxOutputTokens: options.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
         temperature: 0.4,
+        ...(options.qcloudRequestClass === 'realtime_reply' ? { httpOptions: { retryOptions: { attempts: 1 } } } : {}),
         abortSignal: options.abortSignal,
       },
     });
@@ -2485,10 +2494,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       temperature: 0.4,
       max_tokens: options.maxOutputTokens ?? 8192,
       stream: false
-    }, options.timeoutMs || options.abortSignal ? {
-      ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}),
-      ...(options.abortSignal ? { signal: options.abortSignal } : {}),
-    } : undefined);
+    }, sdkRequestOptions(options));
 
     return response.choices[0]?.message?.content || "";
   }
@@ -2823,10 +2829,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       messages,
       max_completion_tokens: this.clampOpenAiCompatMaxCompletionTokens(model, options.maxOutputTokens),
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
-    }, options.timeoutMs || options.abortSignal ? {
-      ...(options.timeoutMs ? { timeout: options.timeoutMs } : {}),
-      ...(options.abortSignal ? { signal: options.abortSignal } : {}),
-    } : undefined);
+    }, sdkRequestOptions(options));
     const response = await this.withTimeout(
       options.disableRetries ? request() : this.withRetry(request),
       options.timeoutMs ?? 60_000,
@@ -2974,7 +2977,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // CACHE BOUNDARY: system blocks are static; dynamic content lives in `messages` only.
         ...(systemPrompt ? { system: this.buildClaudeSystemBlocks(systemPrompt, model) } : {}),
         messages: [{ role: "user", content }],
-      }, options.abortSignal ? { signal: options.abortSignal } : undefined);
+      }, sdkRequestOptions({ abortSignal: options.abortSignal, qcloudRequestClass: options.qcloudRequestClass }));
       return await stream.finalMessage();
     };
     const response = await this.withTimeout(

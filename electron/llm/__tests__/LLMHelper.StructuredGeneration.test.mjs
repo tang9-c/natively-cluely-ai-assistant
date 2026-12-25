@@ -717,3 +717,55 @@ describe('LLMHelper structured generation', () => {
     assert.equal(result, '{"source":"ollama"}');
   });
 });
+
+for (const [setter, model] of [
+  ['setDoubaoApiKey', 'doubao-seed-2-0-lite-260428'],
+  ['setOpenaiApiKey', 'gpt-4o'],
+  ['setGroqApiKey', 'llama-3.3-70b-versatile'],
+  ['setClaudeApiKey', 'claude-sonnet-4-20250514'],
+  ['setApiKey', 'gemini-2.5-flash'],
+  ['setNativelyKey', 'natively'],
+]) {
+  test(`realtime reply sends at most once through ${model}`, async t => {
+    const { LLMHelper } = cjsRequire(helperPath);
+    for (const failure of [503, 429, 'disconnect', 'timeout', 'cancel']) {
+      const controller = new AbortController();
+      let calls = 0;
+      t.mock.method(globalThis, 'fetch', async () => {
+        calls++;
+        if (failure === 'cancel') controller.abort();
+        if (failure === 'timeout') throw new DOMException('offline', 'TimeoutError');
+        if (typeof failure === 'string') throw new TypeError('offline');
+        return new Response(JSON.stringify({error:{message:'offline'}}), {
+          status: failure, headers: {'content-type':'application/json','retry-after-ms':'5'},
+        });
+      });
+      const helper = new LLMHelper();
+      helper.getProviderScopePolicy = () => ({transcript:true});
+      helper[setter]('offline-test');
+      helper.setModel(model);
+      await assert.rejects(helper.generateContentStructured('test', {
+        providerStrategy:'selected_model_only', dataScopes:['transcript'], qcloudRequestClass:'realtime_reply',
+        maxOutputTokens:256, totalTimeoutMs:2650, abortSignal:controller.signal,
+      }));
+      assert.equal(calls, 1, String(failure));
+      t.mock.restoreAll();
+    }
+  });
+}
+
+test('manual structured Doubao requests keep the default SDK retry policy', async t => {
+  const { LLMHelper } = cjsRequire(helperPath);
+  let calls = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    const retry = ++calls === 1;
+    return new Response(JSON.stringify(retry ? {error:{message:'offline'}} : {choices:[{message:{content:'{}'}}]}), {
+      status: retry ? 503 : 200, headers: {'content-type':'application/json','retry-after-ms':'5'},
+    });
+  });
+  const helper = new LLMHelper();
+  helper.setDoubaoApiKey('offline-test');
+  helper.setModel('doubao-seed-2-0-lite-260428');
+  assert.equal(await helper.generateContentStructured('test', {providerStrategy:'selected_model_only'}), '{}');
+  assert.equal(calls, 2);
+});

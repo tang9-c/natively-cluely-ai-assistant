@@ -29,7 +29,7 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   const sent = new Map<string,Source>();
   const history: Record<string, {speaker: string; text: string}> = {};
   for (const t of [...turns.values()].sort((a,b)=>a.time-b.time)) {
-    const source: Source = { id:t.id, revision:t.revision, text:t.text, kind:'transcript' };
+    const source: Source = { id:t.id, revision:t.revision, text:t.text, speaker:t.speaker, kind:'transcript' };
     // Removing one member of a correction pair could change the answer.
     if (!allowed(source)) return null;
     const key = 's' + (sent.size+1);

@@ -31,3 +31,11 @@ test('hybrid excludes recent turns and revised vectors',()=>{
   index.upsert(turn('x','日期取消',2));
   assert.equal(index.search('日期',new Set(),vec).path,'bm25');
 });
+
+test('retain intervening corrections even when only the old value ranks',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  index.upsert(turn('a','周一交货。'));
+  index.upsert(turn('b','换个包装。'));
+  index.upsert(turn('c','更正，周五交货。'));
+  assert.ok(index.search('周一',new Set()).turns.some(t=>t.id==='c'));
+});

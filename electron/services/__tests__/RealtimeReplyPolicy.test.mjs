@@ -9,6 +9,9 @@ test('address, handoff, withdrawal and shared microphone', () => {
   assert.equal(select('上一题不用回答了，交付时间确定了吗？'), '交付时间确定了吗？');
   assert.equal(select('这块风险太大了。'), '这块风险太大了。');
   assert.equal(select('找到了，不用回答了。'),null);
+  assert.equal(select('撤回刚才的价格。'),null);
+  assert.equal(select('撤回上一个问题，运费多少？'),'运费多少？');
+  assert.equal(select('怎么撤回申请？'),'怎么撤回申请？');
 });
 test('references cannot authorize a new commitment', () => {
   const check = (reply,evidence='confirmed',sourceIds=['s1'],text='一小时内响应。') =>
@@ -121,4 +124,44 @@ test('prompt examples distinguish concern follow-ups from missing evidence and s
   assert.ok(examples.some(e => !e.shouldRespond && !e.reply && !e.sourceIds.length));
   assert.ok(examples.some(e => e.evidence === 'insufficient' && e.shouldRespond && !e.sourceIds.length));
   assert.ok(examples.some(e => e.evidence === 'confirmed' && e.shouldRespond && e.sourceIds.length));
+});
+
+test('reject mismatched subjects, outdated facts and ungrounded premises',()=>{
+  const check=(q,reply,texts=[],evidence='confirmed')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence,reply,sourceIds:texts.length?['s1']:[]
+  }),new Map([...texts.map((text,i)=>['s'+(i+1),{text,kind:'transcript',speaker:'me'}]),['q',{text:q}]]));
+  const old='周一交货。';
+  assert.equal(check('什么时候交货？',old,[old,'先看看包装。','更正，周五交货。']),null);
+  assert.equal(check('什么时候交货？',old,[old,'先看看包装。','更正，周五。']),null);
+  assert.ok(check('什么时候交货？',old,[old,'先看看包装。','更正，包装换成纸箱。']));
+  for(const [q,text] of [
+    ['企业版支持多人同时登录吗？','基础版只支持单人使用。'],
+    ['企业版支持双屏吗？','基础版支持双屏。'],
+    ['线上环境的消息保留多久？','开发环境的消息保留期是七天。'],
+    ['甲单报价多少？','乙单报价三万元。'],
+    ['展会住宿费多少？','展会报名费三百元。'],
+    ['星河项目的报价是多少？','星云项目的报价是两万元。'],
+    ['云端版支持导出吗？','云端版支持导入。'],
+  ]) assert.equal(check(q,text,[text]),null,text);
+  assert.ok(check('企业版支持双屏吗？','企业版不支持双屏。',['企业版不支持双屏。']));
+  assert.equal(check('运费多少？','免费升级生效后怎么退款？',[],'not_required'),null);
+  assert.equal(check('这项有折扣吗？','折扣生效后的退款时间尚未确认。',[],'insufficient'),null);
+  assert.ok(check('交付什么时候？','交付时间尚未确认。',[],'insufficient'));
+  assert.ok(check('折扣定了吗？','折扣是否生效尚未确认。',[],'insufficient'));
+});
+
+test('commitment requires matching explicit first-party approval on the supporting source',()=>{
+  const approved='我方已批准周五免收运费。';
+  const check=(q,source,extra=[])=>parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',
+    reply:source.text,sourceIds:extra.length?['s1','s2']:['s1']}),new Map([['s1',source],...extra,['q',{text:q}]]));
+  const me={kind:'transcript',speaker:'me',text:approved};
+  const q='周五能免收运费吗？';
+  assert.ok(check(q,me));
+  for(const source of [{...me,speaker:'other'},{...me,speaker:'unknown'},{...me,kind:'reference_files'},
+    {...me,text:'周五免收运费。'},{...me,text:'客户要求周五免收运费。'}]) assert.equal(check(q,source),null);
+  assert.equal(check('周六能免收运费吗？',me),null);
+  assert.equal(check('明天能交付吗？',{...me,speaker:'other',text:'明天交付。'}),null);
+  assert.equal(check(q,{...me,speaker:'other',text:'不能延期，周五免收运费。'}),null);
+  assert.equal(check('能替供应商保证周五免收运费吗？',me),null);
+  assert.equal(check(q,{...me,speaker:'other'},[['s2',{...me,text:'我方已批准调休。'}]]),null);
 });
