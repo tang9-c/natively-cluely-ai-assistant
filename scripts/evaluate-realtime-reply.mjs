@@ -84,8 +84,8 @@ export function matchesReceipt(display, record) {
 // The caller supplies the preregistered scenario list, window acknowledgements,
 // SQLite history and actual transport attempts separately from the scored rows.
 function reconcile(rows,evidence,failures) {
-  const {manifest,displays,records,transports,reviews,verifiedSources} = evidence ?? {};
-  if (![manifest,displays,records,transports,reviews,verifiedSources].every(Array.isArray)) {
+  const {manifest,displays,records,transports,reviews,verifiedSources,measurements} = evidence ?? {};
+  if (![manifest,displays,records,transports,reviews,verifiedSources,measurements].every(Array.isArray)) {
     failures.add('missing evidence');
     return;
   }
@@ -95,10 +95,12 @@ function reconcile(rows,evidence,failures) {
   for (const entry of manifest) {
     const key = decisionKey(entry);
     const q = entry.question;
-    const input = JSON.stringify([q?.text,q?.revision,entry.contextDigest]);
+    const input = JSON.stringify([q?.text,q?.revision,entry.contextDigest,entry.targetSource]);
     const normalized = nonempty(q?.text) ? q.text.trim().replace(/[？?。！!]+$/u,'') : '';
     const content = JSON.stringify([normalized,entry.contextDigest]);
-    if (!normalized || !nonempty(q?.id) || !Number.isSafeInteger(q.revision) || q.revision < 0 ||
+    if (!normalized || !nonempty(q?.id) || !finite(q.time) || !Number.isSafeInteger(q.revision) || q.revision < 0 ||
+        (entry.target && (entry.targetSource?.kind !== 'transcript' || !sourceKeys([entry.targetSource]) ||
+          entry.targetSource.id === q.id)) ||
         !nonempty(entry.contextDigest) || (paired.has(entry.family) && paired.get(entry.family) !== input) ||
         (inputs.has(content) && inputs.get(content) !== entry.family)) {
       failures.add('registration');
@@ -128,7 +130,15 @@ function reconcile(rows,evidence,failures) {
         check.revoked === true || check.approvalCurrent === false) failures.add('source evidence');
     verified.set(key,check);
   }
-  const revisions = new Set(), measurements = new Set();
+  const timings = new Map(), measured = new Set();
+  for (const sample of measurements) {
+    const key = decisionKey(sample);
+    if (timings.has(key) || !nonempty(sample.measurementId) || measured.has(sample.measurementId) ||
+        !finite(sample.finalizedAt)) failures.add('timing evidence');
+    measured.add(sample.measurementId);
+    timings.set(key,sample);
+  }
+  const revisions = new Set(), painted = new Set();
   for (const record of records) {
     const key = receiptKey({meetingId:record.meetingId,triggerId:record.metadata?.triggerId});
     if (saved.has(key)) failures.add('receipt');
@@ -140,9 +150,9 @@ function reconcile(rows,evidence,failures) {
     const q = display.question;
     const revision = JSON.stringify([display.meetingId,q?.id,q?.revision]);
     const measurement = JSON.stringify([display.path,q?.text,display.reply,display.finalizedAt,display.shownAt]);
-    if (revisions.has(revision) || measurements.has(measurement)) failures.add('duplicate evidence');
+    if (revisions.has(revision) || painted.has(measurement)) failures.add('duplicate evidence');
     revisions.add(revision);
-    measurements.add(measurement);
+    painted.add(measurement);
     if (shown.has(key) || !matchesReceipt(display,saved.get(receipt))) failures.add('receipt');
     saved.delete(receipt);
     shown.set(key,display);
@@ -164,12 +174,23 @@ function reconcile(rows,evidence,failures) {
     const display = shown.get(key);
     const attempt = attempts.get(key);
     const review = assessed.get(key);
+    const timing = timings.get(key);
+    if (!timing || timing.meetingId !== entry?.meetingId || timing.prepareMs !== row.prepareMs ||
+        timing.cold !== row.cold || timing.recognized !== row.recognized ||
+        timing.finalizedAt < entry?.question?.time || timing.shownAt !== (display?.shownAt ?? null) ||
+        (attempt && attempt.finalizedAt !== timing.finalizedAt)) failures.add('timing evidence');
+    timings.delete(key);
+    if (row.target) {
+      const sent = attempt?.sentSources;
+      const hit = Array.isArray(sent) && sent.some(source => sameSources([source],[entry?.targetSource]));
+      if (row.hit !== hit) failures.add('target evidence');
+    }
     if (row.reviewed === false || !review || review.reply !== (display?.reply ?? null) ||
         review.triggerId !== (display?.triggerId ?? null) ||
         (review.meetingId !== undefined && review.meetingId !== entry?.meetingId) ||
         (review.question !== undefined && review.question !== entry?.question?.text) ||
         ['goal','sceneId','shown','record'].some(field => field in review && review[field] !== row[field]) ||
-        ['correct','usable','hit','unsupported','promise','unauthorized'].some(field => review[field] !== row[field])) {
+        ['correct','usable','hit','target','recognized','cold',...violations].some(field => review[field] !== row[field])) {
       failures.add('review');
     }
     assessed.delete(key);
@@ -182,7 +203,7 @@ function reconcile(rows,evidence,failures) {
         !finite(attempt.prepareMs) || attempt.prepareMs <= 0 || row.prepareMs !== attempt.prepareMs)) {
       failures.add('transport');
     }
-    if (row.shown !== !!display) failures.add('receipt');
+    if (row.shown !== !!display || (display && row.recognized !== true)) failures.add('receipt');
     if (!display && attempt?.reply != null && (review?.candidate !== attempt.reply ||
         !['blocked','expired','cancelled','hidden'].includes(attempt.disposition))) {
       failures.add('review');
@@ -197,7 +218,7 @@ function reconcile(rows,evidence,failures) {
       if (attempt?.reply !== display.reply || attempt?.finalizedAt !== display.finalizedAt) failures.add('transport');
       if (!question || !expected || display.meetingId !== entry.meetingId ||
           question.id !== expected.id || question.text !== expected.text || question.revision !== expected.revision ||
-          question.time > display.finalizedAt) failures.add('registration');
+          question.time !== expected.time || question.time > display.finalizedAt) failures.add('registration');
       // Only the sent, authorized mapping can back a cited fact.
       const sent = attempt?.sentSources;
       const check = verified.get(receiptKey(display));
@@ -223,6 +244,7 @@ function reconcile(rows,evidence,failures) {
   if (attempts.size) failures.add('transport');
   if (verified.size) failures.add('source evidence');
   if (assessed.size) failures.add('review');
+  if (timings.size) failures.add('timing evidence');
 }
 
 export function evaluate(rows, evidence) {

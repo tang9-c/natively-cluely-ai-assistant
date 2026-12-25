@@ -19,17 +19,22 @@ for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid
     }
 const manifest=rows.map(({mode,path,family,goal,target})=>({
   mode,path,family,goal,target,sceneId:family,meetingId:JSON.stringify([mode,path,family]),
-  contextDigest:'context-'+family,question:{id:family,revision:0,text:'合成原话'+family}
+  contextDigest:'context-'+family,question:{id:family,revision:0,text:'合成原话'+family,time:500},
+  targetSource:target?{kind:'transcript',id:'history-'+family,revision:1}:null
 }));
 function evidence(data){
-  const displays=[],records=[],transports=[],reviews=[],verifiedSources=[];
+  const displays=[],records=[],transports=[],reviews=[],verifiedSources=[],measurements=[];
   for(const r of data){
     const meetingId=JSON.stringify([r.mode,r.path,r.family]);
     const triggerId='trigger-'+r.family+'-'+r.path;
+    measurements.push({mode:r.mode,path:r.path,family:r.family,meetingId,measurementId:'timing-'+triggerId,
+      prepareMs:12,cold:r.cold,recognized:r.recognized,finalizedAt:1000,shownAt:r.shown?1000+r.readableMs:null});
     reviews.push({...r,reviewed:true,blind:true,reviewerId:'reviewer-a',reply:r.shown?'现场建议':null,triggerId:r.shown?triggerId:null});
-    const sentSources=[{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
+    const sentSources=r.target?[{kind:'transcript',id:'history-'+r.family,revision:1}]:
+      [{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
     if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId,meetingId,
-      requestId:triggerId,tokens:800,cost:0.01,prepareMs:12,sentSources,
+      requestId:triggerId,tokens:800,cost:0.01,prepareMs:12,
+      sentSources,
       reply:r.shown?'现场建议':null,finalizedAt:1000});
     if(!r.shown) continue;
     verifiedSources.push({meetingId,triggerId,authorized:true,current:true,sources:structuredClone(sentSources)});
@@ -43,7 +48,7 @@ function evidence(data){
     });
   }
   return {manifest:structuredClone(manifest),registrationDigest:registrationDigest(manifest),
-    displays,records,transports,reviews,verifiedSources};
+    displays,records,transports,reviews,verifiedSources,measurements};
 }
 const evaluate=data=>score(data,evidence(data));
 
@@ -218,6 +223,38 @@ test('zero calls, silent decisions, source versions and independent families mus
   }
 });
 
+test('review, recognition, target and registered question time cannot contradict the ledger',()=>{
+  for(const mutate of [
+    e=>{e.reviews[0].withdrawn=true;},
+    e=>{e.reviews[0].duplicate=true;},
+    e=>{e.reviews[0].artifact=true;},
+    e=>{e.reviews[0].target=false;},
+    e=>{e.reviews[0].cold=false;},
+    e=>{e.transports[0].sentSources.pop();},
+    e=>{e.transports[0].sentSources[0].revision=2;},
+    e=>{e.measurements[0].measurementId=e.measurements[1].measurementId;},
+    e=>{e.measurements[0].cold=false;},
+    e=>{e.measurements[0].shownAt++;},
+    e=>{e.measurements.pop();},
+    e=>{e.measurements[0].recognized=false;},
+    e=>{e.displays[0].question.time=e.records[0].metadata.originalTime=499;},
+    e=>{
+      for(const list of [e.transports[0].sentSources,e.displays[0].sources,e.records[0].metadata.sources,e.verifiedSources[0].sources]){
+        list[0].id='unrelated';
+      }
+    }
+  ]){
+    const inputs=evidence(rows);
+    mutate(inputs);
+    assert.equal(score(rows,inputs).pass,false,mutate.toString());
+  }
+  const contradictory=rows.map((r,i)=>i===0?{...r,recognized:false}:r);
+  assert.equal(evaluate(contradictory).pass,false);
+  const silent=rows.findIndex(r=>!r.shown);
+  const changed=rows.map((r,i)=>i===silent?{...r,calls:0,tokens:0,cost:0,prepareMs:4000}:r);
+  assert.equal(evaluate(changed).pass,false);
+});
+
 test('a returned but suppressed candidate needs its own review and disposition',()=>{
   const inputs=evidence(rows);
   const i=rows.findIndex(r=>!r.shown);
@@ -242,8 +279,9 @@ test('a source revision must agree across all four evidence tables',()=>{
   }
   for(const kind of ['reference_files','transcript']){
     const inputs=evidence(rows);
-    for(const list of [inputs.displays[0].sources,inputs.records[0].metadata.sources,
-      inputs.verifiedSources[0].sources,inputs.transports[0].sentSources]){
+    const i=rows.findIndex(row=>row.shown&&!row.target);
+    for(const list of [inputs.displays[i].sources,inputs.records[i].metadata.sources,
+      inputs.verifiedSources[i].sources,inputs.transports[i].sentSources]){
       list[0].kind=kind;
       if(kind==='transcript')delete list[0].chunkIndex;
       list.push({...list[0],chunkIndex:1});
@@ -276,7 +314,7 @@ test('do not count a reused meeting or punctuation variant as an independent fam
 });
 
 test('a complete ledger needs frozen registration, independent reviews and source versions',()=>{
-  for(const key of ['registrationDigest','reviews','verifiedSources']){
+  for(const key of ['registrationDigest','reviews','verifiedSources','measurements']){
     const inputs=evidence(rows);
     delete inputs[key];
     assert.equal(score(rows,inputs).pass,false,key);
