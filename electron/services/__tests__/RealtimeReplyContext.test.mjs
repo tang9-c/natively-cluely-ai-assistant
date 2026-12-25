@@ -17,3 +17,14 @@ test('wire budget and permissions',()=>{
   assert.equal(applyQCloudInputBudget(p.prompt,'realtime_reply').text,p.prompt);
   assert.deepEqual([budgets.dynamic_action,budgets.realtime_answer,budgets.meeting_summary,budgets.post_call,budgets.realtime_reply],[2000,3000,12000,6000,8000]);
 });
+
+test('trim unrelated history before dropping a question, never split a correction',()=>{
+  const huge=turn('noise','跑题'.repeat(6000));
+  const req={...input,current:turn('q','交货日期？'),recent:[],
+    history:[huge,turn('a','周一交货。'),turn('b','更正，周五交货。')]};
+  const p=prepareContext(req);
+  assert.deepEqual(Object.values(JSON.parse(p.prompt.split('\n').at(-1)).history).map(x=>x.text),
+    ['周一交货。','更正，周五交货。']);
+  assert.equal(p.sent.get('s1').id,'a');
+  assert.equal(prepareContext({...req,history:[turn('old','交货'+huge.text),turn('new','更正，周五交货。')]}),null);
+});

@@ -165,3 +165,14 @@ test('commitment requires matching explicit first-party approval on the supporti
   assert.equal(check('能替供应商保证周五免收运费吗？',me),null);
   assert.equal(check(q,{...me,speaker:'other'},[['s2',{...me,text:'我方已批准调休。'}]]),null);
 });
+
+test('multiple named recipients, transfer and conflicting unmarked facts',()=>{
+  const choose=text=>selectRequest({speaker:'unknown',text},['小王','小李']);
+  assert.equal(choose('小王、小李，请讨论报价。'),null);
+  assert.equal(choose('小王，先报库存。小李，再说交期。'),null);
+  assert.equal(choose('小王，先报库存。接下来请贵司说明价格？'),'请贵司说明价格？');
+  const check=(later)=>parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:'甲单报价三万。',sourceIds:['s1']}),
+    new Map([['s1',{text:'甲单报价三万。'}],['s2',{text:later}],['q',{text:'甲单报价多少？'}]]));
+  assert.equal(check('甲单报价五万。'),null);
+  assert.ok(check('乙单报价五万。'));
+});

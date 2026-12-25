@@ -297,3 +297,21 @@ test('a repeated withdrawal cannot delete another turn or let an old result thro
   assert.deepEqual(events,[]);
   engine.stop();
 });
+
+test('mode switch preserves only same-meeting turns, aborts old work and refreshes addressees',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal({...turn('乙单报价三万。'),speaker:'me'});
+  engine.onFinal(turn('旧问题？'));await tick(350);
+  assert.equal(engine.changeMode('another',{modeId:'wrong'}),false);
+  assert.ok(engine.changeMode('one',{modeId:'custom',thirdParties:()=>['小李'],materials:async()=>[],allowed:()=>true}));
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  requests[0].resolve(answer);await tick(0);
+  engine.onFinal(turn('小李，请报库存。'));await tick(350);
+  assert.equal(requests.length,1);
+  for(let i=0;i<8;i++)engine.onFinal({...turn('无关包装'+i),speaker:'me'});
+  engine.onFinal(turn('乙单报价多少？'));await tick(350);
+  assert.match(requests[1].prompt,/乙单报价三万/);
+  assert.match(requests[1].prompt,/custom/);
+  assert.deepEqual(events,[]);
+  engine.stop();
+});

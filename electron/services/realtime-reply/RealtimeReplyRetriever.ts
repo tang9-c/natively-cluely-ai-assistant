@@ -1,5 +1,5 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
-import { correction, correctsEarlier, type Turn } from './RealtimeReplyPolicy';
+import { correction, correctsEarlier, explicitField, type Turn } from './RealtimeReplyPolicy';
 
 type Entry = { turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
@@ -90,6 +90,12 @@ export class RealtimeReplyRetriever {
     const top = [...ranks].sort(([a,x],[b,y]) => rrfScore(y)-rrfScore(x) || b.time-a.time).slice(0,6);
     const chosen = new Set(top.map(([turn]) => turn));
     const ordered = docs.map(d=>d.turn).sort((a,b)=>a.time-b.time);
+    // A replacement price/date may have no lexical overlap with a query for the old value.
+    const fields = new Set([...chosen].map(t=>explicitField(t.text)?.[1]).filter(Boolean));
+    for (let i=ordered.length-1; fields.size && i>=0; i--) {
+      const field = explicitField(ordered[i].text)?.[1];
+      if (field && fields.delete(field)) chosen.add(ordered[i]);
+    }
     for (let i=1; i<ordered.length; i++) {
       const current = ordered[i], previous = ordered[i-1];
       if (!correction.test(current.text)) continue;

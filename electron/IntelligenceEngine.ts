@@ -1,4 +1,5 @@
 import { LocalEmbeddingProvider } from './rag/providers/LocalEmbeddingProvider';
+import { replyMode } from './services/realtime-reply/RealtimeReplyMode';
 import { RealtimeReplyEngine } from './services/realtime-reply/RealtimeReplyEngine';
 import type { ReplyEvent, ReplyKey } from '../shared/realtimeReply';
 import { resolveSpeakerIdentity } from '../shared/speakerIdentity';
@@ -738,19 +739,27 @@ export class IntelligenceEngine extends EventEmitter {
         const engine = new RealtimeReplyEngine({
             sessionGeneration: generation,
             local: new LocalEmbeddingProvider(),
-            modeId: this.currentDynamicActionTemplateType ?? 'general',
             llm: this.llmHelper,
-            allowed: source => generation === this.session.getSessionGeneration()
-                && settings.get('providerDataScopes')?.[source.kind] !== false,
-            // Never infer external publication approval from mere access to a file.
-            materials: async () => [],
-            thirdParties: () => [],
+            ...this.realtimeMode(generation),
             emit: event => this.emit('realtime_reply', event),
         });
         this.realtimeReply = engine;
         this.unsubscribeReply = settings.onConfigurationChanged(target => {
             if (target === 'ai') engine.invalidate();
         });
+    }
+
+    private realtimeMode(generation: string) {
+        const scopes = () => SettingsManager.getInstance().get('providerDataScopes');
+        const mode = replyMode(this.currentDynamicActionModeId ?? '', this.currentDynamicActionTemplateType ?? 'general',
+            ModesManager.getInstance(), () => scopes()?.reference_files !== false);
+        return {
+            modeId: mode.modeId, thirdParties: mode.thirdParties, materials: mode.materials,
+            allowed: (source: import('./services/realtime-reply/RealtimeReplyPolicy').Source) =>
+                generation === this.session.getSessionGeneration() && scopes()?.[source.kind] !== false &&
+                (source.kind === 'transcript' || mode.permitted(source)),
+            valid: mode.valid,
+        };
     }
 
     readRealtimeReply(key: import('../shared/realtimeReply').ReplyKey) {
@@ -925,7 +934,11 @@ export class IntelligenceEngine extends EventEmitter {
         this.currentSessionId = sessionId;
         this.currentDynamicActionModeId = modeId;
         this.currentDynamicActionTemplateType = modeTemplateType;
-        if (this.realtimeReply && contextChanged) this.setRealtimeReplyEnabled(true);
+        if (this.realtimeReply && contextChanged) {
+            // Dynamic action IDs rotate on mode switches. Only the meeting generation owns transcript history.
+            const generation = this.session.getSessionGeneration();
+            if (!this.realtimeReply.changeMode(generation, this.realtimeMode(generation))) this.setRealtimeReplyEnabled(true);
+        }
     }
 
     clearDynamicActionContext(): void {

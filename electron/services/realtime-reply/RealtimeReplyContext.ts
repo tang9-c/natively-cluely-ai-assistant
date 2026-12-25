@@ -1,6 +1,6 @@
 import type { ProviderDataScope } from '../../llm/ProviderRouter';
 import { estimateQCloudInputTokens, QCLOUD_INPUT_TOKEN_BUDGETS } from '../../llm/QCloudRequestPolicy';
-import { replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
+import { correction, correctsEarlier, explicitField, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
 
 type ContextInput = {
   mode: string;
@@ -26,24 +26,39 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   for (const turn of [...input.history,...input.recent.slice(-6)]) {
     if (turn.id !== current.id && (turns.get(turn.id)?.revision ?? -1) < turn.revision) turns.set(turn.id,turn);
   }
+  const ordered = [...turns.values()].sort((a,b)=>a.time-b.time);
   const sent = new Map<string,Source>();
   const history: Record<string, {speaker: string; text: string}> = {};
-  for (const t of [...turns.values()].sort((a,b)=>a.time-b.time)) {
-    const source: Source = { id:t.id, revision:t.revision, text:t.text, speaker:t.speaker, kind:'transcript' };
-    // Removing one member of a correction pair could change the answer.
-    if (!allowed(source)) return null;
-    const key = 's' + (sent.size+1);
-    sent.set(key,source);
-    history[key] = {speaker:t.speaker,text:t.text};
+  for (const turn of ordered) {
+    if (!allowed({...turn,kind:'transcript'})) return null;
   }
   const q: Source = {id:current.id,revision:current.revision,text:current.text,kind:'transcript'};
   if (!allowed(q)) return null;
-  sent.set('q',q);
+
   const materials: Record<string,string> = {};
   const scopes: ProviderDataScope[] = ['transcript'];
   const instructions = replyInstructions(input.mode);
   const serialize = () => instructions + '\n' + JSON.stringify({history,materials,q:q.text});
-  if (estimateQCloudInputTokens(serialize()) > budget) return null;
+  // Protect recent referents and both sides of corrections. Only evict unrelated turns.
+  const keep = new Set(input.recent.slice(-2).map(t => t.id));
+  for (const [i,t] of ordered.entries()) {
+    if (explicitField(t.text)) keep.add(t.id);
+    if (!correction.test(t.text)) continue;
+    keep.add(t.id);
+    if (i) keep.add(ordered[i-1].id);
+    for (const prior of ordered.slice(0,i)) if (correctsEarlier(t.text,prior.text)) keep.add(prior.id);
+  }
+  let retained = ordered;
+  while (true) {
+    for (const key of Object.keys(history)) delete history[key];
+    retained.forEach((t,i) => { history['s'+(i+1)] = {speaker:t.speaker,text:t.text}; });
+    if (estimateQCloudInputTokens(serialize()) <= budget) break;
+    const discard = retained.find(t => !keep.has(t.id) && !overlaps(q.text,t.text));
+    if (!discard) return null;
+    retained = retained.filter(t => t !== discard);
+  }
+  retained.forEach((t,i) => sent.set('s'+(i+1),{id:t.id,revision:t.revision,text:t.text,speaker:t.speaker,kind:'transcript'}));
+  sent.set('q',q);
   const seen = new Set<string>();
   for (const source of input.materials) {
     if (source.kind !== 'reference_files' || !allowed(source) || seen.has(source.id)) continue;

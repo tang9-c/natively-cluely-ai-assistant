@@ -39,3 +39,11 @@ test('retain intervening corrections even when only the old value ranks',()=>{
   index.upsert(turn('c','更正，周五交货。'));
   assert.ok(index.search('周一',new Set()).turns.some(t=>t.id==='c'));
 });
+
+test('query by old amount also retrieves latest amount on the same order',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  index.upsert(turn('old','甲单报价三万。'));
+  index.upsert(turn('other','乙单报价两万。'));
+  index.upsert(turn('new','甲单报价五万。'));
+  assert.deepEqual(index.search('三万',new Set()).turns.map(t=>t.id),['old','new']);
+});

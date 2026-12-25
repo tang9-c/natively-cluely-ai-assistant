@@ -14,6 +14,7 @@ export type ShownReply = ReplyCard & {
 type ReplyDeps = {
   sessionGeneration: string;
   modeId: string;
+  valid?: () => boolean;
   llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModelExecutionKind' | 'generateContentStructured'>;
   allowed: (source: Source) => boolean;
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
@@ -62,6 +63,13 @@ export class RealtimeReplyEngine {
   constructor(private readonly deps: ReplyDeps) {
     if (deps.local?.name === 'local') void deps.local.isAvailable().catch(() => false);
     this.index = new RealtimeReplyRetriever(deps.local?.space ?? '');
+  }
+
+  changeMode(generation: string, mode: Pick<ReplyDeps,'modeId'|'thirdParties'|'materials'|'allowed'|'valid'>): boolean {
+    if (this.stopped || generation !== this.deps.sessionGeneration) return false;
+    this.invalidate();
+    Object.assign(this.deps, mode);
+    return true;
   }
 
   private allowed = (source: Source) => this.deps.allowed(source) &&
@@ -150,7 +158,7 @@ export class RealtimeReplyEngine {
       const history = this.index.search(query,exclude,vector).turns;
       const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
       const remaining = this.expiresAt - Date.now();
-      if (!prepared || remaining <= 0 || !stillAllowed(prepared,this.allowed) ||
+      if (this.deps.valid?.() === false || !prepared || remaining <= 0 || !stillAllowed(prepared,this.allowed) ||
           llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
       const raw = await llm.generateContentStructured(prepared.prompt, {
         requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
@@ -172,7 +180,7 @@ export class RealtimeReplyEngine {
 
   private show(): void {
     const c = this.candidate;
-    if (!c || c.visible || this.speaking || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return;
+    if (!c || c.visible || this.speaking || Date.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return;
     c.visible = true;
     const {sessionGeneration,triggerId,version} = c.card;
     this.deps.emit({type:'show',key:{sessionGeneration,triggerId,version}});
@@ -181,7 +189,7 @@ export class RealtimeReplyEngine {
   read(key: ReplyKey): ReplyCard | null {
     const c = this.candidate;
     if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
-        key.triggerId !== c.card.triggerId || Date.now() >= c.card.expiresAt || !stillAllowed(c.prepared,this.allowed)) return null;
+        key.triggerId !== c.card.triggerId || Date.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return null;
     return c.card;
   }
 

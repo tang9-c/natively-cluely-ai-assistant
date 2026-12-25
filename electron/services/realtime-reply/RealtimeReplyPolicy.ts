@@ -47,13 +47,13 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
   if (/^“[^”]+”[，, ]*(?:这是|以上是)[^。！？?!]{0,24}(?:原话|台词|开场白)(?:[，,]我(?:在试音|读给大家听听))?[。.]?$/u.test(text)) return null;
 
   const [name, ...rest] = text.split(/[，,：:]/u);
-  if (thirdParties.includes(name.trim()) && rest.length) {
+  const named = name.split(/[、和与]/u).every(n => thirdParties.includes(n.trim()));
+  if (named && rest.length) {
     const transfer = rest.join('，').match(/[，。！？?!；;]\s*(?:接下来|然后|再|那)?((?:请|问)?(?:你们|贵司|贵方|供应商).+)$/u);
     if (transfer) return selectRequest({...turn,text:transfer[1]}, thirdParties);
   }
   const addressed = rest.join('，').trim();
-  if (addressed && thirdParties.includes(name.trim()) &&
-      !/[。！？?!；;]/u.test(addressed.slice(0, -1)) &&
+  if (addressed && named &&
       !/(?:请|问|那|再|换|由|，)(?:你们|贵方|供应商)|先等|先别/u.test(addressed)) return null;
 
 
@@ -81,7 +81,7 @@ function supportsClaim(source: string, claim: string): boolean {
 }
 
 // A shared term can veto a stale source, never establish support for a claim.
-function overlaps(a: string, b: string): boolean {
+export function overlaps(a: string, b: string): boolean {
   return [...a.matchAll(/(?=([\p{L}\p{N}]{2}))/gu)].some(m => b.includes(m[1]));
 }
 
@@ -92,6 +92,11 @@ export function correctsEarlier(text: string, earlier: string): boolean {
   // A bare replacement date is ambiguous. Do not reuse an earlier date as current.
   return overlaps(body, earlier) ||
     (/^[，,：: ]*(?:改为|是)?周[一二三四五六日天][。.]?$/u.test(body) && /周[一二三四五六日天]/u.test(earlier));
+}
+
+export function explicitField(text: string) {
+  if (/[？?]|是否|可能|预计|如果|建议/u.test(text)) return null;
+  return text.match(/^([^，。；]+?(?:报价|单价|总价|库存|数量|交期|交货日期|交付日期|上限))(?:是|为|改为|调整为)?([^，。；]+)[。.]?$/u);
 }
 
 function matchesQuestion(question: string, source: Source): boolean {
@@ -148,6 +153,15 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
     for (let j = 0; j < i-1; j++) {
       if (correctsEarlier(text, history[j][1].text)) superseded.add(history[j][0]);
     }
+  }
+  // A later explicit value for exactly the same field invalidates the old quote even without “更正”.
+  const latest = new Map<string,string>();
+  for (const [id,source] of history.slice().reverse()) {
+    if (superseded.has(id)) continue;
+    const field = explicitField(source.text);
+    if (!field) continue;
+    if (latest.has(field[1]) && latest.get(field[1]) !== field[2]) superseded.add(id);
+    else latest.set(field[1],field[2]);
   }
   if (sourceIds.some(id => superseded.has(id))) return null;
   // This check may veto an inconsistent label, never manufacture an authorization or reply.

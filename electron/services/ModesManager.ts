@@ -423,7 +423,7 @@ export class ModesManager {
 
     // ── Reference Files ───────────────────────────────────────────
 
-    private getContextReferenceFiles(mode: Mode): ModeReferenceFile[] {
+    public getContextReferenceFiles(mode: Mode): ModeReferenceFile[] {
         if (mode.templateType !== 'recruiting') return this.getReferenceFiles(mode.id);
         return ModesManager.getDatabase().getReferenceFiles(mode.id, RECRUITER_EXCLUDED_DOC_SUBTYPES).map(rowToFile);
     }
