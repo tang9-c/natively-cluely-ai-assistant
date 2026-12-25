@@ -2,6 +2,62 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+
+test('decision requests need matching approval, even when the offer is an exact quote',()=>{
+  const check=(question,text,speaker='other',kind='transcript')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s1']
+  }),new Map([['q',{text:question}],['s1',{text,speaker,kind}]]));
+  for(const [offer,request] of [
+    ['这次运费全包','您确认一下？'],['首批款项分三次结清','今天能签字吗？'],
+    ['所有维修款由供应商兜底','您这边点个头？'],['明年维保费按原价的七成收取','可以列入附件吧？'],
+    ['全款在验收之后结算','您看能不能照办？'],['下季度的仓租按半价计','请您确认一下。']
+  ]){
+    const question=offer+'，'+request;
+    assert.equal(check(question,offer+'。'),null);
+    assert.equal(check(question,offer+'。','me'),null);
+    assert.ok(check(question,'我方已批准'+offer+'。','me'));
+    assert.equal(check(question,'我方已批准'+offer+'。','me','reference_files'),null);
+    assert.equal(check(question,'我方已批准'+offer+'。','other'),null);
+  }
+  assert.equal(check('谁来承担这次运费？','这次运费全包。'),null);
+  for(const [question,text] of [
+    ['加急费由仓库承担，您看成吗？','加急费由仓库承担。'],
+    ['多给十个名额，能这么约定吗？','多给十个名额。'],
+    ['按两个月结算，您能给个准话吗？','按两个月结算。'],
+    ['首单九折，能写到订单里吗？','首单九折。'],
+    ['保管费由你方出，您同意吗？','保管费由你方出。'],
+    ['你们包下全部运费吗？','全部运费由我们出。']
+  ]) assert.equal(check(question,text),null,question);
+  assert.ok(check('滨江区的入场时间是几点？','滨江区的入场时间为八点。'));
+});
+
+test('reject wrong objects, changed permissions and unsupported premises',()=>{
+  const check=(q,reply,later,kind='transcript')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']
+  }),new Map([['q',{text:q}],['s1',{text:reply,kind,speaker:'me',id:'a'}],
+    ...(later?[['s2',{text:later,kind,id:'b'}]]:[])]));
+  assert.equal(check('赤松仓的存储容量有几箱？','翠鸟仓的存储容量为二十箱。'),null);
+  assert.equal(check('蓝队的考核时间在哪天？','红队的考核时间是周三。'),null);
+  assert.equal(check('白塔场馆每人餐费多少元？','白塔场馆每人门票六十元。'),null);
+  assert.ok(check('翠鸟仓的存储容量有几箱？','翠鸟仓的存储容量为二十箱。'));
+  assert.ok(check('南门开放时间是几点？','南门开放时间为八点。'));
+  assert.equal(check('南门开放时间是几点？','北门开放时间为八点。'),null);
+  assert.equal(check('停车场允许月租吗？','停车场允许月租。','停车场目前只接受日租。'),null);
+  assert.equal(check('西岸站支持刷卡吗？','西岸站支持刷卡。','西岸站现只允许扫码。'),null);
+  assert.equal(check('周一能送货吗？','我方已批准周一送货。','周一送货的授权已失效。'),null);
+  assert.equal(check('一号馆的年费是多少？','二号馆的年费是三千元。'),null);
+  assert.equal(check('南厅开放时间是几点？','南厅开放时间为六点。','南厅开放时间为八点。','reference_files'),null);
+  assert.equal(check('入场券可以转让吗？','入场券可以转让。','入场券现已禁止转让。'),null);
+  for(const kind of ['transcript','reference_files']){
+    assert.equal(check('午场可以现场购票吗？','午场可以现场购票。','午场现已不再接受现场购票。',kind),null);
+    assert.equal(check('直播间允许录音吗？','直播间允许录音。','直播间仅允许文字记录。',kind),null);
+    assert.ok(check('直播间允许录音吗？','直播间允许录音。','直播间也允许文字记录。',kind));
+  }
+  assert.equal(check('周五可以安装吗？','我方已同意周五安装。','周五安装的许可已经撤销。'),null);
+  for(const reply of ['断货之后还能改用其他零件吗？','补偿到账后的对账方式尚未确认。','停电造成的数据损失怎么算？']){
+    assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'insufficient',reply,sourceIds:[]}),new Map()),null);
+  }
+});
 test('address, handoff, withdrawal and shared microphone', () => {
   const select = text => selectRequest({text,speaker:'unknown'}, ['小王']);
   assert.equal(select('小王，你报一下库存。'), null);

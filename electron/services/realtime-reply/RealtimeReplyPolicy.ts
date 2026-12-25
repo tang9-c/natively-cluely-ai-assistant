@@ -38,25 +38,29 @@ export function afterWithdrawal(text: string): string | undefined {
   const [head, ...tail] = text.trim().split(/(?<=[，,。.!！；;])/u);
   const clause = head.replace(/[，,。.!！；;]$/u, '').trim();
   const withdrawing = /^(?:我(?:们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|上一条|上一个|上一句|前面|上一个问题)/u.test(clause) ||
-    /^(?:刚刚|刚才|前面|上一句|上一问|上一条|上一题|上个问题|那条).{0,30}(?:撤回|收回|作废|不算了|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u.test(clause);
+    /^(?:刚刚|刚才|前面|上一句|上一问|上一条|上一题|上个问题|那条).{0,30}(?:撤回|撤销|收回|作废|不算了|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u.test(clause) ||
+    /^(?:别管|不用管|忽略)(?:刚才|前面|上一)(?:那|的)?(?:道|个|条)?(?:问题|提问|题|请求)了?$/u.test(clause);
   if (!withdrawing || /[？?]|怎么|如何|能否|可以吗/u.test(clause)) return undefined;
   return tail.join('').trim();
 }
 
 export function withdrawalTarget(text: string): string {
+  if (/^(?:别管|不用管|忽略)/u.test(text.trim())) return '问题';
   return text.split(/[，,。.!！；;]/u)[0]
     .replace(/^(?:我(?:们|要|想)?|请)?(?:撤回|收回)/u,'')
     .replace(/^(?:刚刚|刚才|前面|上一句|上一条|上一个|上一问|上一题|上个问题)(?:的|那[个句条一]|这一)?/u,'')
-    .replace(/(?:我|我们)?(?:撤回|收回|作废|不算了|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u,'')
+    .replace(/(?:我|我们)?(?:撤回|撤销|收回|作废|不算了|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u,'')
     .replace(/^(?:的|那[个句条一]|一)/u,'').trim();
 }
 
 export function matchesWithdrawal(target: string, text: string): boolean {
-  if (text.includes(target)) return true;
-  if (/^(?:收费标准|收费|费用|价格|金额|费率)$/u.test(target)) {
-    return /费|价格|租金|报价|单价|总价|金额|元|人民币/u.test(text) && !/[？?]/u.test(text);
-  }
-  return false;
+  const normalize = (value: string) => value.replace(/的/gu,'')
+    .replace(/开放时间|开放时段|通行时间/gu,'通行时段')
+    .replace(/储存上限|存储上限|储存容量|存储容量/gu,'容量')
+    .replace(/重量限制|载重上限|重量上限/gu,'限重');
+  if (normalize(text).includes(normalize(target)) && !/[？?]/u.test(text)) return true;
+  return /^(?:收费标准|收费|费用|价格|金额|费率|报价)$/u.test(target) &&
+    /费|价格|租金|报价|单价|总价|金额|元|人民币/u.test(text) && !/[？?]/u.test(text);
 }
 
 export function isFiller(text: string): boolean {
@@ -148,14 +152,18 @@ const refusal = /^(?:我方|我们)?(?:拒绝|否决|禁止|不支持|不允许|
 function matchesQuestion(question: string | undefined, source: Source): boolean {
   const text = source.text;
   const q = (question ?? '').replace(/^(?:请问|那|你们|贵司|贵方)+/u, '').replace(/[吗呢？?。]+$/u, '');
-  const requested = q.replace(/(?:行|可以|可以不|好|能不能|可不可以)$/u, '')
+  const proposal = q.match(/^([^，,。；;！？]+)[，,](.+)$/u);
+  const asksApproval = !!proposal && /点个头|签字|列入|写进|写到|确认(?:一下)?$|照办|同意|批准|接受|落实|约定|定下来|成$|行$|可以$|好$|答应/u.test(proposal[2].replace(/吧$/u,''));
+  const requested = (asksApproval ? proposal![1] : q).replace(/(?:行|可以|可以不|好|能不能|可不可以)$/u, '')
     .replace(/^(?:能否|能不能|可以|可否|能|保证|承诺|答应|拍板)+/u, '')
     .replace(/(周[一二三四五六日天]|明天|今天|下周)(?:能否|能不能|可以|能|可否)/u, '$1');
   const completed = /^[^，,。；;！？]*(?:已到账|已完成|已交付|已退款|已发货|已寄出|已修复)[。.]?$/u.test(text);
   const approval = text.match(/^我方已(?:经)?(?:批准|同意|授权)([^，,。；;！？]+)[。.]?$/u);
   // A quote identifies the speaker. A positive answer to a decision request needs approval.
   const askingForDecision = /(?:说定|说好|准话|准信|确切答复|作数|算数|按这个办|能落地|能这么定|拍板|敲定|承诺|保证|答应)/u;
-  const commitment = /^我方已(?:经)?(?:批准|同意|授权)/u.test(text) ||
+  const commitment = asksApproval || /兜底|全包|包下|分期结清|分[一二三四五六七八九十两\d]+次结清|验收(?:之)?后结算|按原价的.+成收取/u.test(text) ||
+    /(?:由|让)(?:我方|我们|贵方|你们|供应商)(?:出|付|负责)|(?:我们|我方|你们|贵方)(?:出|付)(?:全部|所有|这笔|这次)/u.test(text) ||
+    /兜底|全包|包下|包办/u.test(q) ||
     /(?:你们|贵司|贵方).+(?:行|好|可以|能不能|能否)$/u.test(question ?? '') ||
     askingForDecision.test(q) || /能定下来|能落实|没问题吧|成不成|能定吗/u.test(q) ||
     /(?:你们|贵公司|贵方|贵司).*(?:给个|能否|能不能|可以|能|愿意|是否愿意).*(?:吗|吧|[？?])$/u.test(question ?? '') ||
@@ -182,7 +190,7 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
     const subject = topic.split(/报价|单价|总价/u)[0].replace(/的$/u,'');
     if (subject && !text.includes(subject)) return false;
   }
-  const attribute = topic.match(/^(.+?)(?:现在|目前|是|为|有|的)*(?:多少(?:钱)?|多久|多长|几(?:分钟|小时|天|个月|年|元|次)|怎么收|如何收费|怎么计算)$/u)?.[1];
+  const attribute = topic.match(/^(.+?)(?:现在|目前|是|为|有|的)*(?:多少(?:钱)?|多久|多长|(?:在|是)?哪天|几(?:点|分钟|小时|天|个月|年|元|次|箱|件|套|台|人|吨|公斤|米|个|张)|怎么收|如何收费|怎么计算)$/u)?.[1];
   const subjectField = attribute?.replace(/现在|目前|的/gu, '');
   const minimum = !!scope && /最少要订多少套/u.test(topic) && /起订量.*套/u.test(text);
   if (subjectField && !text.replace(/的/gu, '').includes(subjectField)) {
@@ -190,8 +198,12 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
     const length = subjectField.match(/^(.+?)(?:最短)?能裁$/u)?.[1];
     if (!minimum && !(length && text.startsWith(length) && /裁切长度.*米/u.test(text))) return false;
   }
+  if (!subjectField && /多少/u.test(topic)) {
+    const field = topic.split(/多少/u)[0].replace(/(?:是|有|为)$/u,'').replace(/的/gu,'');
+    if (field && !text.replace(/的/gu,'').includes(field)) return false;
+  }
   if (/(?:仅限|只限|限于|只适用于)/u.test(text) && !overlaps(topic,text.split(/(?:享受|可以|支持|适用)/u)[0])) return false;
-  const capability = topic.match(/^(.*?)(支持|允许|接受|提供|开放(?!日))(.+)$/u);
+  const capability = topic.match(/^(.*?)(支持|允许|接受|提供|开放(?!日|时间|时段|日期))(.+)$/u);
   if (capability) {
     const [, actor, verb, object] = capability;
     const subject = actor.replace(/(?:是否|能否|可以|能|还|不)+$/u, '');
@@ -204,21 +216,22 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
 // Only exact opposites with the same subject, predicate and qualifier conflict.
 export function oppositeFacts(a: string, b: string): boolean {
   const normalize = (text: string) => text.trim().replace(/^(?:更正|不对|刚才说错)[，,：: ]*/u, '')
-    .replace(/[。.!！]$/u, '').replace(/了$/u,'').replace(/(?:现在|目前|已经|已)(?=不|禁止|不得|关闭)/u, '')
-    .replace(/禁止|不得|不能/u, '不允许').replace(/可以/u,'允许').replace(/关闭$/u,'不开放')
+    .replace(/[。.!！]$/u, '').replace(/了$/u,'').replace(/(?:现在|目前|现已|已经|已|现)(?=不|禁止|不得|关闭|仅|只)/u, '')
+    .replace(/不再/u,'不')
+    .replace(/禁止|不得|不能/u, '不允许').replace(/可以|接受/u,'允许').replace(/关闭$/u,'不开放')
     .replace(/无人/u,'不有人');
   const left = normalize(a), right = normalize(b);
   const positive = (text: string) => text.replace(/(?:不|未)(支持|允许|接受|提供|开放|通过|批准|可以|能|有人)/u, '$1');
   if (left !== right && (positive(left) === right || positive(right) === left)) return true;
   const restricted = (full: string, limited: string) => {
-    const restriction = limited.match(/^(.+?)(?:仅|只)支持(.+)$/u);
-    return !!restriction && full.startsWith(restriction[1]+'支持') &&
-      full !== restriction[1]+'支持'+restriction[2];
+    const restriction = limited.match(/^(.+?)(?:仅|只)(?:支持|允许)(.+)$/u);
+    const capability = full.match(/^(.+?)(?:支持|允许)(.+)$/u);
+    return !!restriction && !!capability && restriction[1] === capability[1] && restriction[2] !== capability[2];
   };
   if (restricted(left,right) || restricted(right,left)) return true;
   const revoked = (approved: string, later: string) => {
     const item = approved.match(/^我方已(?:经)?(?:批准|同意|授权)(.+)$/u)?.[1];
-    const cancelled = later.match(/^(.+?)(?:的)?(?:批准|授权|同意)(?:已|已被|被)?(?:取消|撤销|作废|收回)$/u);
+    const cancelled = later.match(/^(.+?)(?:的)?(?:批准|授权|同意|许可)(?:已经|已|已被|被)?(?:取消|撤销|作废|收回|失效|撤回)$/u);
     const stopped = later.match(/^(.+?)(?:这件事|这项安排|的安排)?(?:已经|已|被)?(?:叫停|取消|撤销|作废|收回)$/u);
     return !!item && (cancelled?.[1] === item || stopped?.[1] === item);
   };
@@ -301,7 +314,7 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
     if (!supported(reply)) return null;
   } else {
     if (question && reply.replace(/吗?[?？]$/u, '') === question) return null;
-    if (presupposition.test(reply) || /(?:停产|下架|报废|违约|断供|停运)的/u.test(reply)) return null;
+    if (presupposition.test(reply) || /(?:停产|下架|报废|违约|断供|停运|断货|停电|到账)(?:[以之]?后|造成|导致|的)/u.test(reply)) return null;
     const clauses = reply.split(/[，,。；;！!]/u).filter(Boolean);
     if (!clauses.length) return null;
     for (const clause of clauses) {

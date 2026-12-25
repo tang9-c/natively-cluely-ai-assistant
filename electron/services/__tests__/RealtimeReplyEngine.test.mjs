@@ -370,6 +370,41 @@ test('withdraw the named fact across intervening turns without deleting the inte
   engine.stop();
 });
 
+test('withdrawal resolves the named topic across paraphrases and preserves a different topic',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  for(const [original,withdrawal] of [
+    ['西厅的清洁费为八百元。','撤回刚才的报价。'],
+    ['栈桥的通行时段是上午。','刚才的开放时间我收回。'],
+    ['蓝鲸馆的租金四千元。','撤回刚才的蓝鲸馆租金。'],
+    ['装卸平台的限重是两吨。','前面那个重量限制我撤回。']
+  ]){
+    engine.onFinal(turn(original));
+    const other=original.includes('租金')?'红杉馆的租金五千元。':'请看平面图。';
+    engine.onFinal(turn(other));
+    engine.onFinal(turn(withdrawal));
+    assert.equal(engine.index.get(original),undefined);
+    assert.ok(engine.index.get(other));
+  }
+  for(const text of ['别管刚才那道题了。','上一条提问撤销。']){
+    engine.onFinal(turn('新问题？',text+'q'));
+    engine.onFinal(turn(text));
+    await tick(350);
+    assert.equal(requests.length,0);
+  }
+  engine.stop();
+});
+
+test('withdrawal after a question cannot leave the last named fact in the next prompt',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal(turn('北区的储存上限为六十箱。'));
+  engine.onFinal(turn('北区的储存上限是多少？'));
+  engine.onFinal(turn('撤回刚才的北区容量。'));
+  engine.onFinal(turn('北区容量是多少？'));
+  await tick(350);
+  assert.doesNotMatch(requests[0].prompt,/六十箱/);
+  engine.stop();
+});
+
 test('withdrawing a fee schedule invalidates the price across intervening unrelated turns',async t=>{
   const {engine,requests,tick}=fixture(t);
   engine.onFinal(turn('西馆年费四万元。'));
