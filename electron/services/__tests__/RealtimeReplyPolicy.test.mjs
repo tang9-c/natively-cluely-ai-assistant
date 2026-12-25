@@ -295,6 +295,11 @@ test('reject wrong objects, changed permissions and unsupported premises',()=>{
 });
 test('address, handoff, withdrawal and shared microphone', () => {
   const select = text => selectRequest({text,speaker:'unknown'}, ['小王']);
+  assert.equal(select('小王请回答，库存是多少？'),null);
+  assert.equal(select('先撤回之前的问题。'),null);
+  assert.equal(select('先撤回之前的问题，开放时间确定了吗？'),'开放时间确定了吗？');
+  assert.equal(select('各位先看这张示意图，出口在哪儿？'),'各位先看这张示意图，出口在哪儿？');
+  assert.equal(select('今天展厅太冷了，能调高温度吗？'),'今天展厅太冷了，能调高温度吗？');
   assert.equal(select('小王，你报一下库存。'), null);
   assert.equal(select('小王先等一下，供应商请回答。'), '供应商请回答。');
   assert.equal(select('上一题不用回答了，交付时间确定了吗？'), '交付时间确定了吗？');

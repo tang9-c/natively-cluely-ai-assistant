@@ -37,7 +37,7 @@ export function endsRequest(text: string): boolean {
 export function afterWithdrawal(text: string): string | undefined {
   const [head, ...tail] = text.trim().split(/(?<=[，,。.!！；;])/u);
   const clause = head.replace(/[，,。.!！；;]$/u, '').trim().replace(/^先(?=把|撤回|收回)/u,'');
-  const withdrawing = /^(?:我(?:们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|[上前]一[条个句问题]|前面)/u.test(clause) ||
+  const withdrawing = /^(?:我(?:们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|[上前]一[条个句问题]|前面|之前)/u.test(clause) ||
     /^(?:把|请把)?(?:刚刚|刚才|前面|[上前]一[句问条题个]|上个问题|那条).{0,30}(?:撤回|撤销|收回|作废|不算|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u.test(clause) ||
     /^(?:别管|不用管|忽略)(?:刚才|前面|上一)(?:那|的)?(?:道|个|条)?(?:问题|提问|题|请求)了?$/u.test(clause);
   if (!withdrawing || /[？?]|怎么|如何|能否|可以吗/u.test(clause)) return undefined;
@@ -49,7 +49,7 @@ export function withdrawalTarget(text: string): string {
   return text.split(/[，,。.!！；;]/u)[0]
     .replace(/^先(?=把|撤回|收回)/u,'')
     .replace(/^(?:把|请把|(?:我(?:们|要|想)?|请)?(?:撤回|收回))/u,'')
-    .replace(/^(?:刚刚|刚才|前面|[上前]一[句条问题个]|上个问题)(?:的|那[个句条一道]|这一)?/u,'')
+    .replace(/^(?:刚刚|刚才|前面|之前|[上前]一[句条问题个]|上个问题)(?:的|那[个句条一道]|这一)?/u,'')
     .replace(/(?:我|我们)?(?:撤回|撤销|收回|作废|不算|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u,'')
     .replace(/^(?:的|那[个句条一]|一)/u,'').trim();
 }
@@ -76,7 +76,7 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
   if (/^“[^”]+”[，, ]*(?:这是|以上是)[^。！？?!]{0,24}(?:原话|台词|开场白)(?:[，,]我(?:在试音|读给大家听听))?[。.]?$/u.test(text)) return null;
 
   const [name, ...rest] = text.split(/[，,：:]/u);
-  const named = name.split(/[、和与]/u).every(n => thirdParties.includes(n.trim()));
+  const named = name.replace(/请回答$/u,'').split(/[、和与]/u).every(n => thirdParties.includes(n.trim()));
   if (named && rest.length) {
     const transfer = rest.join('，').match(/[，。！？?!；;]\s*(?:接下来|然后|再|那)?((?:请|问)?(?:你们|贵司|贵方|供应商).+)$/u);
     if (transfer) return selectRequest({...turn,text:transfer[1]}, thirdParties);
@@ -88,9 +88,11 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
 
   if (endsRequest(text)) return null;
   // Only standalone meeting instructions are ignored. A following question stays actionable.
-  const navigation = text.replace(/^(?:请|麻烦)?(?:我们|大家|各位)?(?:先|再)?/u,'').replace(/[。！!]$/u,'');
+  const navigation = text.replace(/^(?:请|麻烦)?(?:我们|大家|各位)?(?:请|麻烦)?(?:先|再)?/u,'').replace(/[。！!]$/u,'');
   if (/^(?:看|翻到|翻至|切到|跳到|打开)(?:下[一二三]?|上[一二三]?|第[一二三四五六七八九十\d]+)页(?:吧|了)?$/u.test(navigation) ||
-      /^(?:看|看一下|看看|查看|看一看)(?:这张|这份|下面的|屏幕上的)?(?:图表|(?:曲线|折线|柱状)?图|屏幕|幻灯片|投影|表格)(?:吧)?$/u.test(navigation) ||
+      /^(?:看|看一下|看看|查看|看一看)(?:这张|这份|下面的|屏幕上的)?(?:图表|(?:曲线|折线|柱状|示意|流程|平面)?图|屏幕|幻灯片|投影|表格)(?:吧)?$/u.test(navigation) ||
+      /^(?:(?:稍等|等一下|等等)[，,])?(?:我)?把(?:话筒|麦克风)(?:挪|移|调)(?:一下|一点|一会儿)?$/u.test(navigation) ||
+      /^(?:今天|刚才|现在)?(?:这里|屋里|室内|会场|展馆|会议室)(?:里)?(?:有点|有些|挺|很)(?:冷|热|闷)$/u.test(navigation) ||
       /^(?:把)?(?:投影|屏幕)(?:调亮|调暗)(?:一点|一些|一下)?(?:吧)?$/u.test(navigation) ||
       /^(?:暂停|休息)(?:[一二三四五六七八九十\d]+分钟|一下|一会儿)(?:吧)?$/u.test(navigation)) return null;
   if (/^(?:我来|我先|现在|下面)?(?:念|宣读|朗读)(?:一下|一遍)?(?:议程|评分标准|规则|通知)/u.test(text) &&

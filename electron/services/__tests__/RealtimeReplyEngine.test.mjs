@@ -165,6 +165,49 @@ test('an old final is indexed but cannot replace a live request or renew its dea
   engine.stop();
 });
 
+test('late unrelated revisions and named withdrawals keep the current question and its deadline',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal({...turn('彩排在午后。','old'),time:100});
+  for(let i=0;i<7;i++) engine.onFinal({...turn('休息。','h'+i),speaker:'me'});
+  engine.onFinal(turn('仓库能放几箱？','live'));
+  await tick(180);
+  engine.onFinal(turn('先等一下，我把话筒挪一下。'));
+  engine.onFinal(turn('把刚才的彩排取消了。'));
+  await tick(169);
+  assert.equal(requests.length,0);
+  await tick(1);
+  assert.equal(requests.length,1);
+  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'仓库能放几箱？');
+  engine.onFinal({...turn('场地布置完成。','old'),revision:2,time:100,finalizedAt:Date.now()});
+  for(const text of ['把刚才的运费收回。','各位请切到第六页。','各位先看这张示意图。','今天展馆里有点冷。']){
+    engine.onFinal(turn(text));
+    assert.equal(requests[0].opts.abortSignal.aborted,false,text);
+  }
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.equal(engine.ack(events[0].key).question.id,'live');
+  engine.onFinal(turn('先撤回之前的问题。'));
+  assert.equal(events.at(-1).type,'retract');
+  await tick(350);
+  assert.equal(requests.length,1);
+  engine.stop();
+});
+
+test('late revisions to sent evidence still cancel the request',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal({...turn('货架最多放五箱。','old'),time:100,speaker:'me'});
+  engine.onFinal(turn('仓库能放几箱？','live'));
+  await tick(350);
+  assert.match(requests[0].prompt,/五箱/);
+  engine.onFinal({...turn('货架最多放三箱。','old'),revision:2,time:100,speaker:'me'});
+  assert.equal(requests[0].opts.abortSignal.aborted,true);
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(events.length,0);
+  engine.stop();
+});
+
 test('a late revision invalidates a stale answer without triggering a new request',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal(turn('仓库够用吗？','q'));

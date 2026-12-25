@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { afterWithdrawal, matchesWithdrawal, withdrawalTarget, endsRequest, isFiller, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { afterWithdrawal, matchesWithdrawal, withdrawalTarget, endsRequest, isFiller, materialConflict, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
@@ -29,7 +29,7 @@ export class RealtimeReplyEngine {
   private recent: Turn[] = [];
   private version = 0;
   private active?: AbortController;
-  private pending?: { turn: Turn; focus: string };
+  private request?: { turn: Turn; focus: string; prepared?: Prepared };
   private ready = false;
   private stopped = false;
   private speaking = false;
@@ -82,6 +82,16 @@ export class RealtimeReplyEngine {
     return this.withdrawn.has(id) || (this.sourceRevisions.get(id) ?? -1) >= revision;
   }
 
+  // Keep the request's actual inputs until expiry or retraction, including after acknowledgement.
+  private affectsRequest(turn: Turn): boolean {
+    const request = this.request;
+    if (!request) return false;
+    if (request.turn.id === turn.id || request.turn.rawSegmentIds?.includes(turn.id)) return true;
+    if (!request.prepared) return false;
+    return !stillAllowed(request.prepared, this.allowed) ||
+      [...request.prepared.sent.values()].some(source => materialConflict(turn.text, source.text));
+  }
+
   onFinal(turn: Turn): void {
     if (this.stopped || this.withdrawn.has(turn.id) || !turn.text.trim()) return;
     if ((this.sourceRevisions.get(turn.id) ?? -1) > turn.revision) return;
@@ -98,7 +108,9 @@ export class RealtimeReplyEngine {
     const now = Date.now();
     const finalizedAt = Math.min(now, turn.finalizedAt ?? turn.time);
     const deadline = finalizedAt + RealtimeReplyEngine.lifetimeMs;
-    const late = !Number.isFinite(deadline) || deadline <= now ||
+    const revisesOlderTurn = prior && turn.time === prior.time && (prior.finalizedAt ?? prior.time) <
+      this.expiresAt - RealtimeReplyEngine.lifetimeMs;
+    const late = revisesOlderTurn || !Number.isFinite(deadline) || deadline <= now ||
       finalizedAt < this.expiresAt - RealtimeReplyEngine.lifetimeMs;
     const remaining = afterWithdrawal(turn.text);
     if (remaining !== undefined) {
@@ -115,7 +127,7 @@ export class RealtimeReplyEngine {
         this.missing.delete(previous.id);
         this.recent = this.recent.filter(t => t.id !== previous.id);
       }
-      if (!late || revised) this.invalidate();
+      if ((previous && this.affectsRequest(previous)) || (!late && (general || questionOnly))) this.invalidate();
       if (!remaining) {
         this.withdrawn.add(turn.id);
         if (turn.speaker === 'me' && !late) this.onSelfSpeaking(false);
@@ -132,7 +144,7 @@ export class RealtimeReplyEngine {
     }
     // Keep late turns in history. They cannot answer a question that came later.
     if (late) {
-      if (revised) this.invalidate();
+      if (this.affectsRequest(turn)) this.invalidate();
       return;
     }
     if (turn.speaker === 'me') {
@@ -149,11 +161,11 @@ export class RealtimeReplyEngine {
     }
     // A delayed final can update history without displacing an unrelated live question.
     if (deadline <= now + 350) {
-      if (revised) this.invalidate();
+      if (this.affectsRequest(turn)) this.invalidate();
       return;
     }
     this.invalidate();
-    this.pending = {turn:original, focus:q};
+    this.request = {turn:original, focus:q};
     this.expiresAt = deadline;
     this.expiry = setTimeout(() => this.invalidate(),deadline - now);
     this.debounce = setTimeout(() => { this.ready = true; void this.drain(); },350);
@@ -171,12 +183,13 @@ export class RealtimeReplyEngine {
   }
 
   private async drain(): Promise<void> {
-    if (this.active || !this.pending || !this.ready || this.stopped) return;
-    const {turn: original, focus} = this.pending;
+    const request = this.request;
+    if (this.active || !request || !this.ready || this.stopped) return;
+    const {turn: original, focus} = request;
     const indexed = this.index.get(original.id);
     if (!indexed) return;
     const question = {...indexed, text:focus};
-    this.pending = undefined;
+    this.ready = false;
     const controller = new AbortController();
     this.active = controller;
     const {signal} = controller;
@@ -201,6 +214,7 @@ export class RealtimeReplyEngine {
       const remaining = this.expiresAt - Date.now();
       if (this.deps.valid?.() === false || !prepared || remaining <= 0 || !stillAllowed(prepared,this.allowed) ||
           llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
+      request.prepared = prepared;
       const raw = await llm.generateContentStructured(prepared.prompt, {
         requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
         abortSignal:signal,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
@@ -215,7 +229,7 @@ export class RealtimeReplyEngine {
       // No retries or fallback providers for automatic replies.
     } finally {
       this.active = undefined;
-      if (this.ready && this.pending) void this.drain();
+      if (this.ready && this.request) void this.drain();
     }
   }
 
@@ -254,7 +268,7 @@ export class RealtimeReplyEngine {
     this.active?.abort();
     clearTimeout(this.debounce);
     clearTimeout(this.expiry);
-    this.pending = undefined;
+    this.request = undefined;
     this.ready = false;
     const c = this.candidate;
     this.candidate = undefined;
