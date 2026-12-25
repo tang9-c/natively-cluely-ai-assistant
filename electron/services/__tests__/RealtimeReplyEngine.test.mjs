@@ -30,6 +30,68 @@ test('merge, single attempt and ack once',async t=>{
   assert.equal(engine.ack(key),null);
   await tick(3500);assert.equal(events.length,1);engine.stop();assert.equal(events[1].type,'retract');
 });
+test('unrelated navigation does not reset the debounce or replace the in-flight question',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('仓库能放多少箱？'));
+  await tick(200);
+  engine.onFinal(turn('请看下一页。'));
+  await tick(149);
+  assert.equal(requests.length,0);
+  await tick(1);
+  assert.equal(requests.length,1);
+  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'仓库能放多少箱？');
+  engine.onFinal(turn('我们先翻到第三页。'));
+  assert.equal(requests[0].opts.abortSignal.aborted,false);
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.equal(engine.ack(events[0].key).question.text,'仓库能放多少箱？');
+  engine.onFinal(turn('请看下一页，运费怎么算？'));
+  await tick(350);
+  assert.equal(requests.length,2);
+  engine.stop();
+});
+
+test('an old final is indexed but cannot replace a live request or renew its deadline',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('库存够吗？'));
+  await tick(350);
+  engine.onFinal({...turn('仓储价格是多少？'),time:Date.now()-5100});
+  assert.equal(requests[0].opts.abortSignal.aborted,false);
+  assert.ok(engine.index.get('仓储价格是多少？'));
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.ok(engine.ack(events[0].key));
+  engine.onFinal({...turn('还能再放多少？'),time:Date.now()-2750});
+  await tick(350);
+  assert.equal(requests.length,1);
+  const final=Date.now()-900;
+  engine.onFinal({...turn('西仓容量多少？'),time:final-4000,finalizedAt:final});
+  await tick(350);
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].opts.totalTimeoutMs,1750);
+  await tick(1750);
+  assert.ok(requests[1].opts.abortSignal.aborted);
+  requests[1].resolve(answer);
+  await tick(0);
+  assert.equal(events.filter(e=>e.type==='show').length,1);
+  engine.stop();
+});
+
+test('a late revision invalidates a stale answer without triggering a new request',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('仓库够用吗？','q'));
+  await tick(350);
+  engine.onFinal({...turn('仓库够用吗？已经确认了。','q'),revision:2,finalizedAt:Date.now()-3000});
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.deepEqual(events,[]);
+  engine.stop();
+});
+
 test('one pending request, no stale results or retry',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal(turn('一个问题？'));await tick(350);
@@ -385,7 +447,7 @@ test('withdrawal resolves the named topic across paraphrases and preserves a dif
     assert.equal(engine.index.get(original),undefined);
     assert.ok(engine.index.get(other));
   }
-  for(const text of ['别管刚才那道题了。','上一条提问撤销。']){
+  for(const text of ['别管刚才那道题了。','上一条提问撤销。','前一条提问作废。']){
     engine.onFinal(turn('新问题？',text+'q'));
     engine.onFinal(turn(text));
     await tick(350);

@@ -26,6 +26,8 @@ export interface TranscriptSegment {
     diarizationProvider?: 'doubao-auc' | 'qcloud';
     text: string;
     timestamp: number;
+    /** Timestamp of this final or revision, independent of the first fragment's speech time. */
+    finalizedAt?: number;
     final: boolean;
     confidence?: number;
     startTimestampMs?: number;

@@ -772,14 +772,14 @@ export class IntelligenceEngine extends EventEmitter {
         return item ? this.session.recordShownReply(item) : false;
     }
 
-    private routeRealtimeTurn(segment: TranscriptSegment): void {
+    private routeRealtimeTurn(segment: TranscriptSegment, finalizedAt: number): void {
         if (!segment.segmentId || !['interviewer', 'user'].includes(segment.speaker)) return;
         const identity = resolveSpeakerIdentity(segment).identity;
         if (isInternalTranscriptPrompt(segment.text)) return;
         this.realtimeReply?.onFinal({
             id: segment.segmentId, revision: segment.editRevision ?? 0, text: segment.text,
             rawSegmentIds: segment.rawSegmentIds,
-            time: segment.timestamp, speaker: identity === 'numbered' ? 'unknown' : identity,
+            time: segment.timestamp, finalizedAt, speaker: identity === 'numbered' ? 'unknown' : identity,
         });
     }
 
@@ -792,7 +792,8 @@ export class IntelligenceEngine extends EventEmitter {
 
         if (this.realtimeReply) {
             if (segment.final && result) {
-                this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(result.segment));
+                this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(result.segment),
+                    segment.finalizedAt ?? segment.timestamp);
             } else if (!segment.final && resolveSpeakerIdentity(segment).identity === 'me') {
                 this.realtimeReply.onSelfSpeaking(true);
             }
@@ -843,7 +844,7 @@ export class IntelligenceEngine extends EventEmitter {
 
         if (this.realtimeReply) {
             this.realtimeReply.invalidate();
-            this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(segment));
+            this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(segment), Date.now());
             return;
         }
         if (action === 'force_not_me') {

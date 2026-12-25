@@ -2410,7 +2410,7 @@ test('R2 ignores internal prompts and repeated source revisions, preserving the 
   t.after(()=>engine.realtimeReply.stop());
   const original={speaker:'interviewer',segmentId:'one',timestamp:10000,editRevision:0,final:true,
     text:'上一题不用回答了，运费是多少？'};
-  const deliver=segment=>engine.handleTranscript({...segment});
+  const deliver=segment=>engine.handleTranscript({...segment,finalizedAt:Date.now()});
   const wait=()=>new Promise(resolve=>setTimeout(resolve,420));
   const reply=JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:'运费尚未确认。',sourceIds:[]});
   helper.structuredResponses.push(reply,reply);

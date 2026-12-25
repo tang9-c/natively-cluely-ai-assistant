@@ -62,7 +62,7 @@ async function run(){
   manager.engine.runSkillWatcher=async()=>{};
   manager.session.sessionStartTime=Date.now()-60000;
   let time=manager.session.sessionStartTime;
-  const turn=text=>manager.handleTranscript({speaker:'interviewer',text,final:true,timestamp:time+=5000});
+  const turn=text=>manager.handleTranscript({speaker:'interviewer',text,final:true,timestamp:time+=5000,finalizedAt:Date.now()});
   const appState={getIntelligenceManager:()=>manager,getWindowHelper:()=>helper,getIsMeetingActive:()=>true,
     isQuitting:()=>true,getOverlayMousePassthrough:()=>false,settingsWindowHelper:{reposition(){}}};
   // Run the real WindowHelper with only its asset directory redirected to a temporary test page.
@@ -151,7 +151,7 @@ async function run(){
   assert.equal(await js('document.querySelector("[role=status]")===null'),true);
   manager.setDynamicActionContext({sessionId:'rotated',modeId:'b',modeTemplateType:'sales'});
   const original={speaker:'interviewer',segmentId:'r2-replay',editRevision:0,
-    text:'现场停机风险太大。',final:true,timestamp:time+=5000};
+    text:'现场停机风险太大。',final:true,timestamp:time+=5000,finalizedAt:Date.now()};
   manager.handleTranscript({...original});
   await until(()=>history().length===2,'second painted ack');
   assert.equal(legacy,1);
@@ -162,7 +162,7 @@ async function run(){
   await sleep(450);
   assert.equal(calls,4);
   assert.equal(history().length,2);
-  const revised={...original,editRevision:1,text:'现场停机风险太大，夜间可以操作吗？'};
+  const revised={...original,editRevision:1,finalizedAt:Date.now(),text:'现场停机风险太大，夜间可以操作吗？'};
   manager.handleTranscript({...revised});
   await until(()=>history().length===3,'revised painted ack');
   turn('回退前尚未发送。');

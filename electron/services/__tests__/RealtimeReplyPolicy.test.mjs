@@ -3,6 +3,46 @@ import assert from 'node:assert/strict';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
 
+test('a proposed deal, a suspended capability or an adjacent attribute cannot establish an answer',()=>{
+  const check=(q,reply,other,speaker='other',kind='transcript')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']
+  }),new Map([['q',{text:q}],['s1',{text:reply,kind,speaker,id:'a'}],
+    ...(other?[['s2',{text:other,kind,id:'b'}]]:[])]));
+  for(const [question,text] of [
+    ['首笔尾款按月结算，咱们就这么办吧？','首笔尾款按月结算。'],
+    ['返程车票由贵方买单，您能给个说法吗？','返程车票由贵方买单。'],
+    ['你们买单仓储费吗？','仓储费一律由我们买单。'],
+    ['下月起费用按季度付，您看能不能这么定？','下月起费用按季度付。'],
+    ['香樟厅的座位有几排？','香樟厅的座位有五十个。'],
+    ['银杏厅的座位有几排？','香樟厅的座位有五十个。'],
+    ['松林馆的展位费含税吗？','松林馆的展位费是三千元。'],
+    ['南区的储罐容量有多大？','北区的储罐容量为八吨。'],
+    ['乙队的报名时间是周几？','甲队的报名时间是周四。']
+  ]) assert.equal(check(question,text),null,question);
+  assert.ok(check('首笔尾款按月结算，咱们就这么办吧？','我方已批准首笔尾款按月结算。',null,'me'));
+  assert.ok(check('松林馆的展位费含税吗？','松林馆的展位费不含税。'));
+  assert.ok(check('甲队的报名时间是周几？','甲队的报名时间是周四。'));
+  assert.ok(check('红队的考核时间在哪天？','红队的考核时间是周三。'));
+  assert.equal(check('蓝队的考核时间在哪天？','红队的考核时间是周三。'),null);
+  assert.ok(check('东仓支持上门提货吗？','东仓支持上门提货。','西仓已停止上门提货。','me'));
+  assert.equal(check('东仓支持上门提货吗？','东仓支持上门提货。','东仓已停止上门提货。','me'),null);
+  assert.equal(check('东仓明天能上门提货吗？','东仓支持上门提货。',null,'me'),null);
+  assert.equal(check('东仓支持上门提货吗？','东仓支持上门提货。'),null);
+  assert.equal(check('东仓支持免费上门吗？','东仓支持免费上门。',null,'me'),null);
+  assert.equal(check('东仓支持全额退款吗？','东仓支持全额退款。',null,'me'),null);
+  assert.equal(check('东仓支持赔付损失吗？','东仓支持赔付损失。',null,'me'),null);
+  assert.ok(check('香樟厅的座位有几排？','香樟厅的座位有五排。'));
+  for(const kind of ['transcript','reference_files']){
+    assert.equal(check('冷库允许分批提货吗？','冷库允许分批提货。','冷库已暂停分批提货。','me',kind),null);
+    assert.equal(check('东园支持现场售票吗？','东园支持现场售票。','东园不再提供现场售票。','me',kind),null);
+    assert.ok(check('东园支持现场售票吗？','东园支持现场售票。','西园不再提供现场售票。','me',kind));
+  }
+  assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',
+    reply:'缺货以后能换其他颜色吗？',sourceIds:[]}),new Map()),null);
+  assert.ok(parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',
+    reply:'哪些颜色可以作为备选？',sourceIds:[]}),new Map()));
+});
+
 test('decision requests need matching approval, even when the offer is an exact quote',()=>{
   const check=(question,text,speaker='other',kind='transcript')=>parseReply(JSON.stringify({
     shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s1']
@@ -67,6 +107,9 @@ test('address, handoff, withdrawal and shared microphone', () => {
   assert.equal(select('找到了，不用回答了。'),null);
   assert.equal(select('撤回刚才的价格。'),null);
   assert.equal(select('撤回上一个问题，运费多少？'),'运费多少？');
+  assert.equal(select('前一条提问作废。'),null);
+  assert.equal(select('前一条提问作废，展期多久？'),'展期多久？');
+  assert.equal(select('前一条提问可以作废吗？'),'前一条提问可以作废吗？');
   assert.equal(select('怎么撤回申请？'),'怎么撤回申请？');
 });
 test('references cannot authorize a new commitment', () => {

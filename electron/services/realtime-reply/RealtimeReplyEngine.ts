@@ -135,10 +135,17 @@ export class RealtimeReplyEngine {
       if (revised || endsRequest(turn.text.trim()) || /撤回|不用|先别|跳过|找到了/u.test(turn.text)) this.invalidate();
       return;
     }
+    // A delayed final can update history without displacing an unrelated live question.
+    const now = Date.now();
+    const deadline = Math.min(now, turn.finalizedAt ?? turn.time) + 3000;
+    if (!Number.isFinite(deadline) || deadline <= now + 350) {
+      if (revised) this.invalidate();
+      return;
+    }
     this.invalidate();
     this.pending = {turn:original, focus:q};
-    this.expiresAt = Date.now() + 3000;
-    this.expiry = setTimeout(() => this.invalidate(),3000);
+    this.expiresAt = deadline;
+    this.expiry = setTimeout(() => this.invalidate(),deadline - now);
     this.debounce = setTimeout(() => { this.ready = true; void this.drain(); },350);
   }
 
