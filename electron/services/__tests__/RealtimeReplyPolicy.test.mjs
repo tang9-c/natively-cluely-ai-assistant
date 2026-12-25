@@ -3,6 +3,47 @@ import assert from 'node:assert/strict';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
 
+test('a complete quote can answer the same decision, schedule or measurement in question form',()=>{
+  const check=(question,text,later,reply=text)=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']
+  }),new Map([['q',{text:question}],['s1',{kind:'transcript',speaker:'me',text}],
+    ...(later?[['s2',{kind:'transcript',speaker:'me',text:later}]]:[])]));
+  const cases=[
+    ['拆掉隔断墙的提案获批了吗？','美术馆否决了拆掉隔断墙的提案。',
+      '另一面墙的提案获批了吗？','美术馆批准了拆掉隔断墙的提案。'],
+    ['木工坊现在用多少目的砂纸？','木工坊的砂纸换成了四百目。',
+      '木工坊现在用多少目的滤网？','木工坊的砂纸换成了八百目。'],
+    ['合唱排练现在安排在什么时候？','合唱排练挪到了周五傍晚。',
+      '舞蹈排练现在安排在什么时候？','合唱排练改到了周六上午。'],
+    ['赛后还安排抽奖吗？','组委会取消了赛后的抽奖环节。',
+      '赛前还安排抽奖吗？','组委会恢复了赛后的抽奖环节。'],
+    ['琥珀系列现在要多少积分才能换购？','琥珀系列的换购门槛降到两百积分。',
+      '琥珀系列现在要多少积分才能兑换？','琥珀系列的换购门槛升到三百积分。']
+  ];
+  for(const [q,text,other,update] of cases){
+    assert.equal(check(q,text)?.reply,text,q);
+    assert.equal(check(other,text),null,other);
+    assert.equal(check(q,text,update),null,update);
+    assert.equal(check(q,text,undefined,update),null,update);
+    assert.equal(check(q,text,'撤回上一条。'),null,q);
+  }
+  for(const [q,text] of [
+    ['拆掉隔断墙的提案获批了吗？','美术馆还没否决拆掉隔断墙的提案。'],
+    ['拆掉隔断墙的提案获批了吗？','如果美术馆否决了拆掉隔断墙的提案。'],
+    ['拆掉隔断墙的提案获批了吗？','美术馆批准了拆掉隔断墙的提案。'],
+    ['赛后还安排抽奖吗？','组委会取消了赛后的抽奖环节报名。'],
+    ['赛后还安排抽奖吗？','组委会可能取消赛后的抽奖环节。'],
+    ['木工坊现在用多少目的砂纸？','木工坊的砂纸换成了四百张。'],
+    ['木工坊现在用多少目的砂纸？','木工坊的砂纸计划换成四百目。'],
+    ['合唱排练现在安排在什么时候？','合唱排练预计挪到周五傍晚。'],
+    ['合唱排练现在安排在什么时候？','合唱排练挪到了周五傍晚，如果没有下雨。'],
+    ['琥珀系列现在要多少积分才能换购？','琥珀系列的换购门槛降到两百元。'],
+    ['琥珀系列现在要多少积分才能换购？','琥珀系列的换购门槛降到两百积分，仅限会员。'],
+    ['琥珀系列现在要多少积分才能换购？','琥珀系列的换购门槛预计降到两百积分。'],
+    ['能保证合唱排练现在安排在什么时候吗？','合唱排练挪到了周五傍晚。']
+  ]) assert.equal(check(q,text),null,text);
+});
+
 test('a decision suffix, superseded fact or partial field match cannot authorize a reply',()=>{
   const check=(q,reply,other,speaker='other',kind='transcript')=>parseReply(JSON.stringify({
     shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']

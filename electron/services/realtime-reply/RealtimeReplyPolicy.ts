@@ -147,12 +147,29 @@ export function materialConflict(text: string, earlier: string): boolean {
 
 export function explicitField(text: string) {
   if (/[？?]|是否|可能|预计|如果|建议/u.test(text)) return null;
+  // Keep the same field key for question matching, retrieval and later corrections.
+  const measurement = text.match(/^([^，。；]+?)(?:换成|改成|改为|降到|升到|调到|调整为|是|为)了?([\d零一二三四五六七八九十百千万两]+(?:目|积分))[。.]?$/u);
+  if (measurement) return measurement;
+  const schedule = text.match(/^([^，。；]+?)(?:挪到|改到|移到|安排在|定在)了?((?:周[一二三四五六日天]|[\d一二三四五六七八九十]+月[\d一二三四五六七八九十]+[日号])(?:上午|下午|傍晚|晚上|早上|中午)?)[。.]?$/u);
+  if (schedule) return schedule;
   return text.match(/^([^，。；]*?(?:报价|单价|总价|库存|数量|交期|交货日期|交付日期|上限|时长|期限|周期|运行期|展期|有效期|保修期|租金|运费|押金|保管费|搬运费|容量|费率|价格|年费|月费|费用|时间|寿命|金额|费))(?:原定|原来|现在|目前)?(?:是|为|改为|调整为|缩短至|延长至|变为|降至|升至|压缩到|缩短到|延长到|调整到)?([^，。；]+)[。.]?$/u);
 }
 
 // A quoted action can itself be a promise, even when the question ends in “行吗”.
 const action = /赠送|加送|接送|派车|多配|接站|垫付|推迟|延后|延期付款|驻场|增派|派驻|替换|搬运|减半|减免|打对折|承担|补齐|延长质保|退款|退费|赔偿|赔付|降价|打折|免单|免收|包邮|无偿|免费|交付|送货|上门|修复|安装|补发|寄出|发货|协调|反馈|保证|承诺|答应|拍板|一定会/u;
 const refusal = /^(?:我方|我们)?(?:拒绝|否决|禁止|不支持|不允许|不能|未批准)[^，,。；;！？]+[。.]?$/u;
+
+function decisionOutcome(text: string) {
+  // Only a complete, unqualified result can answer a question about this exact item.
+  if (/[，。；！？,;?]|未|没|不|尚|如果|可能|预计|计划|建议|拟|希望|考虑|准备|待|传闻/u.test(text)) return null;
+  const result = text.match(/^(?:[^，。；]{1,20}?)(否决|驳回|批准|取消|恢复)了?(.+)$/u);
+  if (!result) return null;
+  const [,verb,item] = result;
+  if (verb === '取消' || verb === '恢复') {
+    return {item:item.replace(/的/gu,'').replace(/环节$/u,''),status:verb};
+  }
+  return {item,status:verb === '批准' ? '批准' : '否决'};
+}
 
 function matchesQuestion(question: string | undefined, source: Source): boolean {
   const text = source.text;
@@ -190,9 +207,21 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
       !!requested && approval[1] === requested;
   }
   if (!question) return true;
+  const outcome = decisionOutcome(text.replace(/[。.]$/u,''));
+  const proposalStatus = q.match(/^(.+?(?:提案|议案|申请))(?:是否)?获批了?$/u);
+  if (proposalStatus && outcome?.status === '否决') return outcome.item === proposalStatus[1];
+  const event = q.match(/^(.+?)还安排(.+)$/u);
+  if (event && outcome?.status === '取消') return outcome.item === event[1]+event[2];
   const scope = q.match(/^(.+?(?:项目|版本?|环境|订单|客户|合同|型号|系列|门店|园区)|[甲乙丙丁]单)/u)?.[0];
   if (scope && !text.startsWith(scope) && !text.startsWith('更正，'+scope)) return false;
   const topic = q.slice(scope?.length ?? 0);
+  const field = explicitField(text);
+  const measurement = q.match(/^(.+?)(?:现在|目前)?用多少目的(.+)$/u);
+  if (measurement) return field?.[1] === measurement[1]+'的'+measurement[2] && field[2].endsWith('目');
+  const threshold = q.match(/^(.+?)(?:现在|目前)?要多少积分才能(.+)$/u);
+  if (threshold) return field?.[1] === threshold[1]+'的'+threshold[2]+'门槛' && field[2].endsWith('积分');
+  const schedule = q.match(/^(.+?)(?:现在|目前)?安排在什么时候$/u);
+  if (schedule) return field?.[1] === schedule[1] && /^(?:周[一二三四五六日天]|\d+月)/u.test(field[2]);
   // For a decision about a named field, the complete subject and attribute must match.
   const decision = topic.match(/^(.+?)(?:现在|目前|已经|是否|已|还)*(?:定|确定|确认|敲定)(?:了)?$/u);
   if (decision) {
@@ -246,6 +275,8 @@ export function oppositeFacts(a: string, b: string): boolean {
     .replace(/禁止|不得|不能/u, '不允许').replace(/可以|接受/u,'允许').replace(/关闭$/u,'不开放')
     .replace(/无人/u,'不有人');
   const left = normalize(a), right = normalize(b);
+  const first = decisionOutcome(left), second = decisionOutcome(right);
+  if (first && second && first.item === second.item && first.status !== second.status) return true;
   const suspended = (full: string, stopped: string) => {
     const state = stopped.match(/^(.+?)(?:已经|已)?(?:暂停|停止|停用|取消|不(?:允许|提供|支持))(.+?)(?:功能)?$/u);
     const capability = full.match(/^(.+?)(?:允许|支持|提供)(.+)$/u);
