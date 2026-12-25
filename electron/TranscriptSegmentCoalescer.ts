@@ -133,7 +133,7 @@ function segmentStartMs(segment: CoalescableTranscriptSegment): number {
     return segment.startTimestampMs ?? segment.timestamp;
 }
 
-function joinTranscriptText(a: string, b: string): string {
+export function joinTranscriptText(a: string, b: string): string {
     const left = normalizeText(a);
     const right = normalizeText(b);
     if (!left) return right;

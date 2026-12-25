@@ -8,7 +8,7 @@ import type { DynamicAction } from './services/dynamic-actions/DynamicAction';
 
 import { RecapLLM } from './llm';
 import { isVerboseLogging } from './verboseLog';
-import { TranscriptSegmentCoalescer } from './TranscriptSegmentCoalescer';
+import { TranscriptSegmentCoalescer, joinTranscriptText } from './TranscriptSegmentCoalescer';
 import type { SpeakerVerificationMetadata } from './services/speaker/speakerVerificationTypes';
 import type { TranscriptEmotionDegree, TranscriptEmotionSource } from '../shared/senseVoiceEmotion';
 import { speakerIdentityPromptLabel, resolveSpeakerIdentity, SPEAKER_ATTRIBUTION_RULES } from '../shared/speakerIdentity';
@@ -105,6 +105,8 @@ export class SessionTracker {
     private fullTranscript: TranscriptSegment[] = [];
     // Meeting lifetime, including compacted turns and aliases of merged finals.
     private readonly finalRevisions = new Map<string, number>();
+    // Only merged turns need constituent text to apply a later raw-fragment revision.
+    private readonly mergedParts = new Map<string, Map<string, string>>();
     private fullUsage: any[] = []; // UsageInteraction
     private readonly shownReplies = new Map<string, NonNullable<Meeting['usage']>[number]>();
     private shownCards = new Map<string, {
@@ -308,21 +310,33 @@ export class SessionTracker {
             speakerIdentityCorrection: segment.speakerIdentityCorrection,
         };
         if (known !== undefined) {
-            // A revision replaces the canonical row in place. Historical replies retain their original text.
-            const index = this.fullTranscript.findIndex(item => item.segmentId === incomingSegmentKey);
-            const contextIndex = this.contextItems.findIndex(item => item.segmentId === incomingSegmentKey);
-            if (index >= 0) {
-                const previous = this.fullTranscript[index];
-                if (revision <= (previous.editRevision ?? 0)) return null;
+            const canonicalId = this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
+            const index = this.fullTranscript.findIndex(item => item.segmentId === canonicalId);
+            const contextIndex = this.contextItems.findIndex(item => item.segmentId === canonicalId);
+            const previous = this.fullTranscript[index];
+            const parts = this.mergedParts.get(canonicalId);
+            if (parts && previous) {
+                if (!parts.has(incomingSegmentKey)) return null;
+                parts.set(incomingSegmentKey, text);
+                segment = {
+                    ...previous,
+                    text: [...parts.values()].reduce(joinTranscriptText),
+                    editRevision: (previous.editRevision ?? 0) + 1,
+                };
+            } else if (previous) {
+                segment.segmentId = canonicalId;
+                segment.editRevision = Math.max(revision, (previous.editRevision ?? 0) + 1);
                 segment.rawSegmentIds ??= previous.rawSegmentIds;
                 segment.speakerIdentityCorrection ??= previous.speakerIdentityCorrection;
-                this.fullTranscript[index] = segment;
-            } else if (!isInternalTranscriptPrompt(text)) {
-                // A newer revision of a compacted turn must remain available for persistence.
-                this.fullTranscript.push(segment);
+            } else if (canonicalId !== incomingSegmentKey || isInternalTranscriptPrompt(text)) {
+                return null;
             }
+            if (index >= 0) this.fullTranscript[index] = segment;
+            else this.fullTranscript.push(segment);
             if (contextIndex >= 0) {
-                this.contextItems[contextIndex] = {...contextItem,rawSegmentIds:segment.rawSegmentIds,
+                this.contextItems[contextIndex] = {...contextItem, segmentId:canonicalId,
+                    text:segment.text, timestamp:segment.timestamp, rawSegmentIds:segment.rawSegmentIds,
+                    coalescedFromCount:segment.coalescedFromCount,
                     speakerIdentityCorrection:segment.speakerIdentityCorrection};
             }
             return {role, segment};
@@ -350,9 +364,19 @@ export class SessionTracker {
         if (!isInternalPrompt) {
             const previous = this.fullTranscript[this.fullTranscript.length - 1];
             const previousSegmentKey = previous ? SessionTracker.speakerVerificationSegmentKey(previous) : null;
-            const merged = this.transcriptCoalescer.tryMerge(previous, segment);
+            const parts = previous?.segmentId ? this.mergedParts.get(previous.segmentId) : undefined;
+            // Automatic merge revisions must not stop a third contiguous raw fragment.
+            const mergeBase = previous && parts && previous.editRevision === parts.size - 1
+                ? {...previous, editRevision: 0} : previous;
+            const merged = this.transcriptCoalescer.tryMerge(mergeBase, segment);
             if (merged.merged) {
                 const mergedSegment = merged.segment;
+                if (previous?.segmentId) {
+                    const fragments = parts ?? new Map([[previous.segmentId, previous.text]]);
+                    fragments.set(incomingSegmentKey, text);
+                    this.mergedParts.set(previous.segmentId, fragments);
+                    mergedSegment.editRevision = (previous.editRevision ?? 0) + 1;
+                }
                 const mergedSegmentKey = SessionTracker.speakerVerificationSegmentKey(mergedSegment);
                 this.remapSpeakerVerificationOverrideKey(previousSegmentKey, mergedSegmentKey);
                 this.remapSpeakerVerificationOverrideKey(incomingSegmentKey, mergedSegmentKey);
@@ -589,7 +613,6 @@ export class SessionTracker {
             if (segmentKey !== targetKey) return;
             if ('final' in segment) {
                 segment.editRevision = (segment.editRevision ?? 0) + 1;
-                if (segment.segmentId) this.finalRevisions.set(segment.segmentId, segment.editRevision);
             }
             if (correction) {
                 segment.speakerIdentityCorrection = correction;
@@ -856,6 +879,7 @@ export class SessionTracker {
         this.contextItems = [];
         this.fullTranscript = [];
         this.finalRevisions.clear();
+        this.mergedParts.clear();
         this.fullUsage = [];
         this.shownCards.clear();
         this.shownReplies.clear();
@@ -973,6 +997,9 @@ export class SessionTracker {
             }
 
             // Evict ONLY the exact 500 oldest entries that we just summarized
+            for (const item of oldEntries) {
+                if (item.segmentId) this.mergedParts.delete(item.segmentId);
+            }
             this.fullTranscript = this.fullTranscript.slice(summarizeCount);
         } finally {
             this.isCompacting = false;

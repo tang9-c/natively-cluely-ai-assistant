@@ -52,3 +52,34 @@ test('deduplication survives merged aliases and history compaction',async()=>{
   assert.equal(tracker.handleTranscript({...next}),null);
   assert.equal(tracker.getFullTranscript().length,1301);
 });
+
+test('merged questions get distinct revisions and edits to their aliases replace only that part',()=>{
+  const tracker=new SessionTracker();
+  const start=Date.now()-5000;
+  const send=(id,text,time,editRevision=0)=>tracker.handleTranscript({
+    segmentId:id,text,timestamp:start+time,editRevision,final:true,speaker:'interviewer'
+  });
+  const first=send('a','培训名单',1000).segment;
+  const second=send('b','什么时候',1200).segment;
+  const third=send('c','可以公布？',1400).segment;
+  assert.equal(first.editRevision,0);
+  assert.equal(second.editRevision,1);
+  assert.equal(third.editRevision,2);
+  assert.equal(third.text,'培训名单什么时候可以公布？');
+  const edited=send('b','最迟哪天',1200,1).segment;
+  assert.equal(edited.segmentId,'a');
+  assert.equal(edited.editRevision,3);
+  assert.equal(edited.text,'培训名单最迟哪天可以公布？');
+  assert.equal(send('b','什么时候',1200),null);
+  assert.equal(send('b','最迟哪天',1200,1),null);
+  assert.equal(tracker.getFullTranscript().length,1);
+  assert.equal(tracker.getContext(60)[0].text,edited.text);
+  assert.ok(tracker.setSpeakerVerificationOverride({segmentId:'b',action:'force_me',sessionGeneration:tracker.getSessionGeneration()}));
+  assert.equal(tracker.getFullTranscript()[0].editRevision,4);
+  assert.equal(tracker.getFullTranscript()[0].speakerIdentityCorrection.identity,'me');
+  assert.equal(tracker.getFullTranscript()[0].rawSegmentIds.length,3);
+  const corrected=send('a','参展名单',1000,1).segment;
+  assert.equal(corrected.text,'参展名单最迟哪天可以公布？');
+  assert.equal(corrected.editRevision,5);
+  assert.equal(tracker.getFullTranscript().length,1);
+});
