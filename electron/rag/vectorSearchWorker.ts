@@ -24,7 +24,6 @@ interface NativeVecSearchChunksMessage {
     spaceKey?: string;  // active embedding space — filters m.embedding_space (NOT provider name)
     limit: number;
     minSimilarity: number;
-    fetchMultiplier: number;
 }
 
 interface NativeVecSearchSummariesMessage {
@@ -147,6 +146,32 @@ function getDb(dbPath: string, extPath: string): Database.Database {
     return db;
 }
 
+// Limit nearest neighbours to the eligible rows. A missing index entry can hide
+// the best match even when the index returns a full page of other results.
+function scopedNeighbors(db: Database.Database, message: NativeVecSearchChunksMessage | NativeVecSearchSummariesMessage) {
+    const { dim, spaceKey, queryBlob, limit } = message;
+    const chunks = message.type === 'nativeVecSearch';
+    const table = chunks ? 'chunks' : 'chunk_summaries';
+    const key = chunks ? 'chunk_id' : 'summary_id';
+    const index = chunks ? `vec_chunks_${dim}` : `vec_summaries_${dim}`;
+    const meetingId = chunks ? message.meetingId : undefined;
+    const eligible = `
+        SELECT r.id FROM ${table} r JOIN meetings m ON m.id = r.meeting_id
+        WHERE m.embedding_space = ? AND length(r.embedding) = ?
+        ${meetingId ? 'AND r.meeting_id = ?' : ''}
+    `;
+    const args = [spaceKey, dim * 4, ...(meetingId ? [meetingId] : [])];
+    const missing = db.prepare(`
+        SELECT 1 FROM (${eligible} EXCEPT SELECT ${key} FROM ${index}) LIMIT 1
+    `).get(...args);
+    if (missing) return null;
+    return db.prepare(`
+        SELECT ${key}, distance FROM ${index}
+        WHERE embedding MATCH ? AND ${key} IN (${eligible})
+        ORDER BY distance LIMIT ?
+    `).all(queryBlob, ...args, limit) as any[];
+}
+
 parentPort.on('message', (message: WorkerMessage) => {
     try {
         switch (message.type) {
@@ -225,7 +250,7 @@ parentPort.on('message', (message: WorkerMessage) => {
             }
 
             case 'nativeVecSearch': {
-                const { requestId, dbPath, extPath, queryBlob, dim, meetingId, spaceKey, limit, minSimilarity, fetchMultiplier } = message;
+                const { requestId, dbPath, extPath, dim, meetingId, spaceKey, limit, minSimilarity } = message;
                 // P1-4: validate dim is a positive integer before interpolating into the table name.
                 // This worker runs in a separate thread and receives messages from the main process,
                 // so it operates at a trust boundary — the value must be validated here independently.
@@ -234,15 +259,8 @@ parentPort.on('message', (message: WorkerMessage) => {
                     break;
                 }
                 const db = getDb(dbPath, extPath);
-                const fetchLimit = (meetingId || spaceKey) ? limit * fetchMultiplier : limit;
-                const vecTable = `vec_chunks_${dim}`;
-
-                const vecRows = db.prepare(`
-                    SELECT chunk_id, distance FROM ${vecTable}
-                    WHERE embedding MATCH ? ORDER BY distance LIMIT ?
-                `).all(queryBlob, fetchLimit) as any[];
-
-                if (vecRows.length === 0) { parentPort!.postMessage({ type: 'result', requestId, data: [] }); break; }
+                const vecRows = scopedNeighbors(db, message);
+                if (!vecRows?.length) { parentPort!.postMessage({ type: 'result', requestId, data: vecRows }); break; }
 
                 const chunkIds = vecRows.map((r: any) => r.chunk_id);
                 const ph = chunkIds.map(() => '?').join(',');
@@ -287,22 +305,15 @@ parentPort.on('message', (message: WorkerMessage) => {
             }
 
             case 'nativeVecSearchSummaries': {
-                const { requestId, dbPath, extPath, queryBlob, dim, spaceKey, limit } = message;
+                const { requestId, dbPath, extPath, dim, spaceKey, limit } = message;
                 // P1-4: same integer validation as nativeVecSearch — worker trust boundary.
                 if (!Number.isInteger(dim) || dim <= 0 || dim > 65536) {
                     parentPort!.postMessage({ type: 'error', requestId, error: `Invalid embedding dimension: ${dim}` });
                     break;
                 }
                 const db = getDb(dbPath, extPath);
-                const fetchLimit = spaceKey ? limit * 4 : limit;
-                const vecTable = `vec_summaries_${dim}`;
-
-                const vecRows = db.prepare(`
-                    SELECT summary_id, distance FROM ${vecTable}
-                    WHERE embedding MATCH ? ORDER BY distance LIMIT ?
-                `).all(queryBlob, fetchLimit) as any[];
-
-                if (vecRows.length === 0) { parentPort!.postMessage({ type: 'result', requestId, data: [] }); break; }
+                const vecRows = scopedNeighbors(db, message);
+                if (!vecRows?.length) { parentPort!.postMessage({ type: 'result', requestId, data: vecRows }); break; }
 
                 const ids = vecRows.map((r: any) => r.summary_id);
                 const ph = ids.map(() => '?').join(',');

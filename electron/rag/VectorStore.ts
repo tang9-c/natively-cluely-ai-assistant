@@ -53,8 +53,7 @@ function stableNegativeId(value: string): number {
 /**
  * VectorStore - SQLite-backed vector storage
  * 
- * Uses sqlite-vec extension for native vector similarity search (O(1) per query via ANN).
- * Falls back to pure JS cosine similarity if sqlite-vec is unavailable.
+ * Uses sqlite-vec for native vector search and JS cosine similarity for missing indexes.
  */
 export class VectorStore {
     private db: Database.Database;
@@ -572,7 +571,7 @@ export class VectorStore {
         const queryBlob = this.embeddingToBlob(queryEmbedding);
         const dim = queryEmbedding.length;
         try {
-            return await this.postToWorker<ScoredChunk[]>({
+            const matches = await this.postToWorker<ScoredChunk[] | null>({
                 type: 'nativeVecSearch',
                 dbPath: this.dbPath,
                 extPath: this.extPath,
@@ -581,13 +580,13 @@ export class VectorStore {
                 meetingId,
                 spaceKey,
                 limit,
-                minSimilarity,
-                fetchMultiplier: 4
+                minSimilarity
             });
+            if (matches) return matches;
         } catch (e) {
             console.error('[VectorStore] Native vec search (worker) failed, falling back to JS:', e);
-            return this.searchSimilarJSWorker(queryEmbedding, meetingId, limit, minSimilarity, spaceKey);
         }
+        return this.searchSimilarJSWorker(queryEmbedding, meetingId, limit, minSimilarity, spaceKey);
     }
 
     /**
@@ -890,7 +889,7 @@ export class VectorStore {
         const queryBlob = this.embeddingToBlob(queryEmbedding);
         const dim = queryEmbedding.length;
         try {
-            return await this.postToWorker<{ meetingId: string; summaryText: string; similarity: number }[]>({
+            const matches = await this.postToWorker<{ meetingId: string; summaryText: string; similarity: number }[] | null>({
                 type: 'nativeVecSearchSummaries',
                 dbPath: this.dbPath,
                 extPath: this.extPath,
@@ -899,10 +898,11 @@ export class VectorStore {
                 spaceKey,
                 limit
             });
+            if (matches) return matches;
         } catch (e) {
             console.error('[VectorStore] Native summary search (worker) failed, falling back to JS:', e);
-            return this.searchSummariesJSWorker(queryEmbedding, limit, spaceKey);
         }
+        return this.searchSummariesJSWorker(queryEmbedding, limit, spaceKey);
     }
 
     /**
