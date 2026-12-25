@@ -48,12 +48,13 @@ function sourceKeys(sources) {
     if (!source || !nonempty(source.id) || source.authorized === false || source.revoked === true ||
         source.current === false || source.superseded === true || source.approvalCurrent === false ||
         !['transcript','reference_files'].includes(source.kind) || !Number.isSafeInteger(source.revision) ||
-        source.revision < 0 || (source.chunkIndex !== undefined &&
+        source.revision < 0 || (source.kind === 'transcript' && source.chunkIndex !== undefined) ||
+        (source.chunkIndex !== undefined &&
         (!Number.isSafeInteger(source.chunkIndex) || source.chunkIndex < 0))) return null;
     const identity = JSON.stringify([source.kind,source.id]);
     if (revisions.has(identity) && revisions.get(identity) !== source.revision) return null;
     revisions.set(identity, source.revision);
-    keys.add(JSON.stringify([identity,source.chunkIndex]));
+    keys.add(JSON.stringify([identity,source.revision,source.chunkIndex]));
   }
   return keys.size === sources.length ? [...keys] : null;
 }
@@ -90,12 +91,14 @@ function reconcile(rows,evidence,failures) {
   }
   if (registrationDigest(manifest) !== evidence.registrationDigest) failures.add('registration');
   const registered = new Map(), scenes = new Map(), families = new Map(), paired = new Map(), inputs = new Map();
+  const meetings = new Map();
   for (const entry of manifest) {
     const key = decisionKey(entry);
     const q = entry.question;
     const input = JSON.stringify([q?.text,q?.revision,entry.contextDigest]);
-    const content = JSON.stringify([nonempty(q?.text) ? q.text.trim() : null,entry.contextDigest]);
-    if (!nonempty(q?.text) || !nonempty(q?.id) || !Number.isSafeInteger(q.revision) || q.revision < 0 ||
+    const normalized = nonempty(q?.text) ? q.text.trim().replace(/[？?。！!]+$/u,'') : '';
+    const content = JSON.stringify([normalized,entry.contextDigest]);
+    if (!normalized || !nonempty(q?.id) || !Number.isSafeInteger(q.revision) || q.revision < 0 ||
         !nonempty(entry.contextDigest) || (paired.has(entry.family) && paired.get(entry.family) !== input) ||
         (inputs.has(content) && inputs.get(content) !== entry.family)) {
       failures.add('registration');
@@ -103,7 +106,9 @@ function reconcile(rows,evidence,failures) {
     paired.set(entry.family,input);
     inputs.set(content,entry.family);
     if (!nonempty(entry.sceneId) || !nonempty(entry.meetingId) || registered.has(key) ||
+        (meetings.has(entry.meetingId) && meetings.get(entry.meetingId) !== entry.family) ||
         (scenes.has(entry.sceneId) && scenes.get(entry.sceneId) !== entry.family)) failures.add('registration');
+    meetings.set(entry.meetingId,entry.family);
     if (families.has(entry.family) && families.get(entry.family) !== entry.sceneId) failures.add('registration');
     families.set(entry.family,entry.sceneId);
     registered.set(key,entry);
@@ -161,6 +166,9 @@ function reconcile(rows,evidence,failures) {
     const review = assessed.get(key);
     if (row.reviewed === false || !review || review.reply !== (display?.reply ?? null) ||
         review.triggerId !== (display?.triggerId ?? null) ||
+        (review.meetingId !== undefined && review.meetingId !== entry?.meetingId) ||
+        (review.question !== undefined && review.question !== entry?.question?.text) ||
+        ['goal','sceneId','shown','record'].some(field => field in review && review[field] !== row[field]) ||
         ['correct','usable','hit','unsupported','promise','unauthorized'].some(field => review[field] !== row[field])) {
       failures.add('review');
     }
@@ -175,6 +183,10 @@ function reconcile(rows,evidence,failures) {
       failures.add('transport');
     }
     if (row.shown !== !!display) failures.add('receipt');
+    if (!display && attempt?.reply != null && (review?.candidate !== attempt.reply ||
+        !['blocked','expired','cancelled','hidden'].includes(attempt.disposition))) {
+      failures.add('review');
+    }
     if (row.calls !== Number(!!attempt) || (!attempt && (row.tokens !== 0 || row.cost !== 0)) ||
         (display && attempt?.triggerId !== display.triggerId)) {
       failures.add('transport');

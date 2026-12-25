@@ -185,6 +185,10 @@ test('zero calls, silent decisions, source versions and independent families mus
   }
   for(const mutate of [
     e=>{e.reviews[0].blind=false;},
+    e=>{e.reviews[0].meetingId='different';},
+    e=>{e.reviews[0].shown=false;},
+    e=>{e.reviews[0].sceneId='other';},
+    e=>{e.reviews[0].goal='no';},
     e=>{delete e.reviews[0].reviewerId;},
     e=>{e.transports[0].cost=0.02;},
     e=>{e.displays[0].reply=e.records[0].answer=e.reviews[0].reply='替换后的正文';},
@@ -211,6 +215,63 @@ test('zero calls, silent decisions, source versions and independent families mus
     const inputs=evidence(rows);
     mutate(inputs);
     assert.equal(score(rows,inputs).pass,false,mutate.toString());
+  }
+});
+
+test('a returned but suppressed candidate needs its own review and disposition',()=>{
+  const inputs=evidence(rows);
+  const i=rows.findIndex(r=>!r.shown);
+  const attempt=inputs.transports[i];
+  attempt.reply='现场未确认的安排。';
+  assert.equal(score(rows,inputs).pass,false);
+  attempt.disposition='blocked';
+  inputs.reviews[i].candidate=attempt.reply;
+  assert.ok(score(rows,inputs).pass);
+  inputs.reviews[i].candidate='另一份回复';
+  assert.equal(score(rows,inputs).pass,false);
+});
+
+test('a source revision must agree across all four evidence tables',()=>{
+  for(const select of [
+    e=>e.displays[0].sources, e=>e.records[0].metadata.sources,
+    e=>e.transports[0].sentSources, e=>e.verifiedSources[0].sources
+  ]){
+    const inputs=evidence(rows);
+    select(inputs)[0].revision++;
+    assert.equal(score(rows,inputs).pass,false,select.toString());
+  }
+  for(const kind of ['reference_files','transcript']){
+    const inputs=evidence(rows);
+    for(const list of [inputs.displays[0].sources,inputs.records[0].metadata.sources,
+      inputs.verifiedSources[0].sources,inputs.transports[0].sentSources]){
+      list[0].kind=kind;
+      if(kind==='transcript')delete list[0].chunkIndex;
+      list.push({...list[0],chunkIndex:1});
+    }
+    assert.equal(score(rows,inputs).pass,kind==='reference_files');
+  }
+});
+
+test('do not count a reused meeting or punctuation variant as an independent family',()=>{
+  for(const change of ['meeting','punctuation']){
+    const inputs=evidence(rows);
+    const first=inputs.manifest[0];
+    const other=inputs.manifest[1];
+    if(change==='meeting'){
+      const silent=rows.findIndex(r=>!r.shown);
+      inputs.manifest[silent].meetingId=inputs.manifest[silent+1].meetingId;
+      inputs.transports[silent].meetingId=inputs.manifest[silent].meetingId;
+    }else{
+      for(const item of inputs.manifest.filter(m=>m.family===other.family)){
+        item.contextDigest=first.contextDigest;
+        item.question.text=first.question.text+'？';
+      }
+      for(const [i,d] of inputs.displays.entries()){
+        if(d.family===other.family)d.question.text=inputs.records[i].question=first.question.text+'？';
+      }
+    }
+    inputs.registrationDigest=registrationDigest(inputs.manifest);
+    assert.equal(score(rows,inputs).pass,false,change);
   }
 });
 
