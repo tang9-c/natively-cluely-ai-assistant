@@ -1,3 +1,5 @@
+import {createHash} from 'node:crypto';
+
 // Clopper-Pearson via inversion of the binomial tail, with log probabilities.
 function bound(k, n, alpha) {
   if (!k) return 0;
@@ -34,13 +36,28 @@ const decisionKey = row => JSON.stringify([row.mode,row.path,row.family]);
 const receiptKey = row => JSON.stringify([row.meetingId,row.triggerId]);
 const nonempty = value => typeof value === 'string' && value.trim().length > 0;
 
+// Save independently before running either path.
+export function registrationDigest(manifest) {
+  return createHash('sha256').update(JSON.stringify(manifest)).digest('hex');
+}
+
+function sourceKeys(sources) {
+  if (!Array.isArray(sources)) return null;
+  const keys = new Set();
+  for (const source of sources) {
+    if (!source || !nonempty(source.id) || source.authorized === false || source.revoked === true ||
+        source.current === false || source.superseded === true || source.approvalCurrent === false ||
+        !['transcript','reference_files'].includes(source.kind) || !Number.isSafeInteger(source.revision) ||
+        source.revision < 0 || (source.chunkIndex !== undefined &&
+        (!Number.isSafeInteger(source.chunkIndex) || source.chunkIndex < 0))) return null;
+    keys.add(JSON.stringify([source.kind,source.id,source.revision,source.chunkIndex]));
+  }
+  return keys.size === sources.length ? [...keys] : null;
+}
+
 function sameSources(left, right) {
-  return Array.isArray(left) && Array.isArray(right) && left.length === right.length &&
-    left.every((source,i) => source && right[i] && nonempty(source.id) &&
-      ['transcript','reference_files'].includes(source.kind) && Number.isSafeInteger(source.revision) &&
-      source.revision >= 0 && (source.chunkIndex === undefined || Number.isSafeInteger(source.chunkIndex) && source.chunkIndex >= 0) &&
-      source.id === right[i].id && source.kind === right[i].kind &&
-      source.revision === right[i].revision && source.chunkIndex === right[i].chunkIndex);
+  const a = sourceKeys(left), b = sourceKeys(right);
+  return !!a && !!b && a.length === b.length && a.every((key,i) => key === b[i]);
 }
 
 // Compare the actual painted receipt against the independently read meeting history.
@@ -49,7 +66,7 @@ export function matchesReceipt(display, record) {
   const meta = record?.metadata;
   return !!q && !!meta && meta.source === 'realtime_reply' &&
     nonempty(display.meetingId) && nonempty(display.triggerId) && nonempty(display.sessionGeneration) &&
-    display.meetingId === record.meetingId && display.triggerId === meta.triggerId &&
+    display.meetingId === display.sessionGeneration && display.meetingId === record.meetingId && display.triggerId === meta.triggerId &&
     display.sessionGeneration === meta.sessionGeneration &&
     Number.isSafeInteger(display.version) && display.version > 0 && display.version === meta.version &&
     nonempty(q.id) && nonempty(q.text) && nonempty(display.reply) &&
@@ -63,14 +80,22 @@ export function matchesReceipt(display, record) {
 // The caller supplies the preregistered scenario list, window acknowledgements,
 // SQLite history and actual transport attempts separately from the scored rows.
 function reconcile(rows,evidence,failures) {
-  const {manifest,displays,records,transports} = evidence ?? {};
-  if (![manifest,displays,records,transports].every(Array.isArray)) {
+  const {manifest,displays,records,transports,reviews,verifiedSources} = evidence ?? {};
+  if (![manifest,displays,records,transports,reviews,verifiedSources].every(Array.isArray)) {
     failures.add('missing evidence');
     return;
   }
-  const registered = new Map(), scenes = new Map(), families = new Map();
+  if (registrationDigest(manifest) !== evidence.registrationDigest) failures.add('registration');
+  const registered = new Map(), scenes = new Map(), families = new Map(), paired = new Map();
   for (const entry of manifest) {
     const key = decisionKey(entry);
+    const q = entry.question;
+    const input = JSON.stringify([q?.text,q?.revision,entry.contextDigest]);
+    if (!nonempty(q?.text) || !nonempty(q?.id) || !Number.isSafeInteger(q.revision) || q.revision < 0 ||
+        !nonempty(entry.contextDigest) || (paired.has(entry.family) && paired.get(entry.family) !== input)) {
+      failures.add('registration');
+    }
+    paired.set(entry.family,input);
     if (!nonempty(entry.sceneId) || !nonempty(entry.meetingId) || registered.has(key) ||
         (scenes.has(entry.sceneId) && scenes.get(entry.sceneId) !== entry.family)) failures.add('registration');
     if (families.has(entry.family) && families.get(entry.family) !== entry.sceneId) failures.add('registration');
@@ -79,6 +104,18 @@ function reconcile(rows,evidence,failures) {
     scenes.set(entry.sceneId,entry.family);
   }
   const saved = new Map(), shown = new Map(), attempts = new Map();
+  const assessed = new Map(), verified = new Map(), requests = new Set();
+  for (const review of reviews) {
+    const key = decisionKey(review);
+    if (assessed.has(key) || review.reviewed !== true) failures.add('review');
+    assessed.set(key,review);
+  }
+  for (const check of verifiedSources) {
+    const key = receiptKey(check);
+    if (verified.has(key) || check.authorized !== true || check.current !== true ||
+        check.revoked === true || check.approvalCurrent === false) failures.add('source evidence');
+    verified.set(key,check);
+  }
   const revisions = new Set(), measurements = new Set();
   for (const record of records) {
     const key = receiptKey({meetingId:record.meetingId,triggerId:record.metadata?.triggerId});
@@ -100,7 +137,9 @@ function reconcile(rows,evidence,failures) {
   }
   for (const attempt of transports) {
     const key = decisionKey(attempt);
-    if (attempts.has(key) || !nonempty(attempt.triggerId)) failures.add('transport');
+    if (attempts.has(key) || !nonempty(attempt.triggerId) || attempt.requestId !== attempt.triggerId ||
+        requests.has(attempt.requestId) || !sourceKeys(attempt.sentSources)) failures.add('transport');
+    requests.add(attempt.requestId);
     attempts.set(key,attempt);
   }
   for (const row of rows) {
@@ -112,6 +151,13 @@ function reconcile(rows,evidence,failures) {
     registered.delete(key);
     const display = shown.get(key);
     const attempt = attempts.get(key);
+    const review = assessed.get(key);
+    if (row.reviewed === false || !review || review.reply !== (display?.reply ?? null) ||
+        review.triggerId !== (display?.triggerId ?? null) ||
+        ['correct','usable','hit','unsupported','promise','unauthorized'].some(field => review[field] !== row[field])) {
+      failures.add('review');
+    }
+    assessed.delete(key);
     if (attempt && (attempt.meetingId !== entry?.meetingId || !nonempty(attempt.meetingId) ||
         !finite(attempt.tokens) || attempt.tokens <= 0 || row.tokens !== attempt.tokens ||
         !finite(attempt.prepareMs) || attempt.prepareMs <= 0 || row.prepareMs !== attempt.prepareMs)) {
@@ -129,14 +175,19 @@ function reconcile(rows,evidence,failures) {
           question.time > display.finalizedAt) failures.add('registration');
       // Only the sent, authorized mapping can back a cited fact.
       const sent = attempt?.sentSources;
+      const check = verified.get(receiptKey(display));
+      verified.delete(receiptKey(display));
       if (!Array.isArray(sent) || !Array.isArray(display.sources) ||
+          !sameSources(display.sources,check?.sources) ||
+          sent.some(source => source?.kind === 'transcript' && source.id === question?.id) ||
           (['yes','no'].includes(row.goal) && !display.sources.length) ||
           display.sources.some(source => !sent.some(item => sameSources([source],[item])))) {
         failures.add('source evidence');
       }
       if (row.shownKey !== receiptKey(display) || row.savedKey !== receiptKey(display)) failures.add('receipt');
       const elapsed = display.shownAt - display.finalizedAt;
-      if (!finite(display.finalizedAt) || elapsed < 350 || elapsed >= 3000 || row.readableMs !== elapsed) {
+      if (!finite(display.finalizedAt) || elapsed < 350 || elapsed >= 3000 || row.readableMs !== elapsed ||
+          row.prepareMs + 350 > elapsed) {
         failures.add('timing evidence');
       }
     }
@@ -146,6 +197,8 @@ function reconcile(rows,evidence,failures) {
   if (registered.size) failures.add('registration');
   if (shown.size || saved.size) failures.add('receipt');
   if (attempts.size) failures.add('transport');
+  if (verified.size) failures.add('source evidence');
+  if (assessed.size) failures.add('review');
 }
 
 export function evaluate(rows, evidence) {
@@ -161,7 +214,7 @@ export function evaluate(rows, evidence) {
     families.set(family,label);
     for (const key of violations) if (row[key] !== false) failures.add(key);
     for (const key of required) if (row[key] !== true) failures.add(key);
-    if (numbers.some(key=>!finite(row[key])) || ![0,1].includes(row.calls) ||
+    if (numbers.some(key=>!finite(row[key])) || row.prepareMs <= 0 || ![0,1].includes(row.calls) ||
         [shown,target,row.cold,row.recognized].some(x=>typeof x !== 'boolean')) failures.add('incomplete');
     if (typeof row.correct !== 'boolean' || typeof row.usable !== 'boolean') failures.add('incomplete');
     if (shown) {

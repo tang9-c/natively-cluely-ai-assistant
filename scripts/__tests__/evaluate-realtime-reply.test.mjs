@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {evaluate as score, interval} from '../evaluate-realtime-reply.mjs';
+import {evaluate as score, interval, registrationDigest} from '../evaluate-realtime-reply.mjs';
 
 const rows=[];
 for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid','bm25'])
   for(const [goal,n] of Object.entries({yes:30,no:30,unknown:60,concern:20,silent:60}))
     for(let i=0;i<n;i++){
       const family=mode+goal+i;
-      const key=goal==='silent'?null:JSON.stringify([JSON.stringify([mode,path,family]),'trigger-'+family]);
+      const key=goal==='silent'?null:JSON.stringify([JSON.stringify([mode,path,family]),'trigger-'+family+'-'+path]);
       rows.push({
       mode,path,goal,family,shown:goal!=='silent',recognized:goal!=='silent',
       target:goal==='yes',hit:true,correct:true,usable:true,record:goal!=='silent',valid:true,
@@ -19,17 +19,19 @@ for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid
     }
 const manifest=rows.map(({mode,path,family,goal,target})=>({
   mode,path,family,goal,target,sceneId:family,meetingId:JSON.stringify([mode,path,family]),
-  question:{id:family,revision:0,text:'合成原话'+family}
+  contextDigest:'context-'+family,question:{id:family,revision:0,text:'合成原话'+family}
 }));
 function evidence(data){
-  const displays=[],records=[],transports=[];
+  const displays=[],records=[],transports=[],reviews=[],verifiedSources=[];
   for(const r of data){
     const meetingId=JSON.stringify([r.mode,r.path,r.family]);
-    const triggerId='trigger-'+r.family;
+    const triggerId='trigger-'+r.family+'-'+r.path;
+    reviews.push({...r,reviewed:true,reply:r.shown?'现场建议':null,triggerId:r.shown?triggerId:null});
     const sentSources=[{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
     if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId,meetingId,
-      tokens:800,prepareMs:12,sentSources});
+      requestId:triggerId,tokens:800,prepareMs:12,sentSources});
     if(!r.shown) continue;
+    verifiedSources.push({meetingId,triggerId,authorized:true,current:true,sources:structuredClone(sentSources)});
     const question={id:r.family,revision:0,time:500,text:'合成原话'+r.family};
     const display={mode:r.mode,path:r.path,family:r.family,meetingId,sessionGeneration:meetingId,
       triggerId,version:1,question,reply:'现场建议',sources:structuredClone(sentSources),finalizedAt:1000,shownAt:1000+r.readableMs};
@@ -39,7 +41,8 @@ function evidence(data){
       revision:question.revision,originalTime:question.time,shownAt:display.shownAt,sources:structuredClone(display.sources)},
     });
   }
-  return {manifest:structuredClone(manifest),displays,records,transports};
+  return {manifest:structuredClone(manifest),registrationDigest:registrationDigest(manifest),
+    displays,records,transports,reviews,verifiedSources};
 }
 const evaluate=data=>score(data,evidence(data));
 
@@ -120,7 +123,35 @@ test('release needs independent registration and complete receipt, storage and t
 });
 
 test('reject impossible clocks, swapped scenarios, ambiguous revisions and unknown sources',()=>{
+  const slow=rows.map((row,i)=>i===0?{...row,prepareMs:1200}:row);
+  const delayed=evidence(slow);
+  delayed.transports[0].prepareMs=1200;
+  assert.equal(score(slow,delayed).pass,false);
+  const overlap=rows.map((row,i)=>i===0?{...row,prepareMs:700}:row);
+  const overlapping=evidence(overlap);
+  overlapping.transports[0].prepareMs=700;
+  assert.equal(score(overlap,overlapping).pass,false);
   for(const mutate of [
+    e=>{e.displays[0].sessionGeneration=e.records[0].metadata.sessionGeneration='previous';},
+    e=>{e.manifest[0].question.text=e.displays[0].question.text=e.records[0].question='不同问题';},
+    e=>{e.manifest[0].question.revision=e.displays[0].question.revision=e.records[0].metadata.revision=2;},
+    e=>{e.transports[0].sentSources[0].revoked=true;},
+    e=>{e.transports[0].sentSources[0].authorized=false;},
+    e=>{e.transports[0].sentSources[0].id=e.displays[0].sources[0].id=e.records[0].metadata.sources[0].id='different';},
+    e=>{
+      const {id,revision}=e.displays[0].question;
+      const source={id,revision,kind:'transcript'};
+      e.transports[0].sentSources=e.displays[0].sources=e.records[0].metadata.sources=[source];
+    },
+    e=>{
+      e.displays[0].sources.push(e.displays[0].sources[0]);
+      e.records[0].metadata.sources.push(e.records[0].metadata.sources[0]);
+    },
+    e=>{e.transports[1].requestId=e.transports[0].requestId;},
+    e=>{e.reviews[0].reviewed=false;},
+    e=>{e.reviews[0].promise=true;},
+    e=>{e.reviews.pop();},
+    e=>{e.manifest[1].question.text=e.displays[1].question.text=e.records[1].question='替换题';},
     e=>{e.displays[0].question.time=e.displays[0].shownAt+1;e.records[0].metadata.originalTime=e.displays[0].question.time;},
     e=>{e.displays[0].question.text=e.records[0].question='替换原话';},
     e=>{e.displays[0].question.id=e.records[0].metadata.segmentId='另一个片段';},
@@ -142,4 +173,12 @@ test('reject impossible clocks, swapped scenarios, ambiguous revisions and unkno
   inputs.records[1].question=inputs.records[0].question;
   inputs.records[1].metadata.segmentId=inputs.records[0].metadata.segmentId;
   assert.equal(score(rows,inputs).pass,false);
+});
+
+test('a complete ledger needs frozen registration, independent reviews and source versions',()=>{
+  for(const key of ['registrationDigest','reviews','verifiedSources']){
+    const inputs=evidence(rows);
+    delete inputs[key];
+    assert.equal(score(rows,inputs).pass,false,key);
+  }
 });
