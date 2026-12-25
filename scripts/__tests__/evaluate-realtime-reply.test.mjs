@@ -268,6 +268,24 @@ test('a returned but suppressed candidate needs its own review and disposition',
   assert.equal(score(rows,inputs).pass,false);
 });
 
+test('a displayed answer requires a compatible transport outcome and current sources',()=>{
+  for(const disposition of ['cancelled','expired','blocked','hidden']){
+    const inputs=evidence(rows);
+    inputs.transports[0].disposition=disposition;
+    assert.equal(score(rows,inputs).pass,false,disposition);
+  }
+  for(const change of [
+    e=>{e.displays[0].withdrawn=true;},
+    e=>{e.verifiedSources[0].withdrawn=true;},
+    e=>{e.transports[0].contextDigest='different';},
+    e=>{e.transports[0].sentSources.push({id:'private',kind:'reference_files',revision:1,internalOnly:true});}
+  ]){
+    const inputs=evidence(rows);
+    change(inputs);
+    assert.equal(score(rows,inputs).pass,false,change.toString());
+  }
+});
+
 test('a source revision must agree across all four evidence tables',()=>{
   for(const select of [
     e=>e.displays[0].sources, e=>e.records[0].metadata.sources,

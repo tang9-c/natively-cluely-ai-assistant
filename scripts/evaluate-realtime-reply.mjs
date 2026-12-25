@@ -47,6 +47,7 @@ function sourceKeys(sources) {
   for (const source of sources) {
     if (!source || !nonempty(source.id) || source.authorized === false || source.revoked === true ||
         source.current === false || source.superseded === true || source.approvalCurrent === false ||
+        source.internalOnly === true || source.withdrawn === true ||
         !['transcript','reference_files'].includes(source.kind) || !Number.isSafeInteger(source.revision) ||
         source.revision < 0 || (source.kind === 'transcript' && source.chunkIndex !== undefined) ||
         (source.chunkIndex !== undefined &&
@@ -127,7 +128,7 @@ function reconcile(rows,evidence,failures) {
   for (const check of verifiedSources) {
     const key = receiptKey(check);
     if (verified.has(key) || check.authorized !== true || check.current !== true ||
-        check.revoked === true || check.approvalCurrent === false) failures.add('source evidence');
+        check.revoked === true || check.withdrawn === true || check.approvalCurrent === false) failures.add('source evidence');
     verified.set(key,check);
   }
   const timings = new Map(), measured = new Set();
@@ -195,6 +196,7 @@ function reconcile(rows,evidence,failures) {
     }
     assessed.delete(key);
     if (attempt && (attempt.meetingId !== entry?.meetingId || !nonempty(attempt.meetingId) ||
+        (attempt.contextDigest !== undefined && attempt.contextDigest !== entry?.contextDigest) ||
         !finite(attempt.finalizedAt) || (attempt.reply !== null && !nonempty(attempt.reply)) ||
         !finite(attempt.tokens) || attempt.tokens <= 0 || row.tokens !== attempt.tokens ||
         !finite(attempt.cost) || attempt.cost !== row.cost ||
@@ -213,6 +215,9 @@ function reconcile(rows,evidence,failures) {
       failures.add('transport');
     }
     if (display) {
+      if (display.withdrawn === true || (attempt?.disposition !== undefined && attempt.disposition !== 'shown')) {
+        failures.add('transport');
+      }
       const question = display.question;
       const expected = entry?.question;
       if (attempt?.reply !== display.reply || attempt?.finalizedAt !== display.finalizedAt) failures.add('transport');
