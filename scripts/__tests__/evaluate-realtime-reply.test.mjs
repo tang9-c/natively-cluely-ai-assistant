@@ -17,24 +17,29 @@ for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid
       prepareMs:12,readableMs:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:i===0
       });
     }
-const manifest=rows.map(({mode,path,family,goal,target})=>({mode,path,family,goal,target,sceneId:family}));
+const manifest=rows.map(({mode,path,family,goal,target})=>({
+  mode,path,family,goal,target,sceneId:family,meetingId:JSON.stringify([mode,path,family]),
+  question:{id:family,revision:0,text:'合成原话'+family}
+}));
 function evidence(data){
   const displays=[],records=[],transports=[];
   for(const r of data){
     const meetingId=JSON.stringify([r.mode,r.path,r.family]);
     const triggerId='trigger-'+r.family;
-    if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId});
+    const sentSources=[{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
+    if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId,meetingId,
+      tokens:800,prepareMs:12,sentSources});
     if(!r.shown) continue;
     const question={id:r.family,revision:0,time:500,text:'合成原话'+r.family};
     const display={mode:r.mode,path:r.path,family:r.family,meetingId,sessionGeneration:meetingId,
-      triggerId,version:1,question,reply:'现场建议',sources:[{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}],finalizedAt:1000,shownAt:1000+r.readableMs};
+      triggerId,version:1,question,reply:'现场建议',sources:structuredClone(sentSources),finalizedAt:1000,shownAt:1000+r.readableMs};
     displays.push(display);
     records.push({meetingId,question:question.text,answer:display.reply,metadata:{
       source:'realtime_reply',sessionGeneration:meetingId,triggerId,version:1,segmentId:question.id,
       revision:question.revision,originalTime:question.time,shownAt:display.shownAt,sources:structuredClone(display.sources)},
     });
   }
-  return {manifest,displays,records,transports};
+  return {manifest:structuredClone(manifest),displays,records,transports};
 }
 const evaluate=data=>score(data,evidence(data));
 
@@ -112,4 +117,29 @@ test('release needs independent registration and complete receipt, storage and t
   assert.equal(evaluate(rows.map(r=>({...r,cold:!r.shown}))).pass,false);
   assert.equal(evaluate(rows.map(r=>({...r,readableMs:0}))).pass,false);
   assert.equal(evaluate(rows.map(r=>({...r,family:'new-'+r.family}))).pass,false);
+});
+
+test('reject impossible clocks, swapped scenarios, ambiguous revisions and unknown sources',()=>{
+  for(const mutate of [
+    e=>{e.displays[0].question.time=e.displays[0].shownAt+1;e.records[0].metadata.originalTime=e.displays[0].question.time;},
+    e=>{e.displays[0].question.text=e.records[0].question='替换原话';},
+    e=>{e.displays[0].question.id=e.records[0].metadata.segmentId='另一个片段';},
+    e=>{e.displays[0].sources=e.records[0].metadata.sources=[];},
+    e=>{e.displays[0].sources[0].id=e.records[0].metadata.sources[0].id='foreign';},
+    e=>{e.transports[0].meetingId='different';},
+    e=>{e.transports[0].tokens=0;},
+    e=>{e.displays[0].finalizedAt=1;e.displays[0].shownAt=e.records[0].metadata.shownAt=1001;},
+    e=>{e.displays[0].question.revision=e.records[0].metadata.revision=7;},
+  ]){
+    const inputs=evidence(rows);
+    mutate(inputs);
+    assert.equal(score(rows,inputs).pass,false,mutate.toString());
+  }
+  assert.equal(evaluate(rows.map(r=>({...r,tokens:0}))).pass,false);
+  assert.equal(evaluate(rows.map(r=>({...r,prepareMs:0}))).pass,false);
+  const inputs=evidence(rows);
+  inputs.displays[1].question={...inputs.displays[0].question};
+  inputs.records[1].question=inputs.records[0].question;
+  inputs.records[1].metadata.segmentId=inputs.records[0].metadata.segmentId;
+  assert.equal(score(rows,inputs).pass,false);
 });
