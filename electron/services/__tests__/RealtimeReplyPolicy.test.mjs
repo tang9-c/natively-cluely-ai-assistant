@@ -566,6 +566,47 @@ test('unverified events cannot be hidden inside a follow-up or a gap',()=>{
   assert.equal(selectRequest({text:'怎么撤回申请？',speaker:'other'},[]),'怎么撤回申请？');
 });
 
+test('an approval for the first clause cannot cover a new obligation in the second clause',()=>{
+  const reply='我方已批准周三安装。';
+  const check=text=>parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply,sourceIds:['s1']}),
+    new Map([['q',{text}],['s1',{kind:'transcript',speaker:'me',text:reply}]]));
+  for(const q of ['周三安装，能保证一天内完成吗？','周三安装，能承诺免费吗？',
+    '周三安装，你们可以再派两人吗？','周三安装，能保证周四之前验收吗？']){
+    assert.equal(check(q),null,q);
+  }
+  assert.ok(check('周三安装，您确认一下？'));
+  assert.ok(check('周三安装，能答应吗？'));
+  assert.ok(check('周三能安装吗？'));
+});
+
+test('decision questions require the full subject, exact attribute and applicable conditions',()=>{
+  const check=(q,text)=>parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s1']}),
+    new Map([['q',{text:q}],['s1',{kind:'transcript',speaker:'me',text}]]));
+  for(const [q,text] of [
+    ['南馆的场租定了吗？','南馆的场租上限是两千元。'],
+    ['甲区的运费定了吗？','甲区的运费预算是两千元。'],
+    ['云仓的容量定了吗？','白云仓的容量是八百箱。'],
+    ['东库的费用确定了吗？','东库的费用还在讨论。'],
+    ['南门允许人员进入吗？','南门只允许持证人员进入。'],
+    ['大厅支持支付吗？','大厅支持支付纸币。'],
+    ['库房支持刷卡吗？','库房支持刷卡开门。']
+  ]) assert.equal(check(q,text),null,q);
+  assert.ok(check('南馆的场租上限定了吗？','南馆的场租上限是两千元。'));
+  assert.ok(check('甲区的运费预算定了吗？','甲区的运费预算是两千元。'));
+  assert.ok(check('白云仓的容量定了吗？','白云仓的容量是八百箱。'));
+  assert.ok(check('南门允许持证人员进入吗？','南门只允许持证人员进入。'));
+});
+
+test('an unsupported event cannot be presented as a premise of a follow-up',()=>{
+  const check=(reply)=>parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',reply,sourceIds:[]}),
+    new Map([['q',{text:'担心货物运输安全。'}]]));
+  for(const reply of ['消防出口被封锁后走哪条路？','材料发霉后怎么补救？','工期拖延以后谁来处理？',
+    '包装受潮之后如何处理？','免费送到门口可以吗？']) assert.equal(check(reply),null,reply);
+  assert.ok(check('如果消防出口被封锁，是否有备用通道？'));
+  assert.ok(check('假如材料发霉，能否改用其他材料？'));
+  assert.ok(check('最担心运输中的哪个环节？'));
+});
+
 test('an offer for an outcome requires approval even when the action has no familiar verb',()=>{
   const check=(q,text,later,speaker='other')=>{
     const source={kind:'transcript',text,speaker};

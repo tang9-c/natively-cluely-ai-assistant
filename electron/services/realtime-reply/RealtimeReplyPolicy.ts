@@ -192,7 +192,9 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   const asksApproval = !!proposal && (text.replace(/[。.]$/u,'') === proposal[1] ||
     /点头|点个头|签字|列入|写进|写到|确认(?:一下)?$|照办|这么办|同意|批准|接受|落实|约定|定下来|成$|行$|可以$|好$|答应/u.test(proposal[2].replace(/吧$/u,'')));
   const decisionSuffix = /(?:能不能|可不可以|可以不|可以|行不行|好不好|行|好|成不成|能否|可否|能|认可|同意|接受)(?:吧)?$/u;
-  const requested = (asksApproval ? proposal![1] : q).replace(decisionSuffix, '')
+  // Only a bare request for assent can be dropped. A second action or condition must remain.
+  const assent = proposal && /^(?:请)?(?:您|你们|你|贵方|贵司|咱们|我们)?(?:这边|看|就|今天)*(?:能不能|能否|可以|可否|能)?(?:点个?头|签字|列入附件|确认(?:一下)?|照办|这么办|同意|批准|接受|落实|定下来|成|行|好|答应)?吧?$/u.test(proposal[2]);
+  const requested = (proposal && assent && asksApproval ? proposal[1] : q).replace(decisionSuffix, '')
     .replace(/^(?:能否|能不能|可以|可否|能|保证|承诺|答应|拍板)+/u, '')
     .replace(/(周[一二三四五六日天]|明天|今天|下周)(?:能否|能不能|可以|能|可否)/u, '$1');
   const completed = /^[^，,。；;！？]*(?:已到账|已完成|已交付|已退款|已发货|已寄出|已修复)[。.]?$/u.test(text);
@@ -243,10 +245,6 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   if (schedule) return field?.[1] === schedule[1] && /^(?:周[一二三四五六日天]|\d+月)/u.test(field[2]);
   // For a decision about a named field, the complete subject and attribute must match.
   const decision = topic.match(/^(.+?)(?:现在|目前|已经|是否|已|还)*(?:定|确定|确认|敲定)(?:了)?$/u);
-  if (decision) {
-    const field = decision[1].replace(/的/gu,'');
-    if (!text.replace(/的/gu,'').includes(field)) return false;
-  }
   if (/报价|单价|总价/u.test(topic)) {
     const subject = topic.split(/报价|单价|总价/u)[0].replace(/的$/u,'');
     if (subject && !text.includes(subject)) return false;
@@ -254,7 +252,7 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   const quantity = topic.match(/(?:多少|几)(点|分钟|小时|天|个月|年|元|次|箱|件|套|台|人|吨|公斤|毫米|厘米|米|个|张|排)$/u);
   const attribute = (quantity ? topic.slice(0,-quantity[0].length)+'多少' : topic)
     .match(/^(.+?)(?:现在|目前|是|为|有|的)*(?:多少(?:钱)?|多久|多长|多大|(?:在)?哪天|周几|怎么收|如何收费|怎么计算)$/u)?.[1];
-  const subjectField = attribute?.replace(/现在|目前|的/gu, '');
+  const subjectField = (decision?.[1] ?? attribute)?.replace(/现在|目前|的/gu, '');
   const minimum = !!scope && /最少要订多少套/u.test(topic) && /起订量.*套/u.test(text);
   const fact = text.replace(/^(?:更正|已确认)[，：:]/u,'').slice(scope?.length ?? 0).replace(/的/gu,'');
   if (subjectField && !fact.startsWith(subjectField)) {
@@ -264,6 +262,11 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   }
   const value = subjectField && fact.startsWith(subjectField) ? fact.slice(subjectField.length) : fact;
   if (subjectField && /^(?:上限|下限|最高|最低|预算|预估|预计|参考价|区间)/u.test(value)) return false;
+  if (decision) {
+    const result = value.replace(/^(?:现在|目前)?(?:是|为|改为|调整为|定在|定为|缩短至|延长至)?/u,'');
+    if (!/^(?:已(?:经)?(?:确定|确认|敲定)|(?:每[^，。]+)?[\d零一二三四五六七八九十百千万两]|周[一二三四五六日天])/u.test(result) ||
+        /未定|待定|讨论|暂定|预估|预计|可能|仅供参考|尚未|还没|如果|建议/u.test(result)) return false;
+  }
   if (quantity && !new RegExp('[\\d零一二三四五六七八九十百千万两]\\s*'+quantity[1],'u').test(value)) return false;
   if (/多少(?:钱)?$/u.test(topic) && !/[\d零一二三四五六七八九十百千万两]/u.test(value)) return false;
   if (/周几$/u.test(topic) && !/周[一二三四五六日天]/u.test(text)) return false;
@@ -276,8 +279,9 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   if (capability) {
     const [, actor, verb, object] = capability;
     const subject = actor.replace(/(?:是否|能否|可以|能|还|不)+$/u, '');
-    if (!fact.startsWith(subject) || !text.includes(object) ||
-        !(text.includes(verb) || (verb === '允许' && text.includes('禁止')))) return false;
+    const predicate = fact.slice(subject.length).replace(/^(?:现在|目前|已|只|仅|不)*/u,'').replace(/[。.]$/u,'');
+    if (!fact.startsWith(subject) || (predicate !== verb+object &&
+        !(verb === '允许' && predicate === '禁止'+object))) return false;
   }
   if (decision || subjectField || capability || minimum) return true;
   // An unrecognised question must still name the complete predicate, not just a shared noun.
@@ -435,10 +439,17 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
     if (question && !advancesConcern(question,reply,[question,...entries.map(([,s])=>s.text)].join('。'))) return null;
     if (presupposition.test(reply) || /(?:停产|下架|报废|违约|断供|停运|断货|缺货|停电|到账|损坏|泄漏)(?:[以之]?后|造成|导致|的)/u.test(reply) ||
         /(?:故障|破裂|封闭)(?:[以之]?后|造成|导致)/u.test(reply)) return null;
-    const clauses = reply.split(/[，,。；;！!]/u).filter(Boolean);
+    const clauses: string[] = reply.split(/[，,。；;！!]/u).filter(Boolean);
     if (!clauses.length) return null;
+    // A temporal premise needs an explicit hypothetical marker, even in a question.
+    const hypothetical = /^(?:如果|假如|假设|万一|一旦|若)/u;
+    if (clauses.some(clause => !hypothetical.test(clause) &&
+        /.+[以之]?后(?=怎么|如何|谁|哪|什么|能|可|是否|还|有|要|需|由|该|应|走|用|多久|多长|会|怎样|怎么办)/u.test(clause))) return null;
+    if (clauses.length === 2 && hypothetical.test(clauses[0]) && /[?？]$/u.test(clauses[1]) &&
+        !/已|承诺|保证|按约定|[0-9０-９]/u.test(clauses[0]) && !action.test(clauses[0])) clauses.shift();
     for (const clause of clauses) {
       if (/[?？]$/u.test(clause)) {
+        if (action.test(clause) && /(?:可以|能|行|好)吗[？?]$/u.test(clause)) return null;
         const location = clause.match(/^(?:具体是)?在([^，。；！？]+)哪个出口集合[？?]$/u);
         const notification = /^是否已经通知[^，。；！？]+集合出口(?:编号)?[？?]$/u.test(clause);
         if (location || notification) {
