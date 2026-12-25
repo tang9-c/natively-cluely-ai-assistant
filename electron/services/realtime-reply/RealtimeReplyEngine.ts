@@ -83,6 +83,15 @@ export class RealtimeReplyEngine {
     return this.withdrawn.has(id) || (this.sourceRevisions.get(id) ?? -1) >= revision;
   }
 
+  removeSource(id: string): void {
+    const source = this.index.get(id);
+    if (!source) return;
+    this.index.remove(id);
+    this.missing.delete(id);
+    this.recent = this.recent.filter(turn => turn.id !== id);
+    if (this.affectsRequest(source)) this.invalidate();
+  }
+
   // Keep the request's actual inputs until expiry or retraction, including after acknowledgement.
   private affectsRequest(turn: Turn): boolean {
     const request = this.request;
@@ -126,10 +135,7 @@ export class RealtimeReplyEngine {
       let previous = prior ?? this.index.latest(matches);
       while (previous && previous.speaker === turn.speaker) {
         if (!remaining || previous.id !== turn.id) this.withdrawn.add(previous.id);
-        this.index.remove(previous.id);
-        this.missing.delete(previous.id);
-        this.recent = this.recent.filter(t => t.id !== previous.id);
-        if (this.affectsRequest(previous)) this.invalidate();
+        this.removeSource(previous.id);
         if (!namedApproval || prior) break;
         previous = this.index.latest(matches);
       }

@@ -37,7 +37,7 @@ export function endsRequest(text: string): boolean {
 export function afterWithdrawal(text: string): string | undefined {
   const [head, ...tail] = text.trim().split(/(?<=[，,。.!！；;])/u);
   const clause = head.replace(/[，,。.!！；;]$/u, '').trim().replace(/^先(?=把|撤回|收回)/u,'');
-  const withdrawing = /^(?:我(?:们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|[上前]一[条个句问题]|前面|之前)/u.test(clause) ||
+  const withdrawing = /^(?:我(?:方|们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|[上前]一[条个句问题]|前面|之前)/u.test(clause) ||
     /^(?:把|请把)?(?:刚刚|刚才|前面|[上前]一[句问条题个]|上个问题|那条).{0,30}(?:撤回|撤销|收回|作废|不算|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u.test(clause) ||
     /^(?:别管|不用管|忽略)(?:刚才|前面|上一)(?:那|的)?(?:道|个|条)?(?:问题|提问|题|请求)了?$/u.test(clause);
   if (!withdrawing || /[？?]|怎么|如何|能否|可以吗/u.test(clause)) return undefined;
@@ -48,7 +48,7 @@ export function withdrawalTarget(text: string): string {
   if (/^(?:别管|不用管|忽略)/u.test(text.trim())) return '问题';
   return text.split(/[，,。.!！；;]/u)[0]
     .replace(/^先(?=把|撤回|收回)/u,'')
-    .replace(/^(?:把|请把|(?:我(?:们|要|想)?|请)?(?:撤回|收回))/u,'')
+    .replace(/^(?:把|请把|(?:我(?:方|们|要|想)?|请)?(?:撤回|收回))/u,'')
     .replace(/^(?:刚刚|刚才|前面|之前|[上前]一[句条问题个]|上个问题)(?:的|那[个句条一道]|这一)?/u,'')
     .replace(/(?:我|我们)?(?:撤回|撤销|收回|作废|不算|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u,'')
     .replace(/^(?:的|那[个句条一]|一)/u,'').trim();

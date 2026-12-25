@@ -2398,6 +2398,36 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
   });
 });
 
+test('an internal revision retracts the visible answer and removes its source from the next prompt',async t=>{
+  const {engine,session,helper}=await makeEngine();
+  helper.isLocalOnly=()=>false;
+  const {RealtimeReplyEngine}=await import('../../../dist-electron/electron/services/realtime-reply/RealtimeReplyEngine.js');
+  const events=[];
+  engine.realtimeReply=new RealtimeReplyEngine({
+    sessionGeneration:session.getSessionGeneration(),modeId:'general',thirdParties:()=>[],
+    allowed:()=>true,materials:async()=>[],emit:e=>events.push(e),llm:helper,
+  });
+  t.after(()=>engine.realtimeReply.stop());
+  const first={speaker:'interviewer',segmentId:'a',timestamp:1000,final:true,text:'北馆的'};
+  const second={...first,segmentId:'b',timestamp:1100,text:'场租是多少？'};
+  const deliver=segment=>engine.handleTranscript({...segment,finalizedAt:Date.now()});
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,420));
+  const reply=JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:'场租尚未确认。',sourceIds:[]});
+  helper.structuredResponses.push(reply,reply);
+  deliver(first);
+  deliver(second);
+  await wait();
+  assert.equal(events[0].type,'show');
+  deliver({...second,editRevision:1,text:'CONTEXT: internal synthetic'});
+  assert.equal(events.at(-1).type,'retract');
+  assert.equal(engine.ackRealtimeReply(events[0].key),false);
+  assert.equal(session.getFullTranscript().length,0);
+  deliver({...first,segmentId:'new',timestamp:5100,text:'南馆的场租是多少？'});
+  await wait();
+  assert.equal(helper.structuredCalls.length,2);
+  assert.doesNotMatch(helper.structuredCalls[1].prompt,/北馆|internal synthetic/);
+});
+
 test('R2 ignores internal prompts and repeated source revisions, preserving the full original question',async t=>{
   const {engine,session,helper}=await makeEngine();
   helper.isLocalOnly=()=>false;

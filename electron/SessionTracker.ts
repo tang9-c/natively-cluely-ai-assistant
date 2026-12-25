@@ -109,6 +109,7 @@ export class SessionTracker {
     private readonly finalRevisions = new Map<string, number>();
     // Keep merged fragments and their canonical revision for late edits after compaction.
     private readonly mergedParts = new Map<string, { parts: Map<string, string>; segment: TranscriptSegment }>();
+    private readonly wholeCopies = new Set<string>();
     private fullUsage: any[] = []; // UsageInteraction
     private readonly shownReplies = new Map<string, NonNullable<Meeting['usage']>[number]>();
     private shownCards = new Map<string, {
@@ -145,7 +146,7 @@ export class SessionTracker {
     private codingQuestionSetAt: number | null = null;
 
     // Rolling buffer for multi-segment interviewer question detection
-    private recentInterviewerBuffer: { text: string; timestamp: number }[] = [];
+    private recentInterviewerBuffer: { segmentId?: string; text: string; timestamp: number }[] = [];
     private static readonly INTERVIEWER_BUFFER_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
     // Screenshot-detected question stays sticky for 3 min before transcript can override
     private static readonly SCREENSHOT_STALE_MS = 3 * 60 * 1000;
@@ -276,12 +277,28 @@ export class SessionTracker {
     // Context Management
     // ============================================
 
+    // Keep fragment boundaries only when the unchanged neighbours identify one edited part.
+    private reviseWholeCopy(parts: Map<string, string>, canonicalId: string, text: string): Map<string, string> {
+        const entries = [...parts];
+        for (const [i, [id]] of entries.entries()) {
+            const before = entries.slice(0, i).map(([, value]) => value).reduce(joinTranscriptText, '');
+            const after = entries.slice(i + 1).map(([, value]) => value).reduce(joinTranscriptText, '');
+            if (!text.startsWith(before) || !text.endsWith(after)) continue;
+            const replacement = text.slice(before.length, text.length - after.length).trim();
+            if (replacement && joinTranscriptText(joinTranscriptText(before, replacement), after) === text) {
+                return new Map(parts).set(id, replacement);
+            }
+        }
+        // With no reliable split, keep the full correction as the canonical text.
+        return new Map([[canonicalId, text]]);
+    }
+
     /**
      * Add a transcript segment to context.
      * Only stores FINAL transcripts.
      * Returns { role, isRefinementCandidate } so the engine can decide whether to trigger follow-up.
      */
-    addTranscript(segment: TranscriptSegment): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
+    addTranscript(segment: TranscriptSegment, onRemoved?: (id: string) => void): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
         if (!segment.final) return null;
 
         const legacyKey = SessionTracker.speakerVerificationSegmentKey({ speaker: segment.speaker, timestamp: segment.timestamp, text: segment.text });
@@ -296,6 +313,25 @@ export class SessionTracker {
         const revision = segment.editRevision ?? 0;
         const known = this.finalRevisions.get(incomingSegmentKey);
         if (known !== undefined && revision <= known) return null;
+        if (isInternalTranscriptPrompt(text)) {
+            this.finalRevisions.set(incomingSegmentKey, revision);
+            if (known !== undefined) {
+                const id = this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
+                this.fullTranscript = this.fullTranscript.filter(item => item.segmentId !== id);
+                this.contextItems = this.contextItems.filter(item => item.segmentId !== id);
+                const removed = this.recentInterviewerBuffer.filter(item =>
+                    item.segmentId && this.resolveSpeakerVerificationOverrideKey(item.segmentId) === id);
+                if (this.codingQuestionSource === 'transcript' &&
+                    removed.some(item => this.detectedCodingQuestion?.includes(item.text))) {
+                    this.clearCodingQuestion();
+                } else {
+                    this.recentInterviewerBuffer = this.recentInterviewerBuffer.filter(item => !removed.includes(item));
+                }
+                this.mergedParts.delete(id);
+                onRemoved?.(id);
+            }
+            return null;
+        }
         this.speakerVerificationOverrideAliases.set(legacyKey, incomingSegmentKey);
 
         const contextItem: ContextItem = {
@@ -315,11 +351,16 @@ export class SessionTracker {
             const previous = this.fullTranscript[index] ?? merged?.segment;
             if (merged && previous) {
                 const { parts } = merged;
-                if (!parts.has(incomingSegmentKey)) return null;
-                parts.set(incomingSegmentKey, text);
+                if (parts.has(incomingSegmentKey)) {
+                    parts.set(incomingSegmentKey, text);
+                } else if (this.wholeCopies.has(incomingSegmentKey)) {
+                    merged.parts = this.reviseWholeCopy(parts, canonicalId, text);
+                } else {
+                    return null;
+                }
                 segment = {
                     ...previous,
-                    text: [...parts.values()].reduce(joinTranscriptText),
+                    text: [...merged.parts.values()].reduce(joinTranscriptText),
                     editRevision: (previous.editRevision ?? 0) + 1,
                 };
                 merged.segment = segment;
@@ -328,7 +369,7 @@ export class SessionTracker {
                 segment.editRevision = Math.max(revision, (previous.editRevision ?? 0) + 1);
                 segment.rawSegmentIds ??= previous.rawSegmentIds;
                 segment.speakerIdentityCorrection ??= previous.speakerIdentityCorrection;
-            } else if (canonicalId !== incomingSegmentKey || isInternalTranscriptPrompt(text)) {
+            } else if (canonicalId !== incomingSegmentKey) {
                 return null;
             }
             this.finalRevisions.set(incomingSegmentKey, revision);
@@ -359,6 +400,7 @@ export class SessionTracker {
             lastItem.text === text) {
             const retained = this.fullTranscript.find(item => item.segmentId === lastItem.segmentId);
             if (retained?.segmentId) {
+                this.wholeCopies.add(incomingSegmentKey);
                 this.remapSpeakerVerificationOverrideKey(incomingSegmentKey, retained.segmentId);
                 retained.rawSegmentIds = Array.from(new Set([
                     ...(retained.rawSegmentIds ?? []), retained.segmentId,
@@ -368,9 +410,8 @@ export class SessionTracker {
             return null;
         }
 
-        // Filter out internal system prompts that might be passed via IPC
-        const isInternalPrompt = isInternalTranscriptPrompt(text);
-        if (!isInternalPrompt) {
+        // Only new, non-duplicate finals can extend the previous utterance.
+        {
             const previous = this.fullTranscript[this.fullTranscript.length - 1];
             const previousSegmentKey = previous ? SessionTracker.speakerVerificationSegmentKey(previous) : null;
             const parts = previous?.segmentId ? this.mergedParts.get(previous.segmentId)?.parts : undefined;
@@ -419,9 +460,6 @@ export class SessionTracker {
             void this.compactTranscriptIfNeeded().catch(e =>
                 console.warn('[SessionTracker] compactTranscript error (non-fatal):', e)
             );
-        } else {
-            this.contextItems.push(contextItem);
-            this.evictOldEntries();
         }
 
         return { role, segment };
@@ -489,7 +527,7 @@ export class SessionTracker {
     /**
      * Handle incoming transcript from native audio service
      */
-    handleTranscript(segment: TranscriptSegment): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
+    handleTranscript(segment: TranscriptSegment, onRemoved?: (id: string) => void): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
         // Track interim segments for both interviewer AND user to prevent
         // data loss on stop — the interviewer path has always done this;
         // user (mic) previously only logged and dropped the last interim
@@ -518,8 +556,9 @@ export class SessionTracker {
                 if (segment.segmentId && (this.finalRevisions.get(segment.segmentId) ?? -1) >= (segment.editRevision ?? 0)) {
                     return null;
                 }
+                if (isInternalTranscriptPrompt(segment.text)) return this.addTranscript(segment, onRemoved);
                 // Add segment to rolling buffer and evict old entries
-                this.recentInterviewerBuffer.push({ text: segment.text, timestamp: segment.timestamp });
+                this.recentInterviewerBuffer.push({ segmentId: segment.segmentId, text: segment.text, timestamp: segment.timestamp });
                 const bufferCutoff = Date.now() - SessionTracker.INTERVIEWER_BUFFER_WINDOW_MS;
                 this.recentInterviewerBuffer = this.recentInterviewerBuffer.filter(e => e.timestamp >= bufferCutoff);
 
@@ -536,7 +575,7 @@ export class SessionTracker {
             }
         }
 
-        return this.addTranscript(segment);
+        return this.addTranscript(segment, onRemoved);
     }
 
     // ============================================
@@ -889,6 +928,7 @@ export class SessionTracker {
         this.fullTranscript = [];
         this.finalRevisions.clear();
         this.mergedParts.clear();
+        this.wholeCopies.clear();
         this.fullUsage = [];
         this.shownCards.clear();
         this.shownReplies.clear();

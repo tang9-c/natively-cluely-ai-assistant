@@ -578,7 +578,7 @@ test('a named approval withdrawal invalidates the matching decision before or du
   await tick(1);
   assert.equal(requests.length,1);
   assert.doesNotMatch(requests[0].prompt,/周三开机/);
-  say('d','我收回之前的周四接送的授权。');
+  say('d','我方收回之前的周四接送的授权。');
   assert.equal(requests[0].opts.abortSignal.aborted,true);
   requests[0].resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:'我方已同意周四接送。',sourceIds:['s1']}));
   await tick(350);

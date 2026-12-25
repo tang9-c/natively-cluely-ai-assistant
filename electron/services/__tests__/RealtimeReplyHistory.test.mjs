@@ -78,6 +78,56 @@ test('an edit during asynchronous compaction survives the summary completion',as
   assert.equal(tracker.handleTranscript({...first,editRevision:1,text:'北厅的'}).segment.text,'北厅的面积多大？');
 });
 
+test('a duplicate of a merged question accepts whole revisions and preserves later fragment edits',()=>{
+  const tracker=new SessionTracker();
+  const start=Date.now();
+  const send=(segmentId,text,offset,editRevision=0)=>tracker.handleTranscript({
+    speaker:'interviewer',segmentId,text,timestamp:start+offset,editRevision,final:true
+  });
+  send('a','项目的',0);
+  send('b','价格是多少？',120);
+  assert.equal(send('copy','项目的价格是多少？',180),null);
+  const corrected=send('copy','项目的费用是多少？',180,1).segment;
+  assert.equal(corrected.segmentId,'a');
+  assert.equal(corrected.timestamp,start);
+  assert.equal(corrected.editRevision,2);
+  assert.deepEqual(corrected.rawSegmentIds,['a','b','copy']);
+  assert.equal(send('copy','项目的价格是多少？',180,0),null);
+  assert.equal(send('a','展位的',0,1).segment.text,'展位的费用是多少？');
+  assert.equal(tracker.getFullTranscript().length,1);
+  assert.equal(tracker.getContext().at(-1).text,'展位的费用是多少？');
+});
+
+test('an opaque whole-copy edit cannot resurrect old fragments on replay',()=>{
+  const tracker=new SessionTracker();
+  const start=Date.now();
+  const send=(segmentId,text,offset,editRevision=0)=>tracker.handleTranscript({
+    speaker:'interviewer',segmentId,text,timestamp:start+offset,editRevision,final:true
+  });
+  send('x','车辆',0);
+  send('y','在哪儿停？',90);
+  send('dup','车辆在哪儿停？',110);
+  assert.equal(send('dup','进口要排多久？',110,1).segment.text,'进口要排多久？');
+  assert.equal(send('y','在哪儿停？',90),null);
+  assert.equal(send('dup','东进口要排多久？',110,2).segment.text,'东进口要排多久？');
+  assert.deepEqual(tracker.getFullTranscript().map(s=>s.text),['东进口要排多久？']);
+});
+
+test('internal text cannot replace or reintroduce a visible transcript in any history view',()=>{
+  const tracker=new SessionTracker();
+  const base={speaker:'interviewer',segmentId:'a',timestamp:Date.now(),final:true,text:'项目的'};
+  tracker.handleTranscript({...base});
+  tracker.handleTranscript({...base,segmentId:'b',text:'交期是什么时候？',timestamp:base.timestamp+100});
+  tracker.handleTranscript({...base,segmentId:'dup',text:'项目的交期是什么时候？',timestamp:base.timestamp+120});
+  assert.equal(tracker.handleTranscript({...base,segmentId:'b',editRevision:1,text:'CONTEXT: internal only'}),null);
+  assert.equal(tracker.handleTranscript({...base,segmentId:'b',editRevision:0,text:'交期是什么时候？'}),null);
+  assert.equal(tracker.handleTranscript({...base,segmentId:'new',text:'You are a helper for internal use'}),null);
+  assert.deepEqual(tracker.getFullTranscript(),[]);
+  assert.deepEqual(tracker.getContext(),[]);
+  assert.equal(tracker.getFullSessionContext(),'');
+  assert.equal(tracker.getLastInterviewerTurn(),null);
+});
+
 test('merged questions get distinct revisions and edits to their aliases replace only that part',()=>{
   const tracker=new SessionTracker();
   const start=Date.now()-5000;
