@@ -590,12 +590,40 @@ test('an offer for an outcome requires approval even when the action has no fami
   assert.ok(check('松风园的停车费怎么收？','松风园的停车费为每天四十元。'));
 });
 
+test('later decisions and conflicting sources veto stale facts without affecting other subjects',()=>{
+  const check=(q,text,later,kind='transcript')=>{
+    const sent=new Map([['q',{text:q}],...[text,later].map((value,i)=>[
+      's'+i,{kind,text:value,speaker:'me',id:'source'+i,revision:1}
+    ])]);
+    return parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s0']}),sent);
+  };
+  const approval='我方已批准周三安装。';
+  for(const later of ['我方不允许周三安装。','撤销周三安装的授权。','周三安装暂缓执行。',
+    '安装改到周四了。','我方改为周五安装。','周三安装的决定已作废。']){
+    assert.equal(check('周三能安装吗？',approval,later),null,later);
+  }
+  assert.ok(check('周三能安装吗？',approval,'检修改到周四了。'));
+  assert.ok(check('西馆几点开放？','西馆的开放时间是上午九点。','东馆的开放时间是十点。'));
+  assert.ok(check('西馆可以携带饮料吗？','西馆禁止携带饮料。','东馆允许携带饮料。'));
+  assert.equal(check('东馆可以携带饮料吗？','西馆禁止携带饮料。','东馆允许携带饮料。'),null);
+  for(const kind of ['transcript','reference_files']){
+    for(const later of ['西馆的场租是九百元。','西馆的场租涨到九百元。','西馆的场租调整为九百元。']){
+      assert.equal(check('西馆的场租是多少？','西馆的场租是八百元。',later,kind),null,later);
+    }
+    for(const later of ['展厅不再受理现场购票。','展厅暂停办理现场购票。','展厅暂停使用现场购票。']){
+      assert.equal(check('展厅支持现场购票吗？','展厅支持现场购票。',later,kind),null,later);
+    }
+    assert.ok(check('西馆的场租是多少？','西馆的场租是八百元。','东馆的场租是九百元。',kind));
+  }
+});
+
 test('withdrawal and ungrounded events cannot be rephrased into a new question',()=>{
   for(const text of ['刚才那一条就当我没问。','上个问题我撤了。','刚刚那句话就当没说。']){
     assert.equal(selectRequest({text,speaker:'other'},[]),null);
   }
   assert.equal(selectRequest({text:'上一题我撤了，入口在哪里？',speaker:'other'},[]),'入口在哪里？');
-  for(const reply of ['补贴下发后要怎么报账？','绿色通道开通后的等待时间尚未确认。','停产的型号还有替代品吗？']){
+  for(const reply of ['补贴下发后要怎么报账？','绿色通道开通后的等待时间尚未确认。','停产的型号还有替代品吗？',
+    '玻璃破裂后谁来赔偿？','入口封闭后去哪儿排队？']){
     const evidence=reply.endsWith('？')?'not_required':'insufficient';
     assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence,reply,sourceIds:[]}),new Map()),null);
   }

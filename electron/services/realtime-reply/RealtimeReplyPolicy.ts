@@ -154,7 +154,7 @@ export function explicitField(text: string) {
   if (measurement) return measurement;
   const schedule = text.match(/^([^，。；]+?)(?:挪到|改到|移到|安排在|定在)了?((?:周[一二三四五六日天]|[\d一二三四五六七八九十]+月[\d一二三四五六七八九十]+[日号])(?:上午|下午|傍晚|晚上|早上|中午)?)[。.]?$/u);
   if (schedule) return schedule;
-  return text.match(/^([^，。；]*?(?:报价|单价|总价|库存|数量|交期|交货日期|交付日期|上限|时长|期限|周期|运行期|展期|有效期|保修期|租金|运费|押金|保管费|搬运费|容量|费率|价格|年费|月费|费用|时间|寿命|金额|费))(?:原定|原来|现在|目前)?(?:是|为|改为|调整为|缩短至|延长至|变为|降至|升至|压缩到|缩短到|延长到|调整到)?([^，。；]+)[。.]?$/u);
+  return text.match(/^([^，。；]*?(?:报价|单价|总价|库存|数量|交期|交货日期|交付日期|上限|时长|期限|周期|运行期|展期|有效期|保修期|租金|场租|运费|押金|保管费|搬运费|容量|费率|价格|年费|月费|费用|时间|寿命|金额|费))(?:原定|原来|现在|目前)?(?:是|为|改为|调整为|缩短至|延长至|变为|[涨降升调][到至]|压缩到|缩短到|延长到)?([^，。；]+)[。.]?$/u);
 }
 
 // A quoted action can itself be a promise, even when the question ends in “行吗”.
@@ -220,6 +220,10 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   if (scope && !text.startsWith(scope) && !text.startsWith('更正，'+scope)) return false;
   const topic = q.slice(scope?.length ?? 0);
   const field = explicitField(text);
+  const opening = q.match(/^(.+?)几点开放$/u);
+  if (opening) return field?.[1].replace(/的/gu,'') === opening[1]+'开放时间' && /点/u.test(field[2]);
+  const permission = q.match(/^(.+?)(?:可以|能否|能不能|能)(.+)$/u);
+  if (permission && text.replace(/[。.]$/u,'') === permission[1]+'禁止'+permission[2]) return true;
   const measurement = q.match(/^(.+?)(?:现在|目前)?用多少目的(.+)$/u);
   if (measurement) return field?.[1] === measurement[1]+'的'+measurement[2] && field[2].endsWith('目');
   const threshold = q.match(/^(.+?)(?:现在|目前)?要多少积分才能(.+)$/u);
@@ -284,7 +288,7 @@ export function oppositeFacts(a: string, b: string): boolean {
   const first = decisionOutcome(left), second = decisionOutcome(right);
   if (first && second && first.item === second.item && first.status !== second.status) return true;
   const suspended = (full: string, stopped: string) => {
-    const state = stopped.match(/^(.+?)(?:已经|已)?(?:暂停|停止|停用|取消|不(?:允许|提供|支持|办理))(.+?)(?:功能|服务)?$/u);
+    const state = stopped.match(/^(.+?)(?:已经|已)?(?:暂停|停止|停用|取消|不(?:允许|提供|支持|办理|受理))(?:办理|受理|使用)?(.+?)(?:功能|服务)?$/u);
     const capability = full.match(/^(.+?)(?:允许|支持|提供)(.+)$/u);
     return !!state && !!capability && state[1] === capability[1] && state[2] === capability[2];
   };
@@ -299,12 +303,17 @@ export function oppositeFacts(a: string, b: string): boolean {
   if (restricted(left,right) || restricted(right,left)) return true;
   const revoked = (approved: string, later: string) => {
     const item = approved.match(/^我方已(?:经)?(?:批准|同意|授权)(.+)$/u)?.[1];
-    const cancelled = later.match(/^(.+?)(?:的)?(?:批准|授权|同意|许可)(?:已经|已|已被|被)?(?:取消|撤销|作废|收回|失效|过期|撤回)$/u);
-    const stopped = later.match(/^(.+?)(?:这件事|这项安排|的安排)?(?:已经|已|被)?(?:叫停|取消|撤销|作废|收回|不再安排|不安排|不再执行)$/u);
-    const changed = later.match(/^我方(?:已|已经)?(?:改为|改到|调整为)(周[一二三四五六日天])(.+)$/u);
-    const original = item?.match(/^(周[一二三四五六日天])(.+)$/u);
-    return !!item && (cancelled?.[1] === item || stopped?.[1] === item ||
-      (!!changed && !!original && changed[1] !== original[1] && changed[2] === original[2]));
+    if (!item) return false;
+    const cancelled = later.match(/^(.+?)(?:的)?(?:批准|授权|同意|许可|决定)(?:已经|已|已被|被)?(?:取消|撤销|作废|收回|失效|过期|撤回)$/u);
+    const withdrawn = later.match(/^(?:我方)?(?:已|已经)?(?:撤销|取消|收回|撤回)(.+?)(?:的)?(?:批准|授权|同意|许可|决定)$/u);
+    const denied = later.match(/^(?:我方|我们)?(?:不允许|拒绝|未批准|不同意|不批准)(.+)$/u);
+    const stopped = later.match(/^(.+?)(?:这件事|这项安排|的安排)?(?:已经|已|被)?(?:叫停|取消|撤销|作废|收回|不再安排|不安排|不再执行|暂缓执行|暂停执行|暂缓)$/u);
+    const changed = later.match(/^(?:我方)?(?:已|已经)?(?:改为|改到|调整为)(周[一二三四五六日天])(.+)$/u);
+    const rescheduled = later.match(/^(.+?)(?:已|已经)?(?:改到|改为|推迟到|提前到|调整到)(周[一二三四五六日天])$/u);
+    const original = item.match(/^(周[一二三四五六日天])(.+)$/u);
+    return cancelled?.[1] === item || withdrawn?.[1] === item || denied?.[1] === item || stopped?.[1] === item ||
+      (!!changed && !!original && changed[1] !== original[1] && changed[2] === original[2]) ||
+      (!!rescheduled && !!original && rescheduled[1] === original[2] && rescheduled[2] !== original[1]);
   };
   return revoked(left,right) || revoked(right,left);
 }
@@ -414,7 +423,7 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
     if (question && reply.replace(/吗?[?？]$/u, '') === question) return null;
     if (question && !advancesConcern(question,reply,[question,...entries.map(([,s])=>s.text)].join('。'))) return null;
     if (presupposition.test(reply) || /(?:停产|下架|报废|违约|断供|停运|断货|缺货|停电|到账|损坏|泄漏)(?:[以之]?后|造成|导致|的)/u.test(reply) ||
-        /故障(?:[以之]?后|造成|导致)/u.test(reply)) return null;
+        /(?:故障|破裂|封闭)(?:[以之]?后|造成|导致)/u.test(reply)) return null;
     const clauses = reply.split(/[，,。；;！!]/u).filter(Boolean);
     if (!clauses.length) return null;
     for (const clause of clauses) {
