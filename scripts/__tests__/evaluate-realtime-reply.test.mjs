@@ -14,7 +14,7 @@ for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid
       sceneId:family,shownKey:key,savedKey:key,
       unsupported:false,promise:false,unauthorized:false,artifact:false,duplicate:false,withdrawn:false,
       waited:false,parallelLoad:false,idle:true,fallback:true,recovered:true,exclusive:true,
-      prepareMs:12,readableMs:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:i===0
+      prepareMs:12,readableMs:goal==='silent'?undefined:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:i===0
       });
     }
 const manifest=rows.map(({mode,path,family,goal,target})=>({
@@ -26,10 +26,11 @@ function evidence(data){
   for(const r of data){
     const meetingId=JSON.stringify([r.mode,r.path,r.family]);
     const triggerId='trigger-'+r.family+'-'+r.path;
-    reviews.push({...r,reviewed:true,reply:r.shown?'现场建议':null,triggerId:r.shown?triggerId:null});
+    reviews.push({...r,reviewed:true,blind:true,reviewerId:'reviewer-a',reply:r.shown?'现场建议':null,triggerId:r.shown?triggerId:null});
     const sentSources=[{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
     if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId,meetingId,
-      requestId:triggerId,tokens:800,prepareMs:12,sentSources});
+      requestId:triggerId,tokens:800,cost:0.01,prepareMs:12,sentSources,
+      reply:r.shown?'现场建议':null,finalizedAt:1000});
     if(!r.shown) continue;
     verifiedSources.push({meetingId,triggerId,authorized:true,current:true,sources:structuredClone(sentSources)});
     const question={id:r.family,revision:0,time:500,text:'合成原话'+r.family};
@@ -173,6 +174,44 @@ test('reject impossible clocks, swapped scenarios, ambiguous revisions and unkno
   inputs.records[1].question=inputs.records[0].question;
   inputs.records[1].metadata.segmentId=inputs.records[0].metadata.segmentId;
   assert.equal(score(rows,inputs).pass,false);
+});
+
+test('zero calls, silent decisions, source versions and independent families must reconcile',()=>{
+  const silent=rows.findIndex(r=>!r.shown);
+  const noCall=rows.map((r,i)=>i===silent?{...r,calls:0,tokens:0,cost:0}:r);
+  assert.ok(evaluate(noCall).pass);
+  for(const change of [{tokens:1},{cost:0.5},{readableMs:1},{recognized:true}]){
+    assert.equal(evaluate(noCall.map((r,i)=>i===silent?{...r,...change}:r)).pass,false);
+  }
+  for(const mutate of [
+    e=>{e.reviews[0].blind=false;},
+    e=>{delete e.reviews[0].reviewerId;},
+    e=>{e.transports[0].cost=0.02;},
+    e=>{e.displays[0].reply=e.records[0].answer=e.reviews[0].reply='替换后的正文';},
+    e=>{e.displays[0].finalizedAt+=5;e.displays[0].shownAt+=5;e.records[0].metadata.shownAt+=5;},
+    e=>{delete e.transports[0].reply;},
+    e=>{delete e.transports[0].finalizedAt;},
+    e=>{e.transports[silent].sentSources=[{kind:'transcript',id:e.manifest[silent].question.id,revision:0}];},
+    e=>{
+      for(const sources of [e.transports[0].sentSources,e.displays[0].sources,e.records[0].metadata.sources,e.verifiedSources[0].sources]){
+        sources.push({...sources[0],revision:3});
+      }
+    },
+    e=>{
+      for(const item of e.manifest.filter(m=>m.family===rows[1].family)){
+        item.question.text=e.manifest[0].question.text;
+        item.contextDigest=e.manifest[0].contextDigest;
+      }
+      for(const [i,d] of e.displays.entries()){
+        if(d.family===rows[1].family)d.question.text=e.records[i].question=e.manifest[0].question.text;
+      }
+      e.registrationDigest=registrationDigest(e.manifest);
+    }
+  ]){
+    const inputs=evidence(rows);
+    mutate(inputs);
+    assert.equal(score(rows,inputs).pass,false,mutate.toString());
+  }
 });
 
 test('a complete ledger needs frozen registration, independent reviews and source versions',()=>{
