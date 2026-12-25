@@ -10,7 +10,7 @@ export interface RealtimeReplyMetadata {
     revision: number;
     originalTime: number;
     shownAt: number;
-    sources: Array<{ id: string; revision: number; kind: 'transcript' | 'reference_files' }>;
+    sources: Array<{ id: string; revision: number; chunkIndex?: number; kind: 'transcript' | 'reference_files' }>;
 }
 
 export interface MeetingActionCard {

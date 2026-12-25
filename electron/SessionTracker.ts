@@ -76,6 +76,12 @@ export interface AssistantResponse {
     questionContext: string;
 }
 
+export function isInternalTranscriptPrompt(text: string): boolean {
+    const trimmed = text.trim();
+    return trimmed.startsWith("You are a real-time interview assistant") ||
+        trimmed.startsWith("You are a helper") || trimmed.startsWith("CONTEXT:");
+}
+
 export class SessionTracker {
     // Context management (mirrors Swift ContextManager)
     private contextItems: ContextItem[] = [];
@@ -300,10 +306,7 @@ export class SessionTracker {
         }
 
         // Filter out internal system prompts that might be passed via IPC
-        const isInternalPrompt = text.startsWith("You are a real-time interview assistant") ||
-            text.startsWith("You are a helper") ||
-            text.startsWith("CONTEXT:");
-
+        const isInternalPrompt = isInternalTranscriptPrompt(text);
         if (!isInternalPrompt) {
             const previous = this.fullTranscript[this.fullTranscript.length - 1];
             const previousSegmentKey = previous ? SessionTracker.speakerVerificationSegmentKey(previous) : null;

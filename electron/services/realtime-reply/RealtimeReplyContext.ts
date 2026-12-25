@@ -1,6 +1,6 @@
 import type { ProviderDataScope } from '../../llm/ProviderRouter';
 import { estimateQCloudInputTokens, QCLOUD_INPUT_TOKEN_BUDGETS } from '../../llm/QCloudRequestPolicy';
-import { correction, correctsEarlier, explicitField, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
+import { correction, correctsEarlier, explicitField, oppositeFacts, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
 
 type ContextInput = {
   mode: string;
@@ -42,7 +42,7 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   // Protect recent referents and both sides of corrections. Only evict unrelated turns.
   const keep = new Set(input.recent.slice(-2).map(t => t.id));
   for (const [i,t] of ordered.entries()) {
-    if (explicitField(t.text)) keep.add(t.id);
+    if (explicitField(t.text) || ordered.some(other => oppositeFacts(t.text,other.text))) keep.add(t.id);
     if (!correction.test(t.text)) continue;
     keep.add(t.id);
     if (i) keep.add(ordered[i-1].id);
@@ -59,13 +59,20 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   }
   retained.forEach((t,i) => sent.set('s'+(i+1),{id:t.id,revision:t.revision,text:t.text,speaker:t.speaker,kind:'transcript'}));
   sent.set('q',q);
-  const seen = new Set<string>();
+  const seen = new Map<string, Source>();
   for (const source of input.materials) {
-    if (source.kind !== 'reference_files' || !allowed(source) || seen.has(source.id)) continue;
-    seen.add(source.id);
+    if (source.kind !== 'reference_files' || !allowed(source)) continue;
+    const identity = JSON.stringify([source.id,source.revision,source.chunkIndex ?? source.text]);
+    const prior = seen.get(identity);
+    if (prior && prior.text !== source.text) return null;
+    if (prior) continue;
+    seen.set(identity,source);
     const key = 'm' + seen.size;
     materials[key] = source.text;
     if (estimateQCloudInputTokens(JSON.stringify(materials)) > 2000 || estimateQCloudInputTokens(serialize()) > budget) {
+      // Dropping a correction or a conflicting chunk can turn a stale claim into a confirmed answer.
+      if (correction.test(source.text) || input.materials.some(other =>
+          other !== source && other.id === source.id && other.revision === source.revision)) return null;
       delete materials[key];
       continue;
     }

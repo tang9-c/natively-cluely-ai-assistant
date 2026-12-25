@@ -10,7 +10,7 @@ import { resolveSpeakerIdentity } from '../shared/speakerIdentity';
 import { EventEmitter } from 'events';
 import { LLMHelper } from './LLMHelper';
 import type { StructuredGenerationTimingEvent } from './LLMHelper';
-import { SessionTracker, TranscriptSegment, SuggestionTrigger, ContextItem, type SpeakerVerificationSessionOverrideAction } from './SessionTracker';
+import { isInternalTranscriptPrompt, SessionTracker, TranscriptSegment, SuggestionTrigger, ContextItem, type SpeakerVerificationSessionOverrideAction } from './SessionTracker';
 import {
     AnswerLLM, AssistLLM, BrainstormLLM, ClarifyLLM, CodeHintLLM, RecapLLM,
     WhatToAnswerLLM,
@@ -722,7 +722,6 @@ export class IntelligenceEngine extends EventEmitter {
      * Process transcript from native audio, and trigger follow-up if appropriate
      */
     private realtimeReply?: RealtimeReplyEngine;
-    private replyRevision = 0;
     private unsubscribeReply?: () => void;
 
     setRealtimeReplyEnabled(enabled: boolean): void {
@@ -776,9 +775,10 @@ export class IntelligenceEngine extends EventEmitter {
     private routeRealtimeTurn(segment: TranscriptSegment): void {
         if (!segment.segmentId || !['interviewer', 'user'].includes(segment.speaker)) return;
         const identity = resolveSpeakerIdentity(segment).identity;
-        this.replyRevision = Math.max(this.replyRevision, segment.editRevision ?? 0);
+        if (isInternalTranscriptPrompt(segment.text)) return;
         this.realtimeReply?.onFinal({
-            id: segment.segmentId, revision: ++this.replyRevision, text: segment.text,
+            id: segment.segmentId, revision: segment.editRevision ?? 0, text: segment.text,
+            rawSegmentIds: segment.rawSegmentIds,
             time: segment.timestamp, speaker: identity === 'numbered' ? 'unknown' : identity,
         });
     }
@@ -787,6 +787,8 @@ export class IntelligenceEngine extends EventEmitter {
         segment: TranscriptSegment,
         skipRefinementCheck: boolean = false,
     ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
+        if (this.realtimeReply && segment.final && segment.segmentId &&
+            this.realtimeReply.isDuplicate(segment.segmentId, segment.editRevision ?? 0)) return null;
         const result = this.session.handleTranscript(segment);
         this.lastTranscriptTime = Date.now();
 

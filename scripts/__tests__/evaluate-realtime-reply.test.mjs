@@ -7,10 +7,12 @@ for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid
   for(const [goal,n] of Object.entries({yes:30,no:30,unknown:60,concern:20,silent:60}))
     for(let i=0;i<n;i++) rows.push({
       mode,path,goal,family:mode+goal+i,shown:goal!=='silent',recognized:goal!=='silent',
-      target:goal==='yes',hit:true,correct:true,usable:true,record:true,valid:true,
+      target:goal==='yes',hit:true,correct:true,usable:true,record:goal!=='silent',valid:true,
+      shownKey:goal==='silent'?null:JSON.stringify([mode,path,goal,i]),
+      savedKey:goal==='silent'?null:JSON.stringify([mode,path,goal,i]),
       unsupported:false,promise:false,unauthorized:false,artifact:false,duplicate:false,withdrawn:false,
       waited:false,parallelLoad:false,idle:true,fallback:true,recovered:true,exclusive:true,
-      prepareMs:12,readableMs:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:false
+      prepareMs:12,readableMs:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:i===0
     });
 test('exact one sided lower bounds',()=>{
   for(const [n,p] of [[59,.95],[29,.90],[19,.85]]){
@@ -37,4 +39,22 @@ test('each mode and path must reach readable P95 within one second',()=>{
   const result=slow(8);
   assert.equal(result.groups['sales/hybrid'].p95,1001);
   assert.deepEqual(result.failures,['sales/hybrid/latency']);
+});
+
+test('duplicated timings cannot dilute a failing P95',()=>{
+  const slow=rows.map((r,i)=>i<8?{...r,readableMs:2000}:r);
+  const result=evaluate([...slow,...Array(20).fill(slow[12])]);
+  assert.equal(result.pass,false);
+  assert.equal(result.groups['sales/hybrid'].p95,2000);
+});
+
+test('require cold coverage and a one-to-one match between shown cards and saved records',()=>{
+  assert.equal(evaluate(rows.map(r=>({...r,cold:false}))).pass,false);
+  for(const change of [{record:true},{savedKey:'extra'},{record:false,shownKey:'extra'}]){
+    assert.equal(evaluate(rows.map(r=>r.goal==='silent'?{...r,...change}:r)).pass,false);
+  }
+  assert.equal(evaluate(rows.map((r,i)=>i===1?{...r,shownKey:rows[0].shownKey,savedKey:rows[0].savedKey}:r)).pass,false);
+  for(const change of [{savedKey:'wrong'},{shownKey:undefined},{record:undefined},{correct:undefined}]){
+    assert.equal(evaluate([{...rows[0],...change},...rows.slice(1)]).pass,false);
+  }
 });

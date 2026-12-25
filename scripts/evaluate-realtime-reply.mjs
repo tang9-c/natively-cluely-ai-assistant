@@ -32,6 +32,7 @@ function percentile(values, p) {
 
 export function evaluate(rows) {
   const failures = new Set(), groups = {}, families = new Map();
+  const decisions = new Set(), receipts = new Set(), unique = [];
   for (const row of rows) {
     const {mode, path, family, goal, target, shown} = row;
     if (!modes.includes(mode) || !paths.includes(path) || !Object.hasOwn(sizes,goal) ||
@@ -43,14 +44,30 @@ export function evaluate(rows) {
     for (const key of required) if (row[key] !== true) failures.add(key);
     if (numbers.some(key=>!finite(row[key])) || ![0,1].includes(row.calls) ||
         [shown,target,row.cold,row.recognized].some(x=>typeof x !== 'boolean')) failures.add('incomplete');
-    if (shown && (!finite(row.readableMs) || row.record !== true || row.calls !== 1)) failures.add('receipt');
+    if (typeof row.correct !== 'boolean' || typeof row.usable !== 'boolean') failures.add('incomplete');
+    if (shown) {
+      if (!finite(row.readableMs) || row.record !== true || row.calls !== 1 ||
+          typeof row.shownKey !== 'string' || !row.shownKey.trim() ||
+          row.savedKey !== row.shownKey || receipts.has(row.shownKey)) failures.add('receipt');
+      receipts.add(row.shownKey);
+    } else if (row.record !== false || row.shownKey != null || row.savedKey != null) {
+      failures.add('receipt');
+    }
+    // The registered design has one decision per family and retrieval path.
+    const key = JSON.stringify([mode, path, family]);
+    if (decisions.has(key)) failures.add('duplicate decision');
+    else {
+      decisions.add(key);
+      unique.push(row);
+    }
   }
   for (const mode of modes) {
     const paired = new Set(rows.filter(r=>r.mode===mode).map(r=>r.family));
     for (const path of paths) {
       const name = mode+'/'+path;
-      const subset = rows.filter(r=>r.mode===mode && r.path===path);
+      const subset = unique.filter(r=>r.mode===mode && r.path===path);
       const group = groups[name] = {};
+      if (!subset.some(r=>r.cold) || !subset.some(r=>!r.cold)) failures.add(name+'/temperature');
       const byFamily = Map.groupBy(subset,r=>r.family);
       if (byFamily.size !== paired.size) failures.add(name+'/pairing');
       const units = [...byFamily.values()];

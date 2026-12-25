@@ -28,3 +28,14 @@ test('trim unrelated history before dropping a question, never split a correctio
   assert.equal(p.sent.get('s1').id,'a');
   assert.equal(prepareContext({...req,history:[turn('old','交货'+huge.text),turn('new','更正，周五交货。')]}),null);
 });
+
+test('same file corrections survive deduplication and cannot be truncated into a stale answer',()=>{
+  const {parseReply}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+  const texts=['标准版支持离线导出。','更正，标准版不支持离线导出。'];
+  const req={...input,current:turn('q','标准版支持离线导出吗？'),history:[],recent:[],
+    materials:texts.map((text,chunkIndex)=>({id:'file',revision:1,kind:'reference_files',text,chunkIndex}))};
+  const p=prepareContext(req);
+  assert.deepEqual(Object.values(JSON.parse(p.prompt.split('\n').at(-1)).materials),texts);
+  assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:texts[0],sourceIds:['m1']}),p.sent),null);
+  assert.equal(prepareContext({...req,materials:[req.materials[0],{...req.materials[1],text:texts[1]+'中'.repeat(4000)}]}),null);
+});

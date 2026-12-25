@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { ModesManager } from '../ModesManager';
 import { MaterialRagRetriever } from '../knowledge/MaterialRagRetriever';
-import type { Source } from './RealtimeReplyPolicy';
+import { chunkReferenceText } from '../knowledge/ReferenceTextChunker';
+import { materialConflict, type Source } from './RealtimeReplyPolicy';
 
 // Main-process isolation fixture only. Neither renderer metadata nor document text can grant publication.
 type Grant = {
@@ -63,7 +64,18 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
       const {chunks} = await new MaterialRagRetriever(null).retrieve({
         query, sources, filters:{modeId,scopes:['mode']}, format:'none', tokenBudget:2000,
       });
-      return chunks.map(c => ({kind:'reference_files',id:c.sourceId,revision:grant.revision,text:c.text}));
+      const results: Source[] = [];
+      for (const file of sources) {
+        const selected = chunks.filter(c => c.sourceId === file.id);
+        if (!selected.length) continue;
+        // A corrected value need not match a query for the old value.
+        for (const [chunkIndex, text] of chunkReferenceText(file.text).entries()) {
+          const related = selected.some(c => c.chunkIndex === chunkIndex ||
+            (chunkIndex > c.chunkIndex && materialConflict(text, c.text)));
+          if (related) results.push({kind:'reference_files',id:file.id,revision:grant.revision,chunkIndex,text});
+        }
+      }
+      return results;
     },
   };
 }

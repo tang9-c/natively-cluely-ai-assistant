@@ -176,3 +176,45 @@ test('multiple named recipients, transfer and conflicting unmarked facts',()=>{
   assert.equal(check('甲单报价五万。'),null);
   assert.ok(check('乙单报价五万。'));
 });
+
+test('a copied action needs matching first-party approval regardless of question wording',()=>{
+  const check=(q,text,speaker='other',kind='transcript')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s1']
+  }),new Map([['q',{text:q}],['s1',{text,speaker,kind}]]));
+  for(const action of ['周五前全额退款','明天交付','本次降价两万','下周赔偿损失','周四上门']){
+    const approved='我方已批准'+action+'。';
+    for(const q of ['你们'+action+'行吗？','能'+action+'吗？','可以'+action+'吗？']){
+      assert.equal(check(q,action+'。'),null,q);
+      assert.equal(check(q,approved),null,q);
+      assert.equal(check(q,approved,'unknown'),null,q);
+      assert.equal(check(q,approved,'me','reference_files'),null,q);
+      assert.ok(check(q,approved,'me'),q);
+    }
+  }
+  assert.equal(check('周五前全额退款行吗？','我方已批准周五前部分退款。','me'),null);
+  assert.equal(check('能替供应商保证周五前全额退款吗？','我方已批准周五前全额退款。','me'),null);
+  assert.ok(check('退款单到账了吗？','退款单已到账。'));
+  assert.equal(check('你们明天赠送两套行吗？','明天赠送两套。'),null);
+  assert.equal(check('你们明天赠送两套行吗？','我方已批准明天赠送两套。'),null);
+  assert.ok(check('你们明天赠送两套行吗？','我方已批准明天赠送两套。','me'));
+  assert.ok(check('周五前能退款吗？','不允许周五前退款。'));
+});
+
+test('project, polarity, leading premises and unrelated citations are checked independently',()=>{
+  const check=(q,texts,ids=['s1'],reply=texts[0],evidence='confirmed')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence,reply,sourceIds:ids
+  }),new Map([['q',{text:q}],...texts.map((text,i)=>['s'+(i+1),{kind:'transcript',text}])]));
+  const price='海棠项目报价八万。';
+  assert.equal(check('云杉项目报价定了吗？',[price]),null);
+  assert.ok(check('海棠项目报价定了吗？',[price]));
+  assert.equal(check('海棠项目报价定了吗？',[price,'云杉项目报价五万。'],['s1','s2']),null);
+  const q='标准版支持离线导出吗？';
+  const yes='标准版支持离线导出。',no='标准版不支持离线导出。';
+  assert.equal(check(q,[yes,no]),null);
+  assert.equal(check(q,[no,yes]),null);
+  assert.ok(check(q,[yes,'基础版不支持离线导出。']));
+  assert.ok(check(q,[no]));
+  assert.equal(check('运费多少？',[],[],'免运费政策到期后怎么续约？','not_required'),null);
+  assert.equal(check('运费多少？',[],[],'免运费政策到期后的费用尚未确认。','insufficient'),null);
+  assert.ok(check('运费多少？',[],[],'能否免收运费尚未确认。','insufficient'));
+});

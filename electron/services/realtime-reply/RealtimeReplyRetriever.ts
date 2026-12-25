@@ -1,5 +1,5 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
-import { correction, correctsEarlier, explicitField, type Turn } from './RealtimeReplyPolicy';
+import { correction, correctsEarlier, explicitField, oppositeFacts, type Turn } from './RealtimeReplyPolicy';
 
 type Entry = { turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
@@ -18,6 +18,14 @@ export class RealtimeReplyRetriever {
   constructor(private readonly space: string) {}
 
   get(id: string) { return this.entries.get(id)?.turn; }
+
+  latest(matches: (turn: Turn) => boolean): Turn | undefined {
+    let latest: Turn | undefined;
+    for (const {turn} of this.entries.values()) {
+      if (matches(turn) && (!latest || turn.time >= latest.time)) latest = turn;
+    }
+    return latest;
+  }
 
   upsert(turn: Turn): void {
     if ((this.get(turn.id)?.revision ?? -1) >= turn.revision) return;
@@ -95,6 +103,11 @@ export class RealtimeReplyRetriever {
     for (let i=ordered.length-1; fields.size && i>=0; i--) {
       const field = explicitField(ordered[i].text)?.[1];
       if (field && fields.delete(field)) chosen.add(ordered[i]);
+    }
+    for (const [turn] of top) {
+      for (const other of ordered) {
+        if (other !== turn && oppositeFacts(turn.text,other.text)) chosen.add(other);
+      }
     }
     for (let i=1; i<ordered.length; i++) {
       const current = ordered[i], previous = ordered[i-1];

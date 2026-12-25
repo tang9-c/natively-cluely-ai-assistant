@@ -46,3 +46,30 @@ test('only explicitly publishable files in this mode and revision can reach loca
   writeFileSync(file,'{');
   assert.deepEqual(await query(mode()),[]);
 });
+
+test('a lower-ranked correction in an approved file stays with the retrieved quote',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'reply-grants-'));
+  const file=join(dir,'grants.json');
+  const env={CUEUP_R2_GRANTS_FILE:file,CUEUP_R2_ISOLATED:'1',ELECTRON_E2E:'1',ELECTRON_E2E_SKIP_AUDIO_START:'1'};
+  for(const [key,value] of Object.entries(env)){
+    const old=process.env[key];
+    process.env[key]=value;
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const content='甲单报价三万。'+'其他说明。'.repeat(210)+'\n更正，甲单报价五万。';
+  const source={modeId:'a',id:'f',fileName:'报价',content};
+  writeFileSync(file,JSON.stringify([{modeId:'a',revision:1,
+    publish:[{id:'f',sha256:createHash('sha256').update(content).digest('hex')}]}]));
+  const modes={getActiveMode:()=>({id:'a',templateType:'sales'}),getContextReferenceFiles:()=>[source]};
+  const mode=replyMode('a','sales',modes,()=>true);
+  const results=await mode.materials('三万',new AbortController().signal);
+  assert.ok(results.some(s=>s.text.includes('三万')));
+  assert.ok(results.some(s=>s.text.includes('五万')));
+  assert.equal(new Set(results.map(s=>s.chunkIndex)).size,results.length);
+  const {parseReply}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+  const sent=new Map(results.map((s,i)=>['m'+(i+1),s]));
+  sent.set('q',{text:'甲单报价多少？'});
+  assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',
+    reply:results[0].text,sourceIds:['m1']}),sent),null);
+});

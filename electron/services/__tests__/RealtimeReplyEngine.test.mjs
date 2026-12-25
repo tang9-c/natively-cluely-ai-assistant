@@ -315,3 +315,45 @@ test('mode switch preserves only same-meeting turns, aborts old work and refresh
   assert.deepEqual(events,[]);
   engine.stop();
 });
+
+test('a withdrawal targets the substantive turn across filler and cannot create a card',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal(turn('乙单报价三万。'));
+  engine.onFinal(turn('嗯。'));
+  engine.onFinal(turn('撤回刚才的报价。'));
+  await tick(350);
+  assert.equal(requests.length,0);
+  engine.onFinal(turn('乙单报价多少？'));await tick(350);
+  assert.doesNotMatch(requests[0].prompt,/三万/);
+  engine.onFinal(turn('刚刚的问题我撤回。'));await tick(350);
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  requests[0].resolve(answer);await tick(350);
+  assert.equal(requests.length,1);
+  engine.stop();
+});
+
+test('the question focus is separate from the original turn stored on acknowledgement',async t=>{
+  const {engine,requests,tick,events}=fixture(t);
+  const original=turn('上一题不用回答了，运费是多少？');
+  engine.onFinal(original);await tick(350);
+  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'运费是多少？');
+  requests[0].resolve(answer);await tick(0);
+  assert.deepEqual(engine.ack(events[0].key).question,original);
+  engine.stop();
+});
+
+test('a merged turn invalidates its prior request and deduplicates the constituent finals',async t=>{
+  const {engine,requests,tick,events}=fixture(t);
+  const old=turn('运费多少？','a');
+  engine.onFinal(old);await tick(350);
+  const merged={...old,text:'运费多少？含税吗？',rawSegmentIds:['a','b']};
+  engine.onFinal(merged);
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  requests[0].resolve(answer);await tick(350);
+  assert.equal(requests.length,2);
+  assert.equal(engine.isDuplicate('b',0),true);
+  engine.onFinal(merged);
+  requests[1].resolve(answer);await tick(0);
+  assert.deepEqual(engine.ack(events[0].key).question,merged);
+  engine.stop();
+});

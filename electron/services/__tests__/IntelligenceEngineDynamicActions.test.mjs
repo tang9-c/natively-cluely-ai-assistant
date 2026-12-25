@@ -2397,3 +2397,34 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
     assert.deepEqual(registered, ['parent-complete-1']);
   });
 });
+
+test('R2 ignores internal prompts and repeated source revisions, preserving the full original question',async t=>{
+  const {engine,session,helper}=await makeEngine();
+  helper.isLocalOnly=()=>false;
+  const {RealtimeReplyEngine}=await import('../../../dist-electron/electron/services/realtime-reply/RealtimeReplyEngine.js');
+  const events=[];
+  engine.realtimeReply=new RealtimeReplyEngine({
+    sessionGeneration:session.getSessionGeneration(),modeId:'general',thirdParties:()=>[],
+    allowed:()=>true,materials:async()=>[],emit:e=>events.push(e),llm:helper,
+  });
+  t.after(()=>engine.realtimeReply.stop());
+  const original={speaker:'interviewer',segmentId:'one',timestamp:10000,editRevision:0,final:true,
+    text:'上一题不用回答了，运费是多少？'};
+  const deliver=segment=>engine.handleTranscript({...segment});
+  const wait=()=>new Promise(resolve=>setTimeout(resolve,420));
+  const reply=JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:'运费尚未确认。',sourceIds:[]});
+  helper.structuredResponses.push(reply,reply);
+  deliver({...original,segmentId:'internal',timestamp:1000,text:'CONTEXT: internal synthetic'});
+  deliver(original);await wait();
+  assert.ok(engine.ackRealtimeReply(events.at(-1).key));
+  deliver({...original,segmentId:'gap',timestamp:20000,text:'嗯。'});
+  deliver(original);await wait();
+  assert.equal(helper.structuredCalls.length,1);
+  assert.doesNotMatch(helper.structuredCalls[0].prompt,/internal synthetic/);
+  assert.equal(session.getFullUsage('history')[0].question,original.text);
+  assert.equal(session.getFullUsage('history')[0].metadata.revision,0);
+  deliver({...original,editRevision:1,text:'运费含税吗？'});await wait();
+  assert.equal(helper.structuredCalls.length,2);
+  assert.ok(engine.ackRealtimeReply(events.at(-1).key));
+  assert.equal(session.getFullUsage('history')[1].metadata.revision,1);
+});

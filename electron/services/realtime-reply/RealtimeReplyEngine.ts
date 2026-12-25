@@ -1,14 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { afterWithdrawal, endsRequest, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { afterWithdrawal, endsRequest, isFiller, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
 import type { ReplyCard, ReplyEvent, ReplyKey } from '../../../shared/realtimeReply';
 
 export type ShownReply = ReplyCard & {
-  question: Turn; shownAt: number; sources: Pick<Source, 'id' | 'revision' | 'kind'>[];
+  question: Turn; shownAt: number; sources: Pick<Source, 'id' | 'revision' | 'kind' | 'chunkIndex'>[];
 };
 
 type ReplyDeps = {
@@ -28,7 +28,7 @@ export class RealtimeReplyEngine {
   private recent: Turn[] = [];
   private version = 0;
   private active?: AbortController;
-  private pending?: Turn;
+  private pending?: { turn: Turn; focus: string };
   private ready = false;
   private stopped = false;
   private speaking = false;
@@ -40,6 +40,7 @@ export class RealtimeReplyEngine {
   private candidate?: {card: ReplyCard; question: Turn; prepared: Prepared; ids: string[]; visible: boolean};
 
   private withdrawn = new Set<string>();
+  private readonly sourceRevisions = new Map<string, number>();
   private missing = new Map<string, Turn>();
   private indexing = false;
 
@@ -75,12 +76,32 @@ export class RealtimeReplyEngine {
   private allowed = (source: Source) => this.deps.allowed(source) &&
     (source.kind !== 'transcript' || this.index.get(source.id)?.revision === source.revision);
 
+  // Source revisions identify replayed finals. Index revisions also track merges and identity changes.
+  isDuplicate(id: string, revision: number): boolean {
+    return this.withdrawn.has(id) || (this.sourceRevisions.get(id) ?? -1) >= revision;
+  }
+
   onFinal(turn: Turn): void {
-    if (this.stopped || this.withdrawn.has(turn.id) || !turn.text.trim() || (this.index.get(turn.id)?.revision ?? -1) >= turn.revision) return;
-    const revised = !!this.index.get(turn.id);
+    if (this.stopped || this.withdrawn.has(turn.id) || !turn.text.trim()) return;
+    if ((this.sourceRevisions.get(turn.id) ?? -1) > turn.revision) return;
+    const original = turn;
+    const prior = this.index.get(turn.id);
+    const revised = !!prior;
+    if (this.isDuplicate(turn.id, turn.revision) && (!prior ||
+        (prior.text === turn.text && prior.speaker === turn.speaker))) return;
+    this.sourceRevisions.set(turn.id, turn.revision);
+    for (const id of turn.rawSegmentIds ?? []) {
+      if (!this.sourceRevisions.has(id)) this.sourceRevisions.set(id, 0);
+    }
+    if (prior) turn = {...turn, revision:Math.max(turn.revision,prior.revision+1)};
     const remaining = afterWithdrawal(turn.text);
     if (remaining !== undefined) {
-      const previous = revised ? this.index.get(turn.id) : this.recent.at(-1);
+      const withdrawal = turn.text.split(/[，,。；;]/u)[0];
+      const subject = withdrawal.match(/报价|交期|退款|交付|库存/u)?.[0];
+      const questionOnly = /问题|提问/u.test(withdrawal);
+      const previous = prior ?? this.index.latest(t =>
+        t.speaker === turn.speaker && !isFiller(t.text) &&
+        (!questionOnly || /[？?]|吗|呢/u.test(t.text)) && (!subject || t.text.includes(subject)));
       if (previous && previous.speaker === turn.speaker) {
         if (!remaining || previous.id !== turn.id) this.withdrawn.add(previous.id);
         this.index.remove(previous.id);
@@ -115,7 +136,7 @@ export class RealtimeReplyEngine {
       return;
     }
     this.invalidate();
-    this.pending = {...turn, text:q};
+    this.pending = {turn:original, focus:q};
     this.expiresAt = Date.now() + 3000;
     this.expiry = setTimeout(() => this.invalidate(),3000);
     this.debounce = setTimeout(() => { this.ready = true; void this.drain(); },350);
@@ -134,7 +155,10 @@ export class RealtimeReplyEngine {
 
   private async drain(): Promise<void> {
     if (this.active || !this.pending || !this.ready || this.stopped) return;
-    const question = this.pending;
+    const {turn: original, focus} = this.pending;
+    const indexed = this.index.get(original.id);
+    if (!indexed) return;
+    const question = {...indexed, text:focus};
     this.pending = undefined;
     const controller = new AbortController();
     this.active = controller;
@@ -168,7 +192,7 @@ export class RealtimeReplyEngine {
       const reply = parseReply(raw,prepared.sent);
       if (!reply) return;
       const card = {triggerId,sessionGeneration,version,reply:reply.reply,expiresAt:this.expiresAt};
-      this.candidate = {card,question,prepared,ids:reply.sourceIds,visible:false};
+      this.candidate = {card,question:original,prepared,ids:reply.sourceIds,visible:false};
       this.show();
     } catch {
       // No retries or fallback providers for automatic replies.
@@ -200,8 +224,9 @@ export class RealtimeReplyEngine {
     this.displayed = key;
     this.candidate = undefined;
     const sources = c.ids.map(id => {
-      const {id:sourceId,revision,kind} = c.prepared.sent.get(id)!;
-      return {id:sourceId,revision,kind};
+      const {id:sourceId,revision,kind,chunkIndex} = c.prepared.sent.get(id)!;
+      const sourceRevision = kind === 'transcript' ? this.sourceRevisions.get(sourceId) ?? revision : revision;
+      return {id:sourceId,revision:sourceRevision,kind,...(chunkIndex === undefined ? {} : {chunkIndex})};
     });
     return {...c.card,question:c.question,shownAt:Date.now(),sources};
   }
@@ -230,6 +255,7 @@ export class RealtimeReplyEngine {
     this.index.clear();
     this.missing.clear();
     this.withdrawn.clear();
+    this.sourceRevisions.clear();
     this.deps.local?.release?.();
     this.recent = [];
   }
