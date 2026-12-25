@@ -52,6 +52,47 @@ test('unrelated navigation does not reset the debounce or replace the in-flight 
   engine.stop();
 });
 
+test('a late withdrawal cannot remove or cancel a later question',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('老问题是什么？','old'));
+  await tick(100);
+  const withdrawnAt=Date.now();
+  await tick(100);
+  engine.onFinal(turn('冷库能收几箱？','live'));
+  engine.onFinal({...turn('撤回上一条。','withdraw-old'),time:withdrawnAt});
+  assert.equal(engine.index.get('old'),undefined);
+  await tick(350);
+  for(const speaker of ['other','me']){
+    engine.onFinal({...turn('撤回上一条。','withdraw-'+speaker),speaker,time:withdrawnAt});
+    assert.equal(requests[0].opts.abortSignal.aborted,false);
+    assert.ok(engine.index.get('live'));
+  }
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.ok(engine.ack(events[0].key));
+  engine.onFinal(turn('撤回上一条。','cancel-current'));
+  assert.equal(events.at(-1).type,'retract');
+  engine.stop();
+});
+
+test('presentation instructions cannot replace the active request',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('库房要预留多少箱？'));
+  await tick(350);
+  for(const text of ['我们先把投影调亮一点。','大家先看这张曲线图。','请把屏幕调暗一些。']){
+    engine.onFinal(turn(text));
+    assert.equal(requests[0].opts.abortSignal.aborted,false,text);
+  }
+  requests[0].resolve(answer);
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.ok(engine.ack(events[0].key));
+  engine.onFinal(turn('看这张曲线图，最高值是多少？'));
+  await tick(350);
+  assert.equal(requests.length,2);
+  engine.stop();
+});
+
 test('meeting navigation and late self speech preserve the current question',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   const q=turn('上车时间确定了吗？');

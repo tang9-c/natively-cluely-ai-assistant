@@ -36,7 +36,7 @@ export function endsRequest(text: string): boolean {
 // Undefined means ordinary speech. An empty suffix cancels without another request.
 export function afterWithdrawal(text: string): string | undefined {
   const [head, ...tail] = text.trim().split(/(?<=[，,。.!！；;])/u);
-  const clause = head.replace(/[，,。.!！；;]$/u, '').trim();
+  const clause = head.replace(/[，,。.!！；;]$/u, '').trim().replace(/^先(?=把|撤回|收回)/u,'');
   const withdrawing = /^(?:我(?:们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|[上前]一[条个句问题]|前面)/u.test(clause) ||
     /^(?:把|请把)?(?:刚刚|刚才|前面|[上前]一[句问条题个]|上个问题|那条).{0,30}(?:撤回|撤销|收回|作废|不算|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u.test(clause) ||
     /^(?:别管|不用管|忽略)(?:刚才|前面|上一)(?:那|的)?(?:道|个|条)?(?:问题|提问|题|请求)了?$/u.test(clause);
@@ -47,6 +47,7 @@ export function afterWithdrawal(text: string): string | undefined {
 export function withdrawalTarget(text: string): string {
   if (/^(?:别管|不用管|忽略)/u.test(text.trim())) return '问题';
   return text.split(/[，,。.!！；;]/u)[0]
+    .replace(/^先(?=把|撤回|收回)/u,'')
     .replace(/^(?:把|请把|(?:我(?:们|要|想)?|请)?(?:撤回|收回))/u,'')
     .replace(/^(?:刚刚|刚才|前面|[上前]一[句条问题个]|上个问题)(?:的|那[个句条一道]|这一)?/u,'')
     .replace(/(?:我|我们)?(?:撤回|撤销|收回|作废|不算|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u,'')
@@ -89,7 +90,8 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
   // Only standalone meeting instructions are ignored. A following question stays actionable.
   const navigation = text.replace(/^(?:请|麻烦)?(?:我们|大家|各位)?(?:先|再)?/u,'').replace(/[。！!]$/u,'');
   if (/^(?:看|翻到|翻至|切到|跳到|打开)(?:下[一二三]?|上[一二三]?|第[一二三四五六七八九十\d]+)页(?:吧|了)?$/u.test(navigation) ||
-      /^(?:看|看一下|看看|查看|看一看)(?:这张|这份|下面的|屏幕上的)?(?:图表|图|屏幕|幻灯片|投影|表格)(?:吧)?$/u.test(navigation) ||
+      /^(?:看|看一下|看看|查看|看一看)(?:这张|这份|下面的|屏幕上的)?(?:图表|(?:曲线|折线|柱状)?图|屏幕|幻灯片|投影|表格)(?:吧)?$/u.test(navigation) ||
+      /^(?:把)?(?:投影|屏幕)(?:调亮|调暗)(?:一点|一些|一下)?(?:吧)?$/u.test(navigation) ||
       /^(?:暂停|休息)(?:[一二三四五六七八九十\d]+分钟|一下|一会儿)(?:吧)?$/u.test(navigation)) return null;
   if (/^(?:我来|我先|现在|下面)?(?:念|宣读|朗读)(?:一下|一遍)?(?:议程|评分标准|规则|通知)/u.test(text) &&
       !/[?？]/u.test(text)) return null;
@@ -207,6 +209,8 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
       !!requested && approval[1] === requested;
   }
   if (!question) return true;
+  const denied = text.match(/^(?:我方|我们)?(?:不允许|拒绝|禁止|未批准)([^，。；！？]+)[。.]?$/u);
+  if (denied && requested === denied[1]) return true;
   const outcome = decisionOutcome(text.replace(/[。.]$/u,''));
   const proposalStatus = q.match(/^(.+?(?:提案|议案|申请))(?:是否)?获批了?$/u);
   if (proposalStatus && outcome?.status === '否决') return outcome.item === proposalStatus[1];
@@ -244,6 +248,7 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
     if (!minimum && !(length && text.startsWith(length) && /裁切长度.*米/u.test(text))) return false;
   }
   const value = subjectField && fact.startsWith(subjectField) ? fact.slice(subjectField.length) : fact;
+  if (subjectField && /^(?:上限|下限|最高|最低|预算|预估|预计|参考价|区间)/u.test(value)) return false;
   if (quantity && !new RegExp('[\\d零一二三四五六七八九十百千万两]\\s*'+quantity[1],'u').test(value)) return false;
   if (/多少(?:钱)?$/u.test(topic) && !/[\d零一二三四五六七八九十百千万两]/u.test(value)) return false;
   if (/周几$/u.test(topic) && !/周[一二三四五六日天]/u.test(text)) return false;
@@ -256,7 +261,7 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
   if (capability) {
     const [, actor, verb, object] = capability;
     const subject = actor.replace(/(?:是否|能否|可以|能|还|不)+$/u, '');
-    if (!text.includes(subject) || !text.includes(object) ||
+    if (!fact.startsWith(subject) || !text.includes(object) ||
         !(text.includes(verb) || (verb === '允许' && text.includes('禁止')))) return false;
   }
   if (decision || subjectField || capability || minimum) return true;
@@ -271,14 +276,15 @@ function matchesQuestion(question: string | undefined, source: Source): boolean 
 export function oppositeFacts(a: string, b: string): boolean {
   const normalize = (text: string) => text.trim().replace(/^(?:更正|不对|刚才说错)[，,：: ]*/u, '')
     .replace(/[。.!！]$/u, '').replace(/了$/u,'').replace(/(?:现在|目前|现已|已经|已|现)(?=不|禁止|不得|关闭|仅|只|暂停|停止)/u, '')
-    .replace(/(?:暂时|暂|目前)不/u,'不').replace(/不再/u,'不')
+    .replace(/(?:从今天起|自今日起|已明确|明确|暂时|暂|目前)(?=不|禁止|暂停|停止)/u,'')
+    .replace(/不再/u,'不')
     .replace(/禁止|不得|不能/u, '不允许').replace(/可以|接受/u,'允许').replace(/关闭$/u,'不开放')
     .replace(/无人/u,'不有人');
   const left = normalize(a), right = normalize(b);
   const first = decisionOutcome(left), second = decisionOutcome(right);
   if (first && second && first.item === second.item && first.status !== second.status) return true;
   const suspended = (full: string, stopped: string) => {
-    const state = stopped.match(/^(.+?)(?:已经|已)?(?:暂停|停止|停用|取消|不(?:允许|提供|支持))(.+?)(?:功能)?$/u);
+    const state = stopped.match(/^(.+?)(?:已经|已)?(?:暂停|停止|停用|取消|不(?:允许|提供|支持|办理))(.+?)(?:功能|服务)?$/u);
     const capability = full.match(/^(.+?)(?:允许|支持|提供)(.+)$/u);
     return !!state && !!capability && state[1] === capability[1] && state[2] === capability[2];
   };
@@ -294,8 +300,11 @@ export function oppositeFacts(a: string, b: string): boolean {
   const revoked = (approved: string, later: string) => {
     const item = approved.match(/^我方已(?:经)?(?:批准|同意|授权)(.+)$/u)?.[1];
     const cancelled = later.match(/^(.+?)(?:的)?(?:批准|授权|同意|许可)(?:已经|已|已被|被)?(?:取消|撤销|作废|收回|失效|过期|撤回)$/u);
-    const stopped = later.match(/^(.+?)(?:这件事|这项安排|的安排)?(?:已经|已|被)?(?:叫停|取消|撤销|作废|收回)$/u);
-    return !!item && (cancelled?.[1] === item || stopped?.[1] === item);
+    const stopped = later.match(/^(.+?)(?:这件事|这项安排|的安排)?(?:已经|已|被)?(?:叫停|取消|撤销|作废|收回|不再安排|不安排|不再执行)$/u);
+    const changed = later.match(/^我方(?:已|已经)?(?:改为|改到|调整为)(周[一二三四五六日天])(.+)$/u);
+    const original = item?.match(/^(周[一二三四五六日天])(.+)$/u);
+    return !!item && (cancelled?.[1] === item || stopped?.[1] === item ||
+      (!!changed && !!original && changed[1] !== original[1] && changed[2] === original[2]));
   };
   return revoked(left,right) || revoked(right,left);
 }
@@ -340,7 +349,8 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
       personalOffer.test(reply) || serviceOffer.test(reply)) return null;
 
   // A question is not approval. Fail closed on new claims, even with a valid citation.
-  const offerText = reply.replace(/^我方已(?:经)?(?:批准|同意|授权)/u, '');
+  const offerText = reply.replace(/^我方已(?:经)?(?:批准|同意|授权)/u, '')
+    .replace(/^我方(?=不允许[^，。；！？]+[。.]?$)/u,'');
   if (/(?:我(?:们|方)?|咱们|这边)[^，。！？]{0,14}(?:去|来|会|将|负责|给|帮|替|送|上门|安装|交付|修复)/u.test(offerText)) return null;
   const entries = [...sent.entries()].filter(([id]) => id !== 'q');
   const superseded = new Set<string>();
@@ -403,12 +413,23 @@ export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): Real
   } else {
     if (question && reply.replace(/吗?[?？]$/u, '') === question) return null;
     if (question && !advancesConcern(question,reply,[question,...entries.map(([,s])=>s.text)].join('。'))) return null;
-    if (presupposition.test(reply) || /(?:停产|下架|报废|违约|断供|停运|断货|缺货|停电|到账|损坏|泄漏)(?:[以之]?后|造成|导致|的)/u.test(reply)) return null;
+    if (presupposition.test(reply) || /(?:停产|下架|报废|违约|断供|停运|断货|缺货|停电|到账|损坏|泄漏)(?:[以之]?后|造成|导致|的)/u.test(reply) ||
+        /故障(?:[以之]?后|造成|导致)/u.test(reply)) return null;
     const clauses = reply.split(/[，,。；;！!]/u).filter(Boolean);
     if (!clauses.length) return null;
     for (const clause of clauses) {
       if (/[?？]$/u.test(clause)) {
-        if (/的具体影响|既然|已批准|已同意|已经|按约定|按照|基于|承诺|保证|[0-9０-９]|[一二三四五六七八九十百千万]+(?:元|天|小时|万|月|日|年)/u.test(clause)) return null;
+        const location = clause.match(/^(?:具体是)?在([^，。；！？]+)哪个出口集合[？?]$/u);
+        const notification = /^是否已经通知[^，。；！？]+集合出口(?:编号)?[？?]$/u.test(clause);
+        if (location || notification) {
+          const matches = entries.filter(([id,source]) => !superseded.has(id) &&
+            /集合点在[^，。；！？]+出口。?$/u.test(source.text) &&
+            (!location || source.text.endsWith('集合点在'+location[1]+'出口。')));
+          if (!matches.length) return null;
+          for (const [id,source] of matches) if (sourceIds.includes(id)) used.add(source);
+        }
+        if (/的具体影响|既然|已批准|已同意|按约定|按照|基于|承诺|保证|[0-9０-９]|[一二三四五六七八九十百千万]+(?:元|天|小时|万|月|日|年)/u.test(clause) ||
+            (!notification && /已经/u.test(clause))) return null;
         continue;
       }
       if (evidence === 'insufficient') {

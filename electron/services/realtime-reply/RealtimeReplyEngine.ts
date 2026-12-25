@@ -95,12 +95,18 @@ export class RealtimeReplyEngine {
       if (!this.sourceRevisions.has(id)) this.sourceRevisions.set(id, 0);
     }
     if (prior) turn = {...turn, revision:Math.max(turn.revision,prior.revision+1)};
+    const now = Date.now();
+    const finalizedAt = Math.min(now, turn.finalizedAt ?? turn.time);
+    const deadline = finalizedAt + RealtimeReplyEngine.lifetimeMs;
+    const late = !Number.isFinite(deadline) || deadline <= now ||
+      finalizedAt < this.expiresAt - RealtimeReplyEngine.lifetimeMs;
     const remaining = afterWithdrawal(turn.text);
     if (remaining !== undefined) {
       const target = withdrawalTarget(turn.text);
       const questionOnly = /^(?:问题|提问|请求|问|题)$/u.test(target);
       const general = !target || /^(?:话|说法|内容|那句|那条|那句话|那一问)$/u.test(target);
       const previous = prior ?? this.index.latest(t =>
+        (t.finalizedAt ?? t.time) <= finalizedAt &&
         t.speaker === turn.speaker && !isFiller(t.text) &&
         (questionOnly ? /[？?]|吗|呢/u.test(t.text) : general || matchesWithdrawal(target,t.text)));
       if (previous && previous.speaker === turn.speaker) {
@@ -109,10 +115,10 @@ export class RealtimeReplyEngine {
         this.missing.delete(previous.id);
         this.recent = this.recent.filter(t => t.id !== previous.id);
       }
-      this.invalidate();
+      if (!late || revised) this.invalidate();
       if (!remaining) {
         this.withdrawn.add(turn.id);
-        if (turn.speaker === 'me') this.onSelfSpeaking(false);
+        if (turn.speaker === 'me' && !late) this.onSelfSpeaking(false);
         return;
       }
       turn = {...turn, text:remaining};
@@ -124,12 +130,8 @@ export class RealtimeReplyEngine {
       this.missing.set(turn.id, turn);
       void this.catchUp();
     }
-    const now = Date.now();
-    const finalizedAt = Math.min(now, turn.finalizedAt ?? turn.time);
-    const deadline = finalizedAt + RealtimeReplyEngine.lifetimeMs;
     // Keep late turns in history. They cannot answer a question that came later.
-    if (!Number.isFinite(deadline) || deadline <= now ||
-        finalizedAt < this.expiresAt - RealtimeReplyEngine.lifetimeMs) {
+    if (late) {
       if (revised) this.invalidate();
       return;
     }

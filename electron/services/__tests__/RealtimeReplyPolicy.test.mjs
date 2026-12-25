@@ -3,6 +3,61 @@ import assert from 'node:assert/strict';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
 
+test('accept explicit refusals and narrow clarification questions without licensing assumptions',()=>{
+  const check=(q,reply,history,evidence='not_required',sourceIds=evidence==='confirmed'?['s1']:[])=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence,reply,sourceIds
+  }),new Map([['q',{text:q}],['s1',{kind:'transcript',speaker:'me',text:history}]]));
+  const no='我方不允许周日送货。';
+  assert.ok(check('周日能送货吗？',no,no,'confirmed'));
+  assert.equal(check('周一能送货吗？',no,no,'confirmed'),null);
+  assert.equal(check('周日能送货吗？','我方允许周日送货。','我方允许周日送货。','confirmed'),null);
+  const q='那一片有好几个出口，怕大家走散。';
+  const history='郊游的集合点在地铁站出口。';
+  const follow='具体是在地铁站哪个出口集合？';
+  assert.ok(check(q,follow,history));
+  assert.ok(check(q,follow,history,'not_required',['s1']));
+  assert.equal(check(q,follow,history,'not_required',['q']),null);
+  assert.equal(check(q,follow,'集合点还没确定。'),null);
+  assert.equal(check(q,follow,'集合点在公交站出口。'),null);
+  assert.ok(check(q,'是否已经通知大家具体的集合出口编号？',history));
+  assert.ok(check(q,'是否已经通知同学具体集合出口编号？',history,'not_required',['s1']));
+  assert.equal(check(q,'是否已经通知同学具体集合出口编号？','集合点还没确定。','not_required',['s1']),null);
+  assert.equal(check(q,'是否已经通知同学具体集合出口编号？',history,'not_required',['q']),null);
+  assert.equal(check(q,'已经通知大家具体的集合出口编号了吗？',history),null);
+  assert.equal(check(q,'是否已经批准这笔退款？',history),null);
+  assert.equal(check(q,'具体是在地铁站哪个出口集合？','郊游的集合点原来在地铁站出口。'),null);
+});
+
+test('changed status and narrower claims cannot answer a different question',()=>{
+  const check=(q,text,later,kind='transcript')=>parseReply(JSON.stringify({
+    shouldRespond:true,evidence:'confirmed',reply:text,sourceIds:['s1']
+  }),new Map([['q',{text:q}],['s1',{text,id:'a',kind,speaker:'me'}],
+    ...(later?[['s2',{text:later,id:'b',kind,speaker:'me'}]]:[])]));
+  for(const kind of ['transcript','reference_files']){
+    for(const [q,old,later] of [
+      ['大厅支持现金结算吗？','大厅支持现金结算。','大厅从今天起不支持现金结算。'],
+      ['西门允许刷卡通行吗？','西门允许刷卡通行。','西门已暂停刷卡通行服务。'],
+      ['东站支持柜台换票吗？','东站支持柜台换票。','东站不再办理柜台换票。'],
+      ['南门允许携带饮料吗？','南门允许携带饮料。','南门已明确禁止携带饮料。']
+    ]) assert.equal(check(q,old,later,kind),null,later);
+    assert.ok(check('东站支持柜台换票吗？','东站支持柜台换票。','西站不再办理柜台换票。',kind));
+  }
+  assert.equal(check('周六能送货吗？','我方已批准周六送货。','我方已改为周日送货。'),null);
+  assert.equal(check('周二能安装吗？','我方已同意周二安装。','周二安装不再安排。'),null);
+  assert.ok(check('周六能送货吗？','我方已批准周六送货。','我方已改为周日安装。'));
+  assert.equal(check('中心支持扫码签到吗？','东部中心支持扫码签到。'),null);
+  assert.equal(check('小区公寓的租金是多少？','小区公寓的租金上限为四千元。'),null);
+  assert.ok(check('小区公寓的租金上限是多少？','小区公寓的租金上限为四千元。'));
+  assert.ok(check('东部中心支持扫码签到吗？','东部中心支持扫码签到。'));
+  assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',
+    reply:'系统故障后能用备用机器吗？',sourceIds:[]}),new Map([['q',{text:'担心服务可靠性。'}]])),null);
+  assert.ok(parseReply(JSON.stringify({shouldRespond:true,evidence:'not_required',
+    reply:'能否明确小问题与真正故障的区分标准？',sourceIds:[]}),new Map([['q',{text:'怕真正的故障被淹没。'}]])));
+  assert.equal(selectRequest({text:'先把刚才的问题撤回。',speaker:'other'},[]),null);
+  assert.equal(selectRequest({text:'先把刚才的问题撤回，票价多少？',speaker:'other'},[]),'票价多少？');
+  assert.equal(selectRequest({text:'先把刚才的问题撤回可以吗？',speaker:'other'},[]),'先把刚才的问题撤回可以吗？');
+});
+
 test('an unresolved request keeps the responsible party, deadline and scope',()=>{
   const check=(q,reply)=>parseReply(JSON.stringify({
     shouldRespond:true,evidence:'insufficient',reply,sourceIds:[]
