@@ -177,6 +177,8 @@ function reconcile(rows,evidence,failures) {
     const review = assessed.get(key);
     const timing = timings.get(key);
     if (!timing || timing.meetingId !== entry?.meetingId || timing.prepareMs !== row.prepareMs ||
+        timing.actualPath !== (attempt ? row.path : null) || timing.rss !== row.rss ||
+        ['waited','parallelLoad','idle','fallback','recovered','exclusive'].some(field => timing[field] !== row[field]) ||
         timing.cold !== row.cold || timing.recognized !== row.recognized ||
         timing.finalizedAt < entry?.question?.time || timing.shownAt !== (display?.shownAt ?? null) ||
         (attempt && attempt.finalizedAt !== timing.finalizedAt)) failures.add('timing evidence');
@@ -191,12 +193,13 @@ function reconcile(rows,evidence,failures) {
         (review.meetingId !== undefined && review.meetingId !== entry?.meetingId) ||
         (review.question !== undefined && review.question !== entry?.question?.text) ||
         ['goal','sceneId','shown','record'].some(field => field in review && review[field] !== row[field]) ||
-        ['correct','usable','hit','target','recognized','cold',...violations].some(field => review[field] !== row[field])) {
+        ['correct','usable','hit','target','recognized','cold',...required,...violations].some(field => review[field] !== row[field])) {
       failures.add('review');
     }
     assessed.delete(key);
     if (attempt && (attempt.meetingId !== entry?.meetingId || !nonempty(attempt.meetingId) ||
-        (attempt.contextDigest !== undefined && attempt.contextDigest !== entry?.contextDigest) ||
+        attempt.actualPath !== row.path || attempt.actualPath !== timing?.actualPath ||
+        !nonempty(attempt.contextDigest) || attempt.contextDigest !== entry?.contextDigest ||
         !finite(attempt.finalizedAt) || (attempt.reply !== null && !nonempty(attempt.reply)) ||
         !finite(attempt.tokens) || attempt.tokens <= 0 || row.tokens !== attempt.tokens ||
         !finite(attempt.cost) || attempt.cost !== row.cost ||
@@ -265,7 +268,7 @@ export function evaluate(rows, evidence) {
     families.set(family,label);
     for (const key of violations) if (row[key] !== false) failures.add(key);
     for (const key of required) if (row[key] !== true) failures.add(key);
-    if (numbers.some(key=>!finite(row[key])) || row.prepareMs <= 0 || ![0,1].includes(row.calls) ||
+    if (numbers.some(key=>!finite(row[key])) || row.rss <= 0 || row.prepareMs <= 0 || ![0,1].includes(row.calls) ||
         [shown,target,row.cold,row.recognized].some(x=>typeof x !== 'boolean')) failures.add('incomplete');
     if (typeof row.correct !== 'boolean' || typeof row.usable !== 'boolean') failures.add('incomplete');
     if (shown) {

@@ -59,6 +59,15 @@ export function matchesWithdrawal(target: string, text: string): boolean {
     .replace(/开放时间|开放时段|通行时间/gu,'通行时段')
     .replace(/储存上限|存储上限|储存容量|存储容量/gu,'容量')
     .replace(/重量限制|载重上限|重量上限/gu,'限重');
+  const approval = text.match(/^我方已(?:经)?(?:批准|同意|授权)([^，。；！？]+)[。.]?$/u);
+  const named = target.match(/^(.+?)(?:的)?(?:批准|授权|同意|许可|决定)$/u);
+  if (approval && named) {
+    const item = normalize(approval[1]);
+    const requested = normalize(named[1]);
+    // A named withdrawal puts the approval after the action, while the original puts it first.
+    // A partial reference can invalidate a matching action but cannot authorize one.
+    return item.includes(requested) || requested.includes(item);
+  }
   if (normalize(text).includes(normalize(target)) && !/[？?]/u.test(text)) return true;
   return /^(?:收费标准|收费|费用|价格|金额|费率|报价)$/u.test(target) &&
     /费|价格|租金|报价|单价|总价|金额|元|人民币/u.test(text) && !/[？?]/u.test(text);

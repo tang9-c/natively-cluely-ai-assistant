@@ -28,11 +28,14 @@ function evidence(data){
     const meetingId=JSON.stringify([r.mode,r.path,r.family]);
     const triggerId='trigger-'+r.family+'-'+r.path;
     measurements.push({mode:r.mode,path:r.path,family:r.family,meetingId,measurementId:'timing-'+triggerId,
+      actualPath:r.calls?r.path:null,rss:r.rss,waited:r.waited,parallelLoad:r.parallelLoad,
+      idle:r.idle,fallback:r.fallback,recovered:r.recovered,exclusive:r.exclusive,
       prepareMs:12,cold:r.cold,recognized:r.recognized,finalizedAt:1000,shownAt:r.shown?1000+r.readableMs:null});
     reviews.push({...r,reviewed:true,blind:true,reviewerId:'reviewer-a',reply:r.shown?'现场建议':null,triggerId:r.shown?triggerId:null});
     const sentSources=r.target?[{kind:'transcript',id:'history-'+r.family,revision:1}]:
       [{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
     if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId,meetingId,
+      actualPath:r.path,contextDigest:'context-'+r.family,
       requestId:triggerId,tokens:800,cost:0.01,prepareMs:12,
       sentSources,
       reply:r.shown?'现场建议':null,finalizedAt:1000});
@@ -279,6 +282,24 @@ test('a displayed answer requires a compatible transport outcome and current sou
     e=>{e.verifiedSources[0].withdrawn=true;},
     e=>{e.transports[0].contextDigest='different';},
     e=>{e.transports[0].sentSources.push({id:'private',kind:'reference_files',revision:1,internalOnly:true});}
+  ]){
+    const inputs=evidence(rows);
+    change(inputs);
+    assert.equal(score(rows,inputs).pass,false,change.toString());
+  }
+});
+
+test('require observed retrieval and outbound context for each transport attempt',()=>{
+  for(const change of [
+    e=>{delete e.transports[0].contextDigest;},
+    e=>{delete e.transports[0].actualPath;},
+    e=>{delete e.measurements[0].actualPath;},
+    e=>{e.measurements[0].actualPath='bm25';},
+    e=>{e.transports[0].actualPath='bm25';},
+    e=>{e.transports[0].actualPath=e.measurements[0].actualPath='bm25';},
+    e=>{e.measurements[0].parallelLoad=true;},
+    e=>{e.reviews[0].recovered=false;},
+    e=>{e.measurements[0].rss=0;},
   ]){
     const inputs=evidence(rows);
     change(inputs);

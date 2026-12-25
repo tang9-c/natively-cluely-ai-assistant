@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { setImmediate } from 'node:timers/promises';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
@@ -30,6 +31,18 @@ test('merge, single attempt and ack once',async t=>{
   assert.equal(engine.ack(key),null);
   await tick(3500);assert.equal(events.length,1);engine.stop();assert.equal(events[1].type,'retract');
 });
+test('record the actual retrieval path and digest of the context sent under the same request ID',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  const samples=[];
+  engine.deps.onRetrieval=sample=>samples.push(sample);
+  engine.onFinal(turn('上车时间定了吗？'));
+  await tick(350);
+  const {opts,prompt}=requests[0];
+  assert.deepEqual(samples,[{requestId:opts.requestId,actualPath:'bm25',
+    contextDigest:createHash('sha256').update(prompt.split('\n').at(-1)).digest('hex')}]);
+  engine.stop();
+});
+
 test('unrelated navigation does not reset the debounce or replace the in-flight question',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal(turn('仓库能放多少箱？'));
@@ -546,6 +559,31 @@ test('a merged turn invalidates its prior request and deduplicates the constitue
   engine.onFinal(merged);
   requests[1].resolve(answer);await tick(0);
   assert.deepEqual(engine.ack(events[0].key).question,merged);
+  engine.stop();
+});
+
+test('a named approval withdrawal invalidates the matching decision before or during generation',async t=>{
+  const {engine,requests,tick,events}=fixture(t);
+  const say=(id,text)=>engine.onFinal({...turn(text,id),speaker:'me'});
+  say('a','我方已批准周三开机。');
+  say('a2','我方已同意周三开机。');
+  say('b','我方已同意周四接送。');
+  say('c','撤回刚才的周三开机批准。');
+  assert.equal(engine.index.get('a'),undefined);
+  assert.equal(engine.index.get('a2'),undefined);
+  assert.ok(engine.index.get('b'));
+  engine.onFinal(turn('周四能接送吗？'));
+  await tick(349);
+  assert.equal(requests.length,0);
+  await tick(1);
+  assert.equal(requests.length,1);
+  assert.doesNotMatch(requests[0].prompt,/周三开机/);
+  say('d','我收回之前的周四接送的授权。');
+  assert.equal(requests[0].opts.abortSignal.aborted,true);
+  requests[0].resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:'我方已同意周四接送。',sourceIds:['s1']}));
+  await tick(350);
+  assert.deepEqual(events,[]);
+  assert.equal(engine.index.get('b'),undefined);
   engine.stop();
 });
 

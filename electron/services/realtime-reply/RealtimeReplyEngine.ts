@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
 import { afterWithdrawal, matchesWithdrawal, withdrawalTarget, endsRequest, isFiller, materialConflict, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
@@ -20,6 +20,7 @@ type ReplyDeps = {
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
   thirdParties: () => readonly string[];
   emit: (event: ReplyEvent) => void;
+  onRetrieval?: (sample: {requestId: string; actualPath: 'bm25' | 'hybrid'; contextDigest: string}) => void;
   local?: IEmbeddingProvider & {release?(): void; isReady?(): boolean};
 };
 
@@ -117,17 +118,22 @@ export class RealtimeReplyEngine {
       const target = withdrawalTarget(turn.text);
       const questionOnly = /^(?:问题|提问|请求|问|题)$/u.test(target);
       const general = !target || /^(?:话|说法|内容|那句|那条|那句话|那一问)$/u.test(target);
-      const previous = prior ?? this.index.latest(t =>
+      const matches = (t: Turn) =>
         (t.finalizedAt ?? t.time) <= finalizedAt &&
         t.speaker === turn.speaker && !isFiller(t.text) &&
-        (questionOnly ? /[？?]|吗|呢/u.test(t.text) : general || matchesWithdrawal(target,t.text)));
-      if (previous && previous.speaker === turn.speaker) {
+        (questionOnly ? /[？?]|吗|呢/u.test(t.text) : general || matchesWithdrawal(target,t.text));
+      const namedApproval = /.+(?:批准|授权|同意|许可|决定)$/u.test(target);
+      let previous = prior ?? this.index.latest(matches);
+      while (previous && previous.speaker === turn.speaker) {
         if (!remaining || previous.id !== turn.id) this.withdrawn.add(previous.id);
         this.index.remove(previous.id);
         this.missing.delete(previous.id);
         this.recent = this.recent.filter(t => t.id !== previous.id);
+        if (this.affectsRequest(previous)) this.invalidate();
+        if (!namedApproval || prior) break;
+        previous = this.index.latest(matches);
       }
-      if ((previous && this.affectsRequest(previous)) || (!late && (general || questionOnly))) this.invalidate();
+      if (!late && (general || questionOnly)) this.invalidate();
       if (!remaining) {
         this.withdrawn.add(turn.id);
         if (turn.speaker === 'me' && !late) this.onSelfSpeaking(false);
@@ -209,12 +215,17 @@ export class RealtimeReplyEngine {
               new Promise<undefined>(resolve=>setTimeout(resolve,35))]) : undefined,
       ]);
       if (signal.aborted) return;
-      const history = this.index.search(query,exclude,vector).turns;
+      const {turns:history,path:actualPath} = this.index.search(query,exclude,vector);
       const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
       const remaining = this.expiresAt - Date.now();
       if (this.deps.valid?.() === false || !prepared || remaining <= 0 || !stillAllowed(prepared,this.allowed) ||
           llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
       request.prepared = prepared;
+      // Bind the observed retrieval to the exact serialized context, without logging raw text.
+      this.deps.onRetrieval?.({
+        requestId:triggerId, actualPath,
+        contextDigest:createHash('sha256').update(prepared.prompt.slice(prepared.prompt.lastIndexOf('\n')+1)).digest('hex'),
+      });
       const raw = await llm.generateContentStructured(prepared.prompt, {
         requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
         abortSignal:signal,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
