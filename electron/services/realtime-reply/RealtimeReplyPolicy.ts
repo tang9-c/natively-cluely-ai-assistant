@@ -28,6 +28,11 @@ export function replyInstructions(mode: string): string {
   return instructions + '\n模式：' + JSON.stringify(mode);
 }
 
+export function endsRequest(text: string): boolean {
+  const last = text.split(/[，,。；;！？?!]/u).filter(Boolean).at(-1)?.trim() ?? '';
+  return /不用(?:再)?(?:答|回答|查|回复)|先别答|跳过|不必回应|找到了|我看到了/u.test(last) && !/吗|呢|请问/u.test(last);
+}
+
 export function selectRequest(turn: Turn, thirdParties: readonly string[]): string | null {
   if (turn.speaker === 'me') return null;
   const text = turn.text.trim();
@@ -46,8 +51,7 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
       !/(?:请|问|那|再|换|由|，)(?:你们|贵方|供应商)|先等|先别/u.test(addressed)) return null;
 
 
-  const last = text.split(/[，,。；;！？?!]/u).filter(Boolean).at(-1)?.trim() ?? '';
-  if (/不用(?:再)?(?:答|回答|查|回复)|先别答|跳过|不必回应|找到了|我看到了/u.test(last) && !/吗|呢|请问/u.test(last)) return null;
+  if (endsRequest(text)) return null;
   const handoff = text.match(/(?:先等一下|不用回答了|先等等|先别答)[，,。；;]\s*(.+)$/u);
   return handoff ? selectRequest({ ...turn, text: handoff[1] }, thirdParties) : text;
 }

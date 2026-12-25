@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { endsRequest, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
@@ -94,7 +94,7 @@ export class RealtimeReplyEngine {
     }
     const q = selectRequest(turn, this.deps.thirdParties());
     if (!q) {
-      if (revised || /撤回|不用|先别|跳过|找到了/u.test(turn.text)) this.invalidate();
+      if (revised || endsRequest(turn.text.trim()) || /撤回|不用|先别|跳过|找到了/u.test(turn.text)) this.invalidate();
       return;
     }
     this.invalidate();

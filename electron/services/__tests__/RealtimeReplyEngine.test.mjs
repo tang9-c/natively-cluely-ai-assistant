@@ -128,3 +128,56 @@ test('recheck reference file version between notification and read',async t=>{
   assert.equal(engine.ack(events[0].key),null);
   engine.stop();
 });
+
+test('self-answer cancels the pending question but a new question still waits 350 ms',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal(turn('几号发货？'));await tick(349);
+  engine.onFinal(turn('单子上写着，我看到了。'));await tick(351);
+  assert.equal(requests.length,0);
+  engine.onFinal(turn('我看到了新报价，运费怎么算？'));await tick(349);
+  assert.equal(requests.length,0);await tick(1);
+  assert.equal(requests.length,1);
+  assert.match(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,/运费怎么算/);
+  engine.stop();
+});
+
+test('self-answer aborts in-flight work and rejects a late result',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('仓库够用吗？'));await tick(350);
+  engine.onFinal(turn('我看到了。'));
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  requests[0].resolve(answer);await tick(350);
+  assert.deepEqual(events,[]);
+  engine.stop();
+});
+
+test('self-answer clears a held reply and retracts a visible or acknowledged card once',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  for (const state of ['held','visible','acknowledged']) {
+    engine.onFinal(turn('还有空位吗？',state));await tick(350);
+    if(state==='held') engine.onSelfSpeaking(true);
+    requests.at(-1).resolve(answer);await tick(0);
+    const key=events[0]?.key;
+    if(state==='acknowledged') assert.ok(engine.ack(key));
+    engine.onFinal(turn('我看到了。','resolved-'+state));
+    engine.onSelfSpeaking(false);await tick(350);
+    if(state==='held') assert.deepEqual(events,[]);
+    else {
+      assert.deepEqual(events.map(e=>e.type),['show','retract']);
+      assert.deepEqual(events[1].key,key);
+      assert.equal(engine.read(key),null);
+      assert.equal(engine.ack(key),null);
+    }
+    events.length=0;
+  }
+  engine.stop();
+});
+
+test('ordinary acknowledgments keep pending work, explicit dismissal cancels it',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal(turn('剩余库存多少？'));engine.onFinal(turn('嗯。'));await tick(350);
+  assert.equal(requests.length,1);
+  engine.onFinal(turn('这题不必回应。'));
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  engine.stop();
+});
