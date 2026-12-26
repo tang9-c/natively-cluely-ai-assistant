@@ -13,6 +13,7 @@
 // These tests pin the behavior in the source so a regression is loud.
 
 import { test } from 'node:test';
+import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -31,29 +32,20 @@ test('SessionTracker caches the latest interim USER segment (mirror of interview
   );
 });
 
-test('handleTranscript caches interim user segments to lastInterimUser', () => {
-  // Extract the handleTranscript method body
-  const start = source.indexOf('handleTranscript(segment: TranscriptSegment');
-  assert.ok(start >= 0, 'handleTranscript method must exist');
-  // Find the next top-level method or end of class
-  const nextMethod = source.indexOf('\n    public ', start + 1);
-  const end = nextMethod >= 0 ? nextMethod : source.length;
-  const body = source.slice(start, end);
-
-  // In the speaker === 'user' branch, when segment.final is false,
-  // it must write to this.lastInterimUser. Today the branch is a log-only stub.
-  assert.match(
-    body,
-    /if\s*\(\s*segment\.speaker\s*===\s*['"]user['"]\s*\)\s*\{[\s\S]{0,400}lastInterimUser/,
-    "handleTranscript's user branch must write non-final segments to this.lastInterimUser (mirroring the interviewer branch's lastInterimInterviewer assignment)"
-  );
-
-  // And the final segment must clear it
-  assert.match(
-    body,
-    /else\s*\{[\s\S]{0,200}lastInterimUser\s*=\s*null/,
-    "handleTranscript's user branch must clear this.lastInterimUser on a final segment (mirror of lastInterimInterviewer)"
-  );
+test('only a matching final clears the pending interim for each speaker', () => {
+  const { SessionTracker } = loadReplyModule('electron/SessionTracker.ts', { './llm': {} });
+  for (const speaker of ['user', 'interviewer']) {
+    const tracker = new SessionTracker();
+    const preview = {speaker, segmentId:'a', text:'预览', final:false, editRevision:2, timestamp:1000};
+    const pending = () => speaker === 'user' ? tracker.getLastInterimUser() : tracker.getLastInterimInterviewer();
+    tracker.handleTranscript(preview);
+    assert.equal(pending()?.text, '预览');
+    tracker.handleTranscript({...preview, segmentId:'b', final:true});
+    tracker.handleTranscript({...preview, editRevision:1, final:true});
+    assert.equal(pending()?.text, '预览');
+    tracker.handleTranscript({...preview, final:true, text:'定稿'});
+    assert.equal(pending(), null);
+  }
 });
 
 test('flushInterimTranscript promotes BOTH interviewer and user interim segments', () => {

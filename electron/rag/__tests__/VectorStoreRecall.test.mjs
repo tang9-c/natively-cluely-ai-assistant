@@ -169,6 +169,27 @@ test('identical nonzero vectors do not each require exact JS rescoring', async t
   assert.deepEqual((await store.searchSimilar([...outlier],{spaceKey:'active',limit:1})).map(r=>r.id),[513]);
 });
 
+test('K+1 outliers do not force rescoring the duplicate population', async t => {
+  const {db,store,query} = setup(t);
+  db.exec("INSERT INTO meetings(id,embedding_space) VALUES('m','active')");
+  query.fill(1);
+  const insert = db.prepare("INSERT INTO chunks(id,meeting_id,cleaned_text,embedding) VALUES(?,'m','test',?)");
+  const same = Buffer.from(Float32Array.from(query).buffer);
+  const opposite = Buffer.from(Float32Array.from(query,x=>-x).buffer);
+  for (let i=1;i<=512;i++) insert.run(i,same);
+  for (let i=513;i<=528;i++) insert.run(i,opposite);
+  let calls = 0;
+  const register = db.function.bind(db);
+  db.function = (name,options,fn) => register(name,options,function(a,b){calls++;return fn(a,b);});
+  for (const count of [16,17]) {
+    if (count===17) insert.run(529,opposite);
+    calls=0;
+    const rows = await store.searchSimilar(query,{spaceKey:'active',limit:16});
+    assert.deepEqual(rows.map(r=>r.id),Array.from({length:16},(_,i)=>i+1));
+    assert.ok(calls<=count+1, count+' exceptions caused '+calls+' scores');
+  }
+});
+
 test('a zero query breaks all ties by id without scoring the whole corpus', async t => {
   const { db, store, query } = setup(t);
   db.exec(`

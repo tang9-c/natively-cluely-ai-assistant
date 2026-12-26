@@ -172,50 +172,43 @@ function scopedNeighbors(db: Database.Database, message: NativeVecSearchChunksMe
             .all(params) as any[];
     }
 
-    // A sample only chooses a possible duplicate. Check all exceptions in the
-    // same snapshot, falling back as soon as there are more than K.
-    const repeated = db.transaction(() => {
+    // Split off one byte-identical group. Top K from each disjoint set
+    // suffices for the global top K, regardless of the number of exceptions.
+    return db.transaction(() => {
         const sample = db.prepare(`SELECT r.embedding ${source} ${scope} LIMIT 3`)
             .pluck().all(params) as Buffer[];
         if (!sample.length) return [];
         const shared = sample.find((value, i) => sample.some((other, j) => j < i && value.equals(other)));
-        if (!shared) return;
-        const exceptions = db.prepare(`SELECT ${columns}, query_cosine(@query, r.embedding) AS similarity
-            ${source} ${scope} AND r.embedding <> @shared LIMIT @limit + 1`)
-            .all({ ...params, shared, query: queryBlob }) as any[];
-        if (exceptions.length > limit) return;
 
-        // Identical vectors tie exactly, so only the first K by ID can win.
+        // The squared norms must be normal finite float32 values. For both
+        // candidates allow four accumulated rounding errors per dimension.
+        const roundingBand = 2 * 4 * dim * 2 ** -24;
+        const others = db.prepare(`
+            WITH distances AS MATERIALIZED (
+                SELECT r.id, CASE
+                    WHEN @norm BETWEEN @minNorm AND @maxNorm
+                     AND vec_distance_l2(r.embedding, zeroblob(@bytes)) BETWEEN @minNorm AND @maxNorm
+                    THEN vec_distance_cosine(r.embedding, @query)
+                    ELSE 1 - query_cosine(@query, r.embedding)
+                END AS distance
+                ${source} ${scope} ${shared ? 'AND r.embedding <> @shared' : ''}
+            )
+            SELECT ${columns}, query_cosine(@query, r.embedding) AS similarity ${source}
+            WHERE r.id IN (
+                SELECT id FROM distances WHERE distance <= COALESCE(
+                    (SELECT distance FROM distances ORDER BY distance LIMIT 1 OFFSET @limit - 1), 2
+                ) + @roundingBand
+            )
+            ORDER BY similarity DESC, r.id LIMIT @limit
+        `).all({ ...params, shared, query: queryBlob, norm, minNorm: 2 ** -63, maxNorm: 2 ** 63, roundingBand }) as any[];
+        if (!shared) return others;
+
         const similarity = cosineSimilarityF32(query, new Float32Array(shared.buffer, shared.byteOffset, dim), 0, dim);
         const winners = db.prepare(`SELECT ${columns}, @similarity AS similarity
             ${source} ${scope} AND r.embedding = @shared ORDER BY r.id LIMIT @limit`)
             .all({ ...params, shared, similarity }) as any[];
-        if (!exceptions.length) return winners;
-        return winners.concat(exceptions).sort((a, b) => b.similarity - a.similarity || a.id - b.id).slice(0, limit);
+        return winners.concat(others).sort((a, b) => b.similarity - a.similarity || a.id - b.id).slice(0, limit);
     })();
-    if (repeated) return repeated;
-
-    // The squared norms must be normal finite float32 values. For both
-    // candidates allow four accumulated rounding errors per dimension.
-    const roundingBand = 2 * 4 * dim * 2 ** -24;
-    return db.prepare(`
-        WITH distances AS MATERIALIZED (
-            SELECT r.id, CASE
-                WHEN @norm BETWEEN @minNorm AND @maxNorm
-                 AND vec_distance_l2(r.embedding, zeroblob(@bytes)) BETWEEN @minNorm AND @maxNorm
-                THEN vec_distance_cosine(r.embedding, @query)
-                ELSE 1 - query_cosine(@query, r.embedding)
-            END AS distance
-            ${source} ${scope}
-        )
-        SELECT ${columns}, query_cosine(@query, r.embedding) AS similarity ${source}
-        WHERE r.id IN (
-            SELECT id FROM distances WHERE distance <= COALESCE(
-                (SELECT distance FROM distances ORDER BY distance LIMIT 1 OFFSET @limit - 1), 2
-            ) + @roundingBand
-        )
-        ORDER BY similarity DESC, r.id LIMIT @limit
-    `).all({ ...params, query: queryBlob, norm, minNorm: 2 ** -63, maxNorm: 2 ** 63, roundingBand }) as any[];
 }
 
 parentPort.on('message', (message: WorkerMessage) => {

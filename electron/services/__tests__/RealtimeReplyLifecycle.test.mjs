@@ -73,7 +73,7 @@ test('real transcript route skips all history scans on append and suppresses liv
   const calls=[];
   const main=Object.assign(new Main(),{isMeetingActive:true,liveRetention:true,recordOnboardingMeetingEvent(){},
     logMeetingEchoDiagnostics(){},transcriptIpcBatcher:{enqueue(){}},
-    intelligenceManager:{getSessionGeneration:()=> 's',canPersistMeeting:()=>true,handleTranscript:segment=>{
+    intelligenceManager:{getSessionGeneration:()=> 's',matchesPreview:()=>false,canPersistMeeting:()=>true,handleTranscript:segment=>{
       calls.push('append');return {segment};
     }},
     ragManager:{feedLiveTranscript(){calls.push('index')}}});

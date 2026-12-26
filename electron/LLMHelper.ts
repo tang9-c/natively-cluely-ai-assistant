@@ -154,14 +154,15 @@ function assertCanSend(options: ProviderRequestOptions) {
   if (options.canSend?.() === false) throw new Error('Request no longer current');
 }
 
-// Automatic replies have a single transport attempt. Keep shared clients' manual defaults.
+// Guarded vision retries must return through assertCanSend before another attempt.
 function sdkRequestOptions(options: ProviderRequestOptions) {
   assertCanSend(options);
   const { timeoutMs, abortSignal, qcloudRequestClass } = options;
-  const automatic = qcloudRequestClass === 'realtime_reply';
-  if (!timeoutMs && !abortSignal && !automatic) return undefined;
+  const singleAttempt = qcloudRequestClass === 'realtime_reply' ||
+    (options.canSend && options.dataScopes?.includes('screenshots'));
+  if (!timeoutMs && !abortSignal && !singleAttempt) return undefined;
   return {
-    ...(automatic ? { maxRetries: 0 } : {}),
+    ...(singleAttempt ? { maxRetries: 0 } : {}),
     ...(timeoutMs ? { timeout: timeoutMs } : {}),
     ...(abortSignal ? { signal: abortSignal } : {}),
   };
@@ -463,9 +464,13 @@ export class LLMHelper {
     abortSignal?: AbortSignal,
   ): Promise<string> {
     abortSignal?.throwIfAborted();
-    const options = { abortSignal };
-    // Some vision adapters inline the image before reaching the provider.
-    assertProviderDataScopes(providerId, ['screenshots'], this.getProviderScopePolicy());
+    // Re-read permissions at dispatch, including after queueing, image I/O and retries.
+    const scopes = this.scopesForPayload(userPrompt, [imagePath]);
+    assertProviderDataScopes(providerId, scopes, this.getProviderScopePolicy());
+    const options = {
+      abortSignal, dataScopes: scopes,
+      canSend: () => !getDeniedDataScopes(scopes, this.getProviderScopePolicy()).length,
+    };
     switch (providerId) {
       case 'doubao':
         return this.generateWithDoubao(userPrompt, systemPrompt, [imagePath], undefined, options);
@@ -488,7 +493,7 @@ export class LLMHelper {
         const modelId = providerId === 'gemini_flash'
           ? 'gemini-3.1-flash-lite-preview'
           : 'gemini-3.1-pro-preview';
-        return this.generateContent(contents, modelId, abortSignal);
+        return this.generateContent(contents, modelId, options);
       }
       case 'custom': {
         if (!this.customProvider) {
@@ -1124,7 +1129,7 @@ export class LLMHelper {
   /**
    * Generate content using the currently selected model
    */
-  private async generateContent(contents: any[], modelIdOverride?: string, abortSignal?: AbortSignal): Promise<string> {
+  private async generateContent(contents: any[], modelIdOverride?: string, options: ProviderRequestOptions = {}): Promise<string> {
     if (!this.client) throw new Error("Gemini client not initialized")
     this.assertOutboundScopes('gemini', JSON.stringify(contents));
 
@@ -1132,13 +1137,14 @@ export class LLMHelper {
     console.log(`[LLMHelper] Calling ${targetModel}...`)
 
     return this.withRetry(async () => {
-      abortSignal?.throwIfAborted();
+      assertCanSend(options);
       // @ts-ignore
       const response = await this.client!.models.generateContent({
         model: targetModel,
         contents: contents,
         config: {
-          abortSignal,
+          abortSignal: options.abortSignal,
+          ...(options.canSend ? { httpOptions: { retryOptions: { attempts: 1 } } } : {}),
           maxOutputTokens: MAX_OUTPUT_TOKENS,
           temperature: 0.4,
         }
@@ -3049,7 +3055,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // CACHE BOUNDARY: system blocks are static; dynamic content lives in `messages` only.
         ...(systemPrompt ? { system: this.buildClaudeSystemBlocks(systemPrompt, model) } : {}),
         messages: [{ role: "user", content }],
-      }, sdkRequestOptions({ canSend: options.canSend, abortSignal: options.abortSignal, qcloudRequestClass: options.qcloudRequestClass }));
+      }, sdkRequestOptions({ ...options, timeoutMs: undefined }));
       return await stream.finalMessage();
     };
     const response = await this.withTimeout(
@@ -5483,16 +5489,11 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       timeoutHandle = setTimeout(() => reject(new Error(`${operationName} timed out after ${timeoutMs}ms`)), timeoutMs);
     });
 
-    // Suppress unhandled-rejection if the original promise settles after the timeout wins the race
-    promise.catch(() => { });
-
-    return Promise.race([
-      promise.then(result => {
-        clearTimeout(timeoutHandle!);
-        return result;
-      }),
-      timeoutPromise,
-    ]);
+    try {
+      return await Promise.race([promise, timeoutPromise]);
+    } finally {
+      clearTimeout(timeoutHandle!);
+    }
   }
 
   /**

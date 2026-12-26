@@ -34,6 +34,7 @@ test('the registered vision adapter rechecks cancellation after queueing and for
   const provider=buildVisionProviders({mode:'vision_first',localOnly:false,scopeAllowsScreenshots:true}).find(p=>p.id==='openai');
   const delivered=[],queued=[];
   helper.openaiClient={chat:{completions:{create:async(_,opts)=>{
+    assert.equal(opts?.maxRetries, 0);
     delivered.push(opts?.signal);return {choices:[{message:{content:'ok'}}]};
   }}}};
   helper.processImage=async()=>({mimeType:'image/png',data:'c3ludGhldGlj'});
@@ -51,9 +52,63 @@ test('the registered vision adapter rechecks cancellation after queueing and for
     await assert.rejects(pending, error => error === reason);
     assert.equal(delivered.length, 0);
   }
+  let screenshots = true;
+  helper.getProviderScopePolicy = () => ({ screenshots, transcript: true });
+  const gate = Promise.withResolvers();
+  helper.rateLimiters.openai.acquire = () => gate.promise;
+  const pending = invoke(new AbortController().signal);
+  screenshots = false;
+  gate.resolve();
+  await assert.rejects(pending);
+  assert.equal(delivered.length, 0);
+  screenshots = true;
   const active = new AbortController();
   assert.equal(await invoke(active.signal), 'ok');
   assert.deepEqual(delivered, [active.signal]);
+});
+
+test('vision retries and direct Gemini calls recheck permission after preparation', async t => {
+  const { helper } = fixture(t, async () => assert.fail('unexpected transport'));
+  let allowed = true;
+  let calls = 0;
+  helper.getProviderScopePolicy = () => ({ screenshots: allowed, transcript: true });
+  let attempts;
+  helper.client = { models: { generateContent: async ({config}) => {
+    attempts = config.httpOptions?.retryOptions?.attempts;
+    calls++;
+    allowed = false;
+    throw Object.assign(new Error('transient'), { status: 429 });
+  } } };
+  await assert.rejects(helper.runVisionRequest('gemini_flash', 'test', '', 'package.json'));
+  assert.equal(calls, 1);
+  assert.equal(attempts, 1);
+  allowed = true;
+  const pending = helper.runVisionRequest('gemini_pro', 'test', '', 'package.json');
+  allowed = false;
+  await assert.rejects(pending);
+  assert.equal(calls, 1);
+});
+
+test('a rejected vision request releases its timeout immediately', async t => {
+  const { helper } = fixture(t, async () => assert.fail('unexpected transport'));
+  const timers = new Set();
+  const schedule = globalThis.setTimeout, clear = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => {
+    const timer = schedule(fn, ms, ...args);
+    if (ms === 60000 || ms === 120000) timers.add(timer);
+    return timer;
+  });
+  t.mock.method(globalThis, 'clearTimeout', timer => { timers.delete(timer); clear(timer); });
+  t.after(() => timers.forEach(clear));
+  helper.openaiClient = { chat: { completions: { create: assert.fail } } };
+  helper.claudeClient = { messages: { stream: assert.fail } };
+  helper.processImage = async () => ({ mimeType: 'image/png', data: 'YQ==' });
+  for (const id of ['openai', 'claude']) {
+    const controller = new AbortController();
+    helper.rateLimiters[id].acquire = async () => controller.abort();
+    await assert.rejects(helper.runVisionRequest(id, 'test', '', 'package.json', controller.signal), {name:'AbortError'});
+  }
+  assert.equal(timers.size, 0);
 });
 
 test('vision cancellation during preparation prevents every remaining cloud transport', async t => {

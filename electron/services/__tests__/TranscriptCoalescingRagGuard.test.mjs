@@ -58,6 +58,7 @@ function fixture(t) {
     isMeetingActive: true, liveRetention: true, ragManager,
     logMeetingEchoDiagnostics() {}, recordOnboardingMeetingEvent() {}, transcriptIpcBatcher: { enqueue(p) { delivered.push(p); } },
     intelligenceManager: {
+      matchesPreview: segment => session.matchesPreview(segment),
       isStalePreview: (id, revision) => session.isStalePreview(id, revision),
       getSessionGeneration: () => session.getSessionGeneration(),
       canPersistMeeting: () => session.canPersistMeeting('forever'),
@@ -68,6 +69,65 @@ function fixture(t) {
     app.routeTranscriptPayload({ speaker: 'user', segmentId, text, editRevision, timestamp, final: true, ...extra });
   return { session, chunks, index, ragManager, pipeline, send, store, delivered };
 }
+
+test('a copy correction preserves the suffix appended after the copy', async t => {
+  const { session, index, send, delivered } = fixture(t);
+  await index.start('fixture');
+  send('a','本次项目的交付日期');
+  send('b','确定在周三',0,1100);
+  send('m','本次项目的交付日期确定在周三',0,1100,{rawSegmentIds:['a','b']});
+  send('c','下午三点。',0,1200);
+  send('m','本次项目的交付日期确定在周五',1,1100,{rawSegmentIds:['a','b']});
+  send('m','本次项目的交付日期确定在周六',2,1100);
+  const expected = ['本次项目的交付日期确定在周六下午三点。'];
+  assert.deepEqual(session.getFullTranscript().map(s => s.text),expected);
+  assert.deepEqual(index.acceptedSegments.map(s => s.text),expected);
+  assert.deepEqual(overlayTranscript(delivered),expected);
+  assert.ok(session.getFullTranscript()[0].rawSegmentIds.includes('c'));
+  send('b','CONTEXT: internal',3,1100);
+  send('a','新交付日期待定。',1);
+  send('m','旧副本更新。',4,1100,{rawSegmentIds:['a','b']});
+  assert.deepEqual(overlayTranscript(delivered),['新交付日期待定。']);
+});
+
+test('an alias without fragment boundaries cannot overwrite the restored turn', async t => {
+  const { session, index, send, delivered } = fixture(t);
+  await index.start('fixture');
+  send('a','本次项目的交付日期');
+  send('b','确定在周三',0,1100);
+  send('b','CONTEXT: internal',2,1100);
+  const restored = '本次项目的交付日期确定在周五。';
+  send('a',restored,1);
+  send('b','确定在周六。',3,1100);
+  assert.deepEqual(session.getFullTranscript().map(s => s.text),[restored]);
+  assert.deepEqual(index.acceptedSegments.map(s => s.text),[restored]);
+  assert.deepEqual(overlayTranscript(delivered),[restored]);
+});
+
+test('rejected finals clear only their own preview up to the rejected revision', t => {
+  const { session, send, delivered } = fixture(t);
+  send('a','本次项目的交付日期');
+  send('b','确定在周三',0,1100);
+  send('b','CONTEXT: internal',2,1100);
+  send('b','片段预览',3,1100,{final:false});
+  send('b','片段定稿',3,1100);
+  assert.deepEqual(overlayTranscript(delivered),[]);
+  send('c','即将被过滤',0,2000,{final:false});
+  send('c','CONTEXT: internal',0,2000);
+  assert.deepEqual(overlayTranscript(delivered),[]);
+  send('d','新预览',2,2100,{final:false});
+  send('c','CONTEXT: internal',1,2000);
+  send('d','CONTEXT: internal',1,2100);
+  assert.deepEqual(overlayTranscript(delivered),['新预览']);
+  assert.equal(session.getLastInterimUser()?.text,'新预览');
+  send('d','CONTEXT: internal',2,2100);
+  assert.deepEqual(overlayTranscript(delivered),[]);
+  send('d','更新预览',4,2100,{final:false});
+  send('d','CONTEXT: internal',3,2100);
+  assert.deepEqual(overlayTranscript(delivered),['更新预览']);
+  send('e','其他定稿',0,5000);
+  assert.deepEqual(overlayTranscript(delivered),['更新预览','其他定稿']);
+});
 
 test('a whole correction under the primary id replaces all fragments and preserves later edits',async t=>{
   const {session,index,send,delivered}=fixture(t);

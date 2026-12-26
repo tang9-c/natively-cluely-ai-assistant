@@ -2639,10 +2639,10 @@ test('freezing or resetting during manual screenshot preparation prevents stale 
   let calls = 0;
   manager.engine._setIntentClassificationOptionsForTest({});
   manager.engine.whatToAnswerLLM = { async *generateStream() { calls++; yield '模拟回答'; } };
-  let release, signal;
+  let release, signal, screenshots = true;
   const generate = ipcHandler('generate-what-to-say', {
     sanitizeGenerateWhatToSayOptions: x => x, sanitizeModeEvent: x => x,
-    SettingsManager: { getInstance: () => ({ get: () => ({}) }) }, crypto: { randomBytes: () => '' },
+    SettingsManager: { getInstance: () => ({ get: () => ({ screenshots }) }) }, crypto: { randomBytes: () => '' },
     appState: { processingHelper: { getLLMHelper: () => ({ consumeChatImageGrants: () => ['image'] }) },
       getIntelligenceManager: () => manager, getRAGManager() {} },
     prepareWhatToSayContext: input => new Promise(resolve => {
@@ -2675,6 +2675,13 @@ test('freezing or resetting during manual screenshot preparation prevents stale 
   }
   manager.freezeMeetingAutomation();
   manager.reset();
+  const revoked = request('revoked');
+  screenshots = false;
+  release();
+  assert.equal((await revoked).answer, null);
+  assert.equal(calls, 0);
+  assert.deepEqual(emitted, []);
+  screenshots = true;
   const outside = request('outside');
   release();
   assert.equal((await outside).statusCode, 'ok');
@@ -2741,6 +2748,7 @@ test('deletion via a fragment never compares its raw revision to the primary id 
   send('b','确定在周三。',0,1100);
   assert.equal(r2.index.get('a')?.text,'交付周五。');
 
+  send('b','确定在周六。',3,1100);
   send('c','本次项目的验收日期',0,4000);
   send('d','确定在周二。',0,4100);
   engine.handleTranscript({

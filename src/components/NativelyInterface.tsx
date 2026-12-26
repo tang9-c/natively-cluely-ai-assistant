@@ -2064,14 +2064,18 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         if (rollingItems.length > 0) {
           setRollingSegments(previous => rollingItems.reduce((items, transcript) => {
             const id = transcript.canonicalSegmentId ?? transcript.segmentId;
-            if (transcript.removed) return items.filter(item => item.segmentId !== id);
+            if (transcript.removed) return items.filter(item =>
+              item.segmentId !== id || item.final !== transcript.final ||
+              (!item.final && (item.editRevision ?? 0) > (transcript.editRevision ?? 0)));
             if (id && !transcript.final && items.some(item => item.final &&
               (item.segmentId === id || item.rawSegmentIds?.includes(id)))) return items;
             const normalized = { ...transcript, segmentId: id,
               text: transcript.canonicalText ?? transcript.text,
               rawSegmentIds: transcript.canonicalRawSegmentIds ?? transcript.rawSegmentIds };
             const retained = items.filter(item =>
-              item.final || item.speaker !== transcript.speaker,
+              item.final || item.speaker !== transcript.speaker ||
+              (transcript.final && item.segmentId && transcript.segmentId &&
+                (item.segmentId !== transcript.segmentId || (item.editRevision ?? 0) > (transcript.editRevision ?? 0))),
             );
             if (!transcript.final && !transcript.text.trim()) return retained;
             const existing = id && transcript.final ? retained.findIndex(item => item.segmentId === id) : -1;

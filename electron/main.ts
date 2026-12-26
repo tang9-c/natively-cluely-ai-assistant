@@ -1383,6 +1383,7 @@ export class AppState {
         this.intelligenceManager.isStalePreview(routedPayload.segmentId, routedPayload.editRevision)) return;
     this.logMeetingEchoDiagnostics(speaker, routedPayload.text, routedPayload.final, receivedAt);
 
+    const closesPreview = routedPayload.final && transcriptPayload.segmentId && this.intelligenceManager.matchesPreview(routedPayload);
     const result = this.intelligenceManager.handleTranscript(routedPayload, id => {
       if (this.isMeetingActive && this.liveRetention) this.ragManager?.reviseLiveTranscript(id);
       this.transcriptIpcBatcher.enqueue({
@@ -1391,7 +1392,13 @@ export class AppState {
       });
     });
     if (routedPayload.final) {
-      if (!result) return;
+      if (!result) {
+        if (closesPreview) this.transcriptIpcBatcher.enqueue({
+          speaker, segmentId: routedPayload.segmentId, editRevision: routedPayload.editRevision,
+          text: '', final: false, removed: true,
+        });
+        return;
+      }
       const canonical = result.segment;
       Object.assign(routedPayload, {
         canonicalSegmentId: canonical.segmentId, canonicalText: canonical.text,

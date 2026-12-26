@@ -76,7 +76,8 @@ export function selectRequest(turn: Turn, thirdParties: readonly string[]): stri
       /^(?:暂停|休息)(?:[一二三四五六七八九十\d]+分钟|一下|一会儿)(?:吧)?$/u.test(navigation)) return null;
   if (/^(?:我来|我先|现在|下面)?(?:念|宣读|朗读)(?:一下|一遍)?(?:议程|评分标准|规则|通知)/u.test(text) &&
       !/[?？]/u.test(text)) return null;
-  if (/^[^，,；;?？。！!]+[?？]\s*(?:哦[，,]?)?通知里写了[，,][^，,；;?？。！!]+(?:就够了|就行了|就可以了)[。！!]?$/u.test(text)) return null;
+  // Only suppress a direct self-answer repeating the requested action.
+  if (/^[\p{L}\d]+要(\p{L})[\p{L}\d]+吗[?？]\s*哦[，,]?通知里写了[，,]\1[\p{L}\d]+就够了[。！!]?$/u.test(text)) return null;
   return text;
 }
 

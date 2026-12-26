@@ -156,6 +156,7 @@ export class IntelligenceManager extends EventEmitter {
         return this.session.findEffectiveSpeakerVerificationSegment(input);
     }
 
+    matchesPreview(segment: import('./SessionTracker').TranscriptSegment): boolean { return this.session.matchesPreview(segment); }
     isStalePreview(id: string, revision?: number): boolean { return this.session.isStalePreview(id, revision); }
     getSessionGeneration(): string { return this.session.getSessionGeneration(); }
 

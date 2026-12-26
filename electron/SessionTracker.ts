@@ -111,7 +111,7 @@ export class SessionTracker {
     private readonly finalRevisions = new Map<string, number>();
     // Keep merged fragments and their canonical revision for late edits after compaction.
     private readonly mergedParts = new Map<string, { parts: Map<string, string>; segment: TranscriptSegment }>();
-    private readonly wholeCopies = new Set<string>();
+    private readonly wholeCopies = new Map<string, string[]>();
     private fullUsage: any[] = []; // UsageInteraction
     private readonly shownReplies = new Map<string, NonNullable<Meeting['usage']>[number]>();
     private shownCards = new Map<string, {
@@ -328,12 +328,17 @@ export class SessionTracker {
         const revision = segment.editRevision ?? 0;
         const known = this.finalRevisions.get(incomingSegmentKey);
         if (known !== undefined && revision <= known) return null;
+        const copy = this.wholeCopies.get(incomingSegmentKey);
+        const canonicalId = this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
+        const merged = this.mergedParts.get(canonicalId);
+        // After removal, a fragment cannot stand in for the restored whole.
+        if (known !== undefined && canonicalId !== incomingSegmentKey && !merged && !copy) return null;
         if (isInternalTranscriptPrompt(text)) {
             this.finalRevisions.set(incomingSegmentKey, revision);
             if (known !== undefined) {
-                const id = this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
+                const id = canonicalId;
                 // Raw fragments have independent counters. R2 sees only the canonical turn.
-                const previous = this.mergedParts.get(id)?.segment ?? this.fullTranscript.find(item => item.segmentId === id);
+                const previous = merged?.segment ?? this.fullTranscript.find(item => item.segmentId === id);
                 const removedRevision = (previous?.editRevision ?? this.removedRevisions.get(id) ?? 0) + 1;
                 this.removedRevisions.set(id, removedRevision);
                 this.fullTranscript = this.fullTranscript.filter(item => item.segmentId !== id);
@@ -346,6 +351,7 @@ export class SessionTracker {
                 } else {
                     this.recentInterviewerBuffer = this.recentInterviewerBuffer.filter(item => !removed.includes(item));
                 }
+                for (const rawId of previous?.rawSegmentIds ?? []) this.wholeCopies.delete(rawId);
                 this.mergedParts.delete(id);
                 onRemoved?.(id, removedRevision);
             }
@@ -359,12 +365,13 @@ export class SessionTracker {
             tail.text.trim() === text;
         // A raw ID can belong to only one turn. Allow explicitly linked retransmissions.
         if (segment.rawSegmentIds?.length) {
-            const owner = wholeCopy && tail?.segmentId ? tail.segmentId : this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
-            const parts = this.mergedParts.get(owner)?.parts;
-            if (known !== undefined && parts && !this.wholeCopies.has(incomingSegmentKey)) {
+            const owner = wholeCopy && tail?.segmentId ? tail.segmentId : canonicalId;
+            const parts = merged?.parts;
+            if (known !== undefined && parts) {
                 const ids = segment.rawSegmentIds;
                 const single = ids.length === 1 && ids[0] === incomingSegmentKey && parts.has(incomingSegmentKey);
-                const whole = incomingSegmentKey === owner && [...parts.keys()].every(id => ids.includes(id));
+                const whole = copy ? copy.every(id => ids.includes(id))
+                    : incomingSegmentKey === owner && [...parts.keys()].every(id => ids.includes(id));
                 if (!single && !whole) return null;
             }
             if (segment.rawSegmentIds.some(id => this.finalRevisions.has(id) &&
@@ -389,14 +396,19 @@ export class SessionTracker {
             speakerIdentityCorrection: segment.speakerIdentityCorrection,
         };
         if (known !== undefined) {
-            const canonicalId = this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
             const index = this.fullTranscript.findIndex(item => item.segmentId === canonicalId);
             const contextIndex = this.contextItems.findIndex(item => item.segmentId === canonicalId);
-            const merged = this.mergedParts.get(canonicalId);
             const previous = this.fullTranscript[index] ?? merged?.segment;
             if (merged && previous) {
                 const { parts } = merged;
-                if (this.wholeCopies.has(incomingSegmentKey) || (segment.rawSegmentIds?.length ?? 0) > 1) {
+                if (copy) {
+                    const entries = [...parts];
+                    if (!copy.every((id, i) => entries[i]?.[0] === id)) return null;
+                    const prefix = new Map(entries.slice(0, copy.length));
+                    const revised = this.reviseWholeCopy(prefix, canonicalId, text);
+                    this.wholeCopies.set(incomingSegmentKey, [...revised.keys()]);
+                    merged.parts = new Map([...revised, ...entries.slice(copy.length)]);
+                } else if ((segment.rawSegmentIds?.length ?? 0) > 1) {
                     merged.parts = this.reviseWholeCopy(parts, canonicalId, text);
                 } else if (parts.has(incomingSegmentKey)) {
                     parts.set(incomingSegmentKey, text);
@@ -441,7 +453,9 @@ export class SessionTracker {
 
         this.finalRevisions.set(incomingSegmentKey, revision);
         if (wholeCopy && tail?.segmentId) {
-            this.wholeCopies.add(incomingSegmentKey);
+            // A retransmission owns the prefix present now, not future fragments.
+            const parts = this.mergedParts.get(tail.segmentId)?.parts;
+            this.wholeCopies.set(incomingSegmentKey, parts ? [...parts.keys()] : [tail.segmentId]);
             this.remapSpeakerVerificationOverrideKey(incomingSegmentKey, tail.segmentId);
             tail.rawSegmentIds = Array.from(new Set([
                 ...(tail.rawSegmentIds ?? []), tail.segmentId,
@@ -573,6 +587,12 @@ export class SessionTracker {
         this.evictOldEntries();
     }
 
+    matchesPreview(segment: Pick<TranscriptSegment, 'speaker' | 'segmentId' | 'editRevision'>): boolean {
+        const preview = segment.speaker === 'user' ? this.lastInterimUser : this.lastInterimInterviewer;
+        return !!preview && (!preview.segmentId || !segment.segmentId ||
+            (preview.segmentId === segment.segmentId && (preview.editRevision ?? 0) <= (segment.editRevision ?? 0)));
+    }
+
     isStalePreview(id: string, revision = 0): boolean {
         return (this.finalRevisions.get(id) ?? -1) >= revision;
     }
@@ -592,7 +612,7 @@ export class SessionTracker {
             }
             if (!segment.final) {
                 this.lastInterimUser = segment;
-            } else {
+            } else if (this.matchesPreview(segment)) {
                 this.lastInterimUser = null;
             }
         }
@@ -604,7 +624,7 @@ export class SessionTracker {
             if (!segment.final) {
                 this.lastInterimInterviewer = segment;
             } else {
-                this.lastInterimInterviewer = null;
+                if (this.matchesPreview(segment)) this.lastInterimInterviewer = null;
 
                 if (segment.segmentId && (this.finalRevisions.get(segment.segmentId) ?? -1) >= (segment.editRevision ?? 0)) {
                     return null;
