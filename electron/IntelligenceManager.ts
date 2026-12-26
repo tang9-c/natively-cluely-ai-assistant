@@ -299,6 +299,10 @@ export class IntelligenceManager extends EventEmitter {
         this.engine.clearDynamicActionContext();
     }
 
+    beginDynamicActionGeneration(id?: string, type?: string) {
+        return this.engine.beginDynamicActionGeneration(id, type);
+    }
+
     acceptDynamicAction(actionId: string, options?: { triggerSource?: import('./services/dynamic-actions/DynamicAction').DynamicActionAcceptTriggerSource }): import('./services/dynamic-actions/DynamicAction').DynamicAction | null {
         return this.engine.acceptDynamicAction(actionId, options);
     }

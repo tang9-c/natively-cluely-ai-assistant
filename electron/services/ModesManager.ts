@@ -366,6 +366,17 @@ export class ModesManager {
         };
     }
 
+    private readonly contextListeners = new Set<(modeId?: string) => void>();
+
+    public onContextChanged(listener: (modeId?: string) => void): () => void {
+        this.contextListeners.add(listener);
+        return () => this.contextListeners.delete(listener);
+    }
+
+    private contextChanged(modeId?: string): void {
+        for (const notify of this.contextListeners) notify(modeId);
+    }
+
     public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; customContext?: string; intentKeywords?: IntentKeywordConfig[] }): void {
         const db = ModesManager.getDatabase();
         let keywords = updates.intentKeywords;
@@ -384,6 +395,7 @@ export class ModesManager {
             }
         }
         db.updateMode(id, updates);
+        this.contextChanged(id);
         if (keywords !== undefined) {
             db.upsertIntentKeywords(id, sanitizeIntentKeywordRows(keywords));
         }
@@ -394,15 +406,19 @@ export class ModesManager {
         if (!mode) return [];
         const db = ModesManager.getDatabase();
         db.resetIntentKeywords(id, mode.templateType);
+        this.contextChanged(id);
         return this.getIntentKeywords(id);
     }
 
     public deleteMode(id: string) {
-        return ModesManager.getDatabase().deleteMode(id);
+        const result = ModesManager.getDatabase().deleteMode(id);
+        this.contextChanged(id);
+        return result;
     }
 
     public setActiveMode(id: string | null): void {
         ModesManager.getDatabase().setActiveMode(id);
+        this.contextChanged();
     }
 
     public getIntentKeywords(modeId: string): IntentKeywordConfig[] {
@@ -444,6 +460,7 @@ export class ModesManager {
             fileName: params.fileName,
             content: params.content,
         });
+        this.contextChanged(params.modeId);
         return {
             id,
             modeId: params.modeId,
@@ -478,6 +495,7 @@ export class ModesManager {
                 fileHash: params.fileHash,
             },
         );
+        this.contextChanged(params.modeId);
         return {
             id,
             modeId: params.modeId,
@@ -488,7 +506,9 @@ export class ModesManager {
     }
 
     public deleteReferenceFile(id: string) {
-        return ModesManager.getDatabase().deleteReferenceFile(id);
+        const result = ModesManager.getDatabase().deleteReferenceFile(id);
+        this.contextChanged();
+        return result;
     }
 
     // ── Note Sections ─────────────────────────────────────────────
@@ -508,6 +528,7 @@ export class ModesManager {
             description: params.description,
             sortOrder,
         });
+        this.contextChanged(params.modeId);
         return {
             id,
             modeId: params.modeId,

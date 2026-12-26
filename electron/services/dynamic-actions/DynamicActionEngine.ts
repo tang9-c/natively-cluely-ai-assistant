@@ -1,6 +1,6 @@
 import * as crypto from 'crypto';
 import { DynamicAction, DynamicActionAcceptTriggerSource, DynamicActionCandidateSource, EvidenceRef } from './DynamicAction';
-import { buildDynamicActionProductContract } from './DynamicActionProductContract';
+import { buildDynamicActionProductContract, resolveOutputType } from './DynamicActionProductContract';
 import { DynamicActionStore } from './DynamicActionStore';
 import { ActionTrigger, DynamicActionDetector, MODE_TRIGGERS, shouldSuppressFdeTrigger } from './DynamicActionDetector';
 import { buildRetrievalQuery, detectLanguage, extractKeyEntities } from './ModeEventUtils';
@@ -77,6 +77,22 @@ export type DetectedSignalCandidate = {
     match: string;
     index: number;
 };
+
+function localReminder(template: string, trigger: ActionTrigger): boolean {
+    const policy = getActionGatePolicy(template, trigger.type);
+    return (policy.gateStrategy === 'optional' || policy.gateStrategy === 'never') &&
+        policy.riskLevel !== 'high' && policy.allowLocalFallbackOnCloudFailure;
+}
+
+export function supportsLocalReminders(template: string): boolean {
+    return MODE_TRIGGERS[template]?.every(trigger =>
+        resolveOutputType(trigger) === 'spoken_response' || localReminder(template, trigger)) ?? false;
+}
+
+export function localReminderTriggers(template: string, candidates: DetectedSignalCandidate[]) {
+    return candidates.filter(({trigger}) => resolveOutputType(trigger) !== 'spoken_response' &&
+        localReminder(template, trigger));
+}
 
 export class DynamicActionEngine {
     private store: DynamicActionStore;
@@ -183,6 +199,7 @@ export class DynamicActionEngine {
         meetingContext?: MeetingTopicContext;
         providerDataScopes?: ProviderDataScopePolicy;
         selectedModelRunsLocally?: boolean;
+        localRemindersOnly?: boolean;
         cloudClassifier?: CloudSemanticGateClassifier;
         semanticGateTraceSink?: (trace: SemanticGateTrace) => void;
         detectedTriggers?: DetectedSignalCandidate[];
@@ -249,11 +266,13 @@ export class DynamicActionEngine {
             });
         }
 
-        const actionableTriggerCandidates = triggerCandidates.filter(candidate => !(
+        const actionableTriggerCandidates = triggerCandidates.filter(candidate => (!params.localRemindersOnly ||
+            (resolveOutputType(candidate.trigger) !== 'spoken_response' && localReminder(modeTemplateType, candidate.trigger))) && !(
             modeTemplateType === 'fde'
             && candidate.trigger.type.startsWith('fde_')
             && shouldSuppressFdeTrigger(candidate.trigger, transcript)
         ));
+        if (params.localRemindersOnly && !actionableTriggerCandidates.length) return [];
         const gateCandidates: ModeEventCandidate[] = actionableTriggerCandidates.map(candidate => {
             const policy = getActionGatePolicy(modeTemplateType, candidate.trigger.type);
             return {
@@ -373,7 +392,7 @@ export class DynamicActionEngine {
                 emotionDegreeScore: params.emotionDegreeScore,
                 confidence: signal.state.confidence,
                 now,
-                autoSurfaceEligible: signal.autoSurfaceEligible || this.isStrongAutoSignal(candidate.trigger.type, signal.state.confidence),
+                autoSurfaceEligible: !params.localRemindersOnly && (signal.autoSurfaceEligible || this.isStrongAutoSignal(candidate.trigger.type, signal.state.confidence)),
                 confirmationSource: candidate.confirmationSource,
                 confirmedIntent: candidate.confirmedIntent,
                 candidateSource: candidate.candidateSource,

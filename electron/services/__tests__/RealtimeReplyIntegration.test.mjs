@@ -37,10 +37,10 @@ test('actual transcript route selects exactly one automatic path, including roll
   e.speculativeTimer=null;
   e.realtimeReply={};
   e.handleTranscript(seg);
-  assert.deepEqual([r2,legacy,manual],[1,0,0]);
+  assert.deepEqual([r2,legacy,manual],[1,0,1]);
   e.realtimeReply=null;
   e.handleTranscript(seg);
-  assert.deepEqual([r2,legacy,manual],[1,1,1]);
+  assert.deepEqual([r2,legacy,manual],[1,1,2]);
 });
 
 test('preflight refuses an unrelated sender before releasing any card text',async()=>{
@@ -51,4 +51,74 @@ test('preflight refuses an unrelated sender before releasing any card text',asyn
   const key={sessionGeneration:'a',triggerId:'x',version:1};
   assert.equal(await read({sender:{}},key),null);
   assert.equal((await read({sender:overlay.webContents},key)).reply,'ok');
+});
+
+test('only fully readable cards fit the viewport, including ancestor clipping and overflow',()=>{
+  const source=fs.readFileSync('src/components/RealtimeReplyCard.tsx','utf8');
+  const {outputText}=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,jsx:ts.JsxEmit.ReactJSX}});
+  const {fullyReadable}=new Function('exports','require','innerWidth','innerHeight','getComputedStyle',outputText+';return exports')({},()=>({}),600,210,()=>({visibility:'visible',opacity:'1',overflowX:'hidden',overflowY:'hidden'}));
+  const card={clientWidth:120,scrollWidth:120,clientHeight:60,scrollHeight:60,
+    getBoundingClientRect:()=>({left:20,right:140,top:80,bottom:140,width:120,height:60})};
+  assert.equal(fullyReadable(card),true);
+  assert.equal(fullyReadable({...card,scrollHeight:61}),false);
+  assert.equal(fullyReadable({...card,scrollWidth:126}),false);
+  assert.equal(fullyReadable({...card,getBoundingClientRect:()=>({...card.getBoundingClientRect(),bottom:211})}),false);
+  assert.equal(fullyReadable({...card,parentElement:{getBoundingClientRect:()=>({...card.getBoundingClientRect(),bottom:125})}}),false);
+});
+
+function automationEngine(){
+  const src=fs.readFileSync('electron/IntelligenceEngine.ts','utf8');
+  const ast=ts.createSourceFile('engine.ts',src,ts.ScriptTarget.Latest,true);
+  const cls=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='IntelligenceEngine');
+  const methods=cls.members.filter(m=>['acceptDynamicAction','beginDynamicActionGeneration','claimedActions',
+    'getDynamicActionById','setRealtimeReplyEnabled','beginMeetingAutomation','ackRealtimeReply'].includes(m.name?.getText(ast)));
+  const {outputText}=ts.transpileModule('class Engine { '+methods.map(m=>m.getText(ast)).join('\n')+' }',{compilerOptions:{target:ts.ScriptTarget.ES2022}});
+  const Engine=new Function('SettingsManager',outputText+';return Engine')({getInstance:()=>({get:()=> 'never'})});
+  const e=new Engine();
+  e.currentSessionId='s';e.currentDynamicActionModeId='m';e.dynamicActionGateGeneration=1;
+  e.session={getSessionGeneration:()=>1,canPersistMeeting:()=>false,recordShownReply:()=>assert.fail('saved')};
+  const a={id:'a',type:'reminder',modeId:'m',sessionId:'s',status:'shown'};
+  e.dynamicActionEngine={getStore:()=>({getAction:id=>id==='a'?a:null}),acceptAction:()=>{a.status='accepted';return a}};
+  e.recordDynamicActionUsage=()=>{};
+  e.realtimeReply={stop(){},ack:()=>({})};
+  return e;
+}
+
+test('R2 forbids countdown and binds a single manual claim to the currently accepted action',()=>{
+  const e=automationEngine();
+  assert.equal(e.acceptDynamicAction('a',{triggerSource:'auto_countdown'}),null);
+  assert.equal(e.beginDynamicActionGeneration('a','reminder'),null);
+  assert.ok(e.acceptDynamicAction('a',{triggerSource:'manual'}));
+  assert.equal(e.beginDynamicActionGeneration('a','wrong'),null);
+  const current=e.beginDynamicActionGeneration('a','reminder');
+  assert.ok(current());
+  assert.equal(e.beginDynamicActionGeneration('a','reminder'),null);
+  e.dynamicActionGateGeneration++;
+  assert.equal(current(),false);
+});
+
+test('a meeting cannot opt back in after fallback and never-persist acknowledgements stay ephemeral',()=>{
+  const e=automationEngine();
+  assert.equal(e.ackRealtimeReply({}),true);
+  e.beginMeetingAutomation();
+  e.setRealtimeReplyEnabled(false);
+  e.setRealtimeReplyEnabled(true);
+  assert.equal(e.realtimeReply,undefined);
+});
+
+test('dynamic IPC rejects stale manual acceptance before preparation and again before generation',async()=>{
+  let prepared=0,started=0,canStart=false;
+  const manager={beginDynamicActionGeneration:()=>canStart?()=>false:null,reserveWhatShouldISayRequest(){},runWhatShouldISay(){started++}};
+  const generate=ipcHandler('generate-what-to-say',{
+    sanitizeGenerateWhatToSayOptions:x=>x,sanitizeModeEvent:x=>x,
+    SettingsManager:{getInstance:()=>({get:()=>({})})},crypto:{randomBytes:()=>''},
+    appState:{processingHelper:{getLLMHelper:()=>({consumeChatImageGrants(){}})},getIntelligenceManager:()=>manager,getRAGManager(){}},
+    prepareWhatToSayContext:async()=>{prepared++;return {}},
+  });
+  const request=()=>generate({sender:{id:1}},'test',[],{source:'dynamic_action',modeEvent:{actionId:'a',actionType:'reminder'}});
+  assert.equal((await request()).statusCode,'invalid-request');
+  assert.equal(prepared,0);
+  canStart=true;
+  assert.equal((await request()).statusCode,'invalid-request');
+  assert.deepEqual([prepared,started],[1,0]);
 });

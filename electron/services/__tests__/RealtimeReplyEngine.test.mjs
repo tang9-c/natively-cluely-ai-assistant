@@ -677,3 +677,45 @@ test('historical identity edits never occupy the latest six, late relevant corre
   assert.ok(requests[0].opts.abortSignal.aborted);
   engine.stop();
 });
+
+test('fractional timer wakeups cannot send before 350 ms of monotonic time',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  let mono=1000;
+  engine.deps.now=()=>mono;
+  engine.onFinal(turn('两个仓库有多大？'));
+  mono=1349.64;
+  await tick(350);
+  assert.equal(requests.length,0);
+  mono=1350.64;
+  await tick(1);
+  assert.equal(requests.length,1);
+  engine.stop();
+});
+
+test('an unconfirmed partial does not revoke a visible suggestion or cancel a later final',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  engine.onFinal(turn('几个仓库？'));
+  await tick(350);requests[0].resolve(answer);await tick(0);
+  engine.onSelfSpeaking(true);
+  assert.equal(events.length,1);
+  await tick(2200);
+  engine.onFinal(turn('最晚能到几点？'));
+  await tick(350);requests[1].resolve(answer);await tick(0);
+  await tick(450);
+  assert.ok(engine.read(events.at(-1).key));
+  engine.stop();
+});
+
+test('a mode revocation retracts an acknowledged reply without a new transcript and unsubscribes',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  let notify,removed=0;
+  engine.changeMode('one',{watch:fn=>{notify=fn;return ()=>{removed++}}});
+  engine.onFinal(turn('几个仓库？'));
+  await tick(350);requests[0].resolve(answer);await tick(0);
+  const key=events[0].key;
+  assert.ok(engine.ack(key));
+  notify();
+  assert.deepEqual(events[1],{type:'retract',key});
+  engine.stop();
+  assert.equal(removed,1);
+});

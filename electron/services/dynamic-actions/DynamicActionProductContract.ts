@@ -162,7 +162,7 @@ export function explainDynamicActionForUser(input: Pick<DynamicAction, 'type' | 
     return { whyNow: '当前会议出现了可处理的下一步。', severity: 'info' };
 }
 
-function resolveOutputType(input: ContractInput): DynamicActionOutputType {
+export function resolveOutputType(input: Pick<ContractInput, 'type' | 'label' | 'answerStyle'>): DynamicActionOutputType {
     if (input.answerStyle?.format === 'email') return 'email_draft';
     if (ACTION_ITEM_TYPES.has(input.type)) return 'action_item';
     if (DECISION_TYPES.has(input.type)) return 'decision_record';

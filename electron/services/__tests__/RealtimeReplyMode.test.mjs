@@ -17,7 +17,7 @@ test('only explicitly publishable files in this mode and revision can reach loca
   }
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const approved={modeId:'a',id:'f',fileName:'产品',content:'产品报价三万元。'};
-  const grant={modeId:'a',revision:2,role:'展销顾问',terms:['样品'],thirdParties:['小周'],
+  const grant={modeId:'a',revision:2,role:'展销顾问',goal:'了解采购需求',terms:['样品'],thirdParties:['小周'],
     publish:[{id:'f',sha256:createHash('sha256').update(approved.content).digest('hex')}]};
   let allowed=true,active='a',reads=0;
   const modes={getActiveMode:()=>({id:active,templateType:'custom'}),getContextReferenceFiles:()=>{
@@ -28,18 +28,24 @@ test('only explicitly publishable files in this mode and revision can reach loca
   assert.deepEqual(await query(mode()),[]);
   writeFileSync(file,JSON.stringify([grant]));
   const bound=mode();
-  assert.match(bound.modeId,/展销顾问.*样品/);
+  assert.match(bound.modeId,/展销顾问.*了解采购需求.*样品/);
   assert.deepEqual(bound.thirdParties(),['小周']);
   allowed=false;assert.deepEqual(await query(bound),[]);assert.equal(reads,0);
   allowed=true;
   const results=await query(bound);
   assert.deepEqual(results.map(s=>s.id),['f']);
   assert.equal(results[0].revision,2);
+  const before=reads;
+  assert.ok(bound.valid([results[0],{...results[0],chunkIndex:1}]));
+  assert.equal(reads-before,1);
+  assert.equal(bound.valid([{...results[0],revision:1}]),false);
   assert.ok(bound.permitted(results[0]));
   active='b';assert.equal(bound.permitted(results[0]),false);
   active='a';approved.content+='新版本。';assert.equal(bound.permitted(results[0]),false);
   approved.content='产品报价三万元。';
+  const revoked=new Promise(resolve=>{const off=bound.watch(()=>{off();resolve(true)});t.after(off);});
   writeFileSync(file,JSON.stringify([{...grant,revision:3}]));
+  assert.equal(await Promise.race([revoked,new Promise(resolve=>setTimeout(()=>resolve(false),750).unref())]),true);
   assert.equal(bound.valid(),false);
   assert.equal(bound.permitted(results[0]),false);
   assert.equal(mode().permitted(results[0]),false);
@@ -72,4 +78,16 @@ test('a lower-ranked correction in an approved file stays with the retrieved quo
   sent.set('q',{text:'甲单报价多少？'});
   assert.deepEqual(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',
     reply:results[0].text,sourceIds:['m1']}),sent)?.sourceIds,['m1']);
+});
+
+test('local reminders use the actual template and policy, never spoken responses or cloud fallback',()=>{
+  const {supportsLocalReminders,localReminderTriggers}=loadReplyModule('electron/services/dynamic-actions/DynamicActionEngine.ts');
+  assert.equal(supportsLocalReminders('sales'),false);
+  assert.equal(supportsLocalReminders('fde'),false);
+  assert.equal(supportsLocalReminders('general'),true);
+  assert.equal(supportsLocalReminders('custom'),false);
+  const checklist={trigger:{type:'general_summarize',label:'check',answerStyle:{format:'checklist'}}};
+  const spoken={trigger:{type:'general_assistance_request',label:'speak'}};
+  assert.deepEqual(localReminderTriggers('general',[checklist,spoken]),[checklist]);
+  assert.deepEqual(localReminderTriggers('sales',[{trigger:{type:'pricing_request',label:'Quote'}}]),[]);
 });

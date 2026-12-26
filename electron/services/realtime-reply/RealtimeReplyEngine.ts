@@ -14,7 +14,8 @@ export type ShownReply = ReplyCard & {
 type ReplyDeps = {
   sessionGeneration: string;
   modeId: string;
-  valid?: () => boolean;
+  valid?: (sources: Iterable<Source>) => boolean;
+  watch?: (invalidate: () => void) => () => void;
   llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModelExecutionKind' | 'generateContentStructured'>;
   allowed: (source: Source) => boolean;
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
@@ -35,6 +36,7 @@ export class RealtimeReplyEngine {
   private request?: { turn: Turn; recent: Turn[]; prepared?: Prepared };
   private ready = false;
   private stopped = false;
+  private unwatch?: () => void;
   private speaking = false;
   private speakingTimeout?: NodeJS.Timeout;
   private debounce?: NodeJS.Timeout;
@@ -88,13 +90,16 @@ export class RealtimeReplyEngine {
 
   constructor(private readonly deps: ReplyDeps) {
     if (deps.local?.name === 'local') void deps.local.isAvailable().catch(() => false);
+    this.unwatch = deps.watch?.(() => this.invalidate());
     this.index = new RealtimeReplyRetriever(deps.local?.space ?? '');
   }
 
-  changeMode(generation: string, mode: Pick<ReplyDeps,'modeId'|'thirdParties'|'materials'|'allowed'|'valid'>): boolean {
+  changeMode(generation: string, mode: Pick<ReplyDeps,'modeId'|'thirdParties'|'materials'|'allowed'|'valid'|'watch'>): boolean {
     if (this.stopped || generation !== this.deps.sessionGeneration) return false;
     this.invalidate();
+    this.unwatch?.();
     Object.assign(this.deps, mode);
+    this.unwatch = mode.watch?.(() => this.invalidate());
     return true;
   }
 
@@ -191,7 +196,20 @@ export class RealtimeReplyEngine {
     this.request = {turn:original, recent};
     this.expiresAt = deadline;
     this.expiry = setTimeout(() => this.invalidate(),deadline - now);
-    this.debounce = setTimeout(() => { this.ready = true; void this.drain(); },Math.max(0,finalizedAt + 350 - this.now()));
+    // Timers may round fractional delays down. Recheck the original monotonic boundary.
+    const request = this.request;
+    const readyAt = finalizedAt + 350;
+    const wake = () => {
+      if (this.request !== request) return;
+      const remaining = readyAt - this.now();
+      if (remaining > 0) {
+        this.debounce = setTimeout(wake, Math.ceil(remaining));
+        return;
+      }
+      this.ready = true;
+      void this.drain();
+    };
+    this.debounce = setTimeout(wake, Math.max(0, Math.ceil(readyAt - this.now())));
   }
 
   onSelfSpeaking(active: boolean): void {
@@ -199,9 +217,8 @@ export class RealtimeReplyEngine {
     this.speaking = active;
     if (active) this.speakingTimeout = setTimeout(() => {
       this.speaking = false;
-      this.invalidate();
+      this.show();
     }, 3000);
-    if (active && this.candidate?.visible) this.invalidate();
     if (!active) this.show();
   }
 
@@ -233,7 +250,7 @@ export class RealtimeReplyEngine {
       if (overflow) return;
       const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
       const remaining = this.expiresAt - this.now();
-      if (this.deps.valid?.() === false || !prepared || remaining <= 0 || !stillAllowed(prepared,this.allowed) ||
+      if (!prepared || remaining <= 0 || this.deps.valid?.(prepared.sent.values()) === false || !stillAllowed(prepared,this.allowed) ||
           llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
       request.prepared = prepared;
       // Bind the observed retrieval to the exact serialized context, without logging raw text.
@@ -261,7 +278,7 @@ export class RealtimeReplyEngine {
 
   private show(): void {
     const c = this.candidate;
-    if (!c || c.visible || this.speaking || this.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return;
+    if (!c || c.visible || this.speaking || this.now() >= c.card.expiresAt || this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) return;
     c.visible = true;
     const {sessionGeneration,triggerId,version} = c.card;
     this.deps.emit({type:'show',key:{sessionGeneration,triggerId,version}});
@@ -270,7 +287,7 @@ export class RealtimeReplyEngine {
   read(key: ReplyKey): ReplyCard | null {
     const c = this.candidate;
     if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
-        key.triggerId !== c.card.triggerId || this.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return null;
+        key.triggerId !== c.card.triggerId || this.now() >= c.card.expiresAt || this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) return null;
     return c.card;
   }
 
@@ -309,6 +326,8 @@ export class RealtimeReplyEngine {
   stop(): void {
     clearTimeout(this.speakingTimeout);
     this.stopped = true;
+    this.unwatch?.();
+    this.unwatch = undefined;
     this.invalidate();
     this.index.clear();
     this.missing.clear();

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, watchFile, unwatchFile } from 'node:fs';
 import type { ModesManager } from '../ModesManager';
 import { MaterialRagRetriever } from '../knowledge/MaterialRagRetriever';
 import { chunkReferenceText } from '../knowledge/ReferenceTextChunker';
@@ -10,6 +10,7 @@ type Grant = {
   modeId: string;
   revision: number;
   role?: string;
+  goal?: string;
   terms?: string[];
   thirdParties?: string[];
   publish?: {id: string; sha256: string}[];
@@ -25,7 +26,7 @@ function readGrant(modeId: string): Grant | undefined {
     if (matches.length !== 1) return;
     const g = matches[0];
     if (!Number.isSafeInteger(g.revision) || g.revision < 1 ||
-        (g.role !== undefined && typeof g.role !== 'string') ||
+        [g.role, g.goal].some(x => x !== undefined && typeof x !== 'string') ||
         [g.terms, g.thirdParties].some(a => a !== undefined &&
           (!Array.isArray(a) || a.some(x => typeof x !== 'string' || !x.trim()))) ||
         (g.publish !== undefined && (!Array.isArray(g.publish) ||
@@ -37,6 +38,17 @@ function readGrant(modeId: string): Grant | undefined {
 export function replyMode(modeId: string, template: string, modes: ModesManager, canRead: () => boolean) {
   const grant = readGrant(modeId);
   const current = () => JSON.stringify(readGrant(modeId)) === JSON.stringify(grant);
+  function valid(sources: Iterable<Source> = []) {
+    try {
+      const refs = [...sources].filter(s => s.kind === 'reference_files');
+      if (!refs.length) {
+        const active = modes.getActiveMode();
+        return active?.id === modeId && active.templateType === template && current();
+      }
+      const ids = new Set(files().map(file => file.id));
+      return refs.every(s => s.revision === grant?.revision && ids.has(s.id));
+    } catch { return false; }
+  }
   function files() {
     if (!grant?.publish?.length || !canRead() || !current()) return [];
     const mode = modes.getActiveMode();
@@ -48,13 +60,18 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
     });
   }
   return {
-    modeId: grant ? JSON.stringify({template,role:grant.role,terms:grant.terms}) : template,
+    modeId: grant ? JSON.stringify({template,role:grant.role,goal:grant.goal,terms:grant.terms}) : template,
     thirdParties: () => grant?.thirdParties ?? [],
-    valid: current,
-    permitted: (source: Source) => {
-      try {
-        return source.revision === grant?.revision && files().some(f => f.id === source.id);
-      } catch { return false; }
+    valid,
+    permitted: (source: Source) => valid([source]),
+    watch(invalidate: () => void) {
+      const off = modes.onContextChanged?.(id => { if (!id || id === modeId) invalidate(); });
+      const file = grant && process.env.CUEUP_R2_GRANTS_FILE;
+      if (file) watchFile(file, {persistent:false,interval:100}, invalidate);
+      return () => {
+        off?.();
+        if (file) unwatchFile(file, invalidate);
+      };
     },
     materials: async (query: string, signal: AbortSignal): Promise<Source[]> => {
       if (!grant || signal.aborted) return [];

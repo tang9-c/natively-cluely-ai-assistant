@@ -28,7 +28,7 @@ import type {
     IntentClassificationOptions,
 } from './llm/IntentClassifier';
 import {
-    DynamicActionEngine,
+    DynamicActionEngine, localReminderTriggers, supportsLocalReminders,
     isDetectorOnlyDynamicActionMode,
 } from './services/dynamic-actions/DynamicActionEngine';
 import type { DetectedSignalCandidate } from './services/dynamic-actions/DynamicActionEngine';
@@ -725,7 +725,13 @@ export class IntelligenceEngine extends EventEmitter {
     private automationFrozen = false;
     private unsubscribeReply?: () => void;
 
-    beginMeetingAutomation(): void { this.automationFrozen = false; }
+    private canStartRealtime = false;
+    private readonly claimedActions = new WeakMap<DynamicAction, number>();
+
+    beginMeetingAutomation(): void {
+        this.automationFrozen = false;
+        this.canStartRealtime = true;
+    }
 
     freezeMeetingAutomation(): void {
         this.automationFrozen = true;
@@ -736,6 +742,8 @@ export class IntelligenceEngine extends EventEmitter {
     }
 
     setRealtimeReplyEnabled(enabled: boolean): void {
+        if (enabled && !this.canStartRealtime) return;
+        this.canStartRealtime = false;
         this.realtimeReply?.stop();
         this.realtimeReply = undefined;
         this.unsubscribeReply?.();
@@ -770,9 +778,8 @@ export class IntelligenceEngine extends EventEmitter {
         return {
             modeId: mode.modeId, thirdParties: mode.thirdParties, materials: mode.materials,
             allowed: (source: import('./services/realtime-reply/RealtimeReplyPolicy').Source) =>
-                generation === this.session.getSessionGeneration() && scopes()?.[source.kind] !== false &&
-                (source.kind === 'transcript' || mode.permitted(source)),
-            valid: mode.valid,
+                generation === this.session.getSessionGeneration() && scopes()?.[source.kind] !== false,
+            valid: mode.valid, watch: mode.watch,
         };
     }
 
@@ -782,7 +789,11 @@ export class IntelligenceEngine extends EventEmitter {
 
     ackRealtimeReply(key: ReplyKey): boolean {
         const item = this.realtimeReply?.ack(key);
-        return item ? this.session.recordShownReply(item) : false;
+        if (!item) return false;
+        try {
+            if (!this.session.canPersistMeeting(SettingsManager.getInstance().get('meetingRetention'))) return true;
+        } catch { return true; }
+        return this.session.recordShownReply(item);
     }
 
     private routeRealtimeTurn(segment: TranscriptSegment, finalizedAt: number, historical = false): void {
@@ -803,11 +814,17 @@ export class IntelligenceEngine extends EventEmitter {
         const result = this.session.handleTranscript(segment, id => this.realtimeReply?.removeSource(id));
         this.lastTranscriptTime = Date.now();
         if (this.automationFrozen) return result;
+        this.canStartRealtime = false;
         if (result) result.segment = this.session.applySpeakerVerificationOverride(result.segment);
 
         if (this.realtimeReply) {
             if (segment.final && result) {
                 this.routeRealtimeTurn(result.segment, segment.finalizedAt ?? segment.timestamp, result.historical);
+                if (!result.historical) {
+                    if (this.dynamicActionEngine) void this.emitLocalReminders(result.segment)
+                        .catch(() => console.warn('[RealtimeReply] Local assessment failed'));
+                    void this.runSkillWatcher(result.segment).catch(() => console.warn('[Skills] Watcher failed'));
+                }
             } else if (!segment.final && resolveSpeakerIdentity(segment).identity === 'me') {
                 this.realtimeReply.onSelfSpeaking(true);
             }
@@ -955,7 +972,8 @@ export class IntelligenceEngine extends EventEmitter {
         if (this.realtimeReply && contextChanged) {
             // Dynamic action IDs rotate on mode switches. Only the meeting generation owns transcript history.
             const generation = this.session.getSessionGeneration();
-            if (!this.realtimeReply.changeMode(generation, this.realtimeMode(generation))) this.setRealtimeReplyEnabled(true);
+            if (!supportsLocalReminders(modeTemplateType) ||
+                !this.realtimeReply.changeMode(generation, this.realtimeMode(generation))) this.setRealtimeReplyEnabled(false);
         }
     }
 
@@ -971,8 +989,12 @@ export class IntelligenceEngine extends EventEmitter {
 
     acceptDynamicAction(actionId: string, options?: { triggerSource?: import('./services/dynamic-actions/DynamicAction').DynamicActionAcceptTriggerSource }): DynamicAction | null {
         if (!this.dynamicActionEngine) return null;
+        if (this.automationFrozen || (this.realtimeReply && options?.triggerSource === 'auto_countdown')) return null;
+        const pending = this.getDynamicActionById(actionId);
+        if (!pending || pending.sessionId !== this.currentSessionId || pending.modeId !== this.currentDynamicActionModeId) return null;
         const action = this.dynamicActionEngine.acceptAction(actionId, options);
         if (action) {
+            this.claimedActions.set(action, this.dynamicActionGateGeneration);
             this.recordDynamicActionUsage(
                 action,
                 options?.triggerSource === 'auto_countdown' ? 'auto_generated' : 'accepted',
@@ -980,6 +1002,21 @@ export class IntelligenceEngine extends EventEmitter {
             );
         }
         return action;
+    }
+
+    beginDynamicActionGeneration(id?: string, type?: string): (() => boolean) | null {
+        const action = id && this.getDynamicActionById(id);
+        if (!action || action.type !== type) return null;
+        const generation = this.claimedActions.get(action);
+        const session = this.session.getSessionGeneration();
+        const current = () => !this.automationFrozen && generation === this.dynamicActionGateGeneration &&
+            session === this.session.getSessionGeneration() && action === this.getDynamicActionById(action.id) &&
+            action.sessionId === this.currentSessionId && action.modeId === this.currentDynamicActionModeId &&
+            (!action.expiresAt || action.expiresAt > Date.now()) &&
+            (action.status === 'accepted' || (!this.realtimeReply && action.status === 'auto_generated'));
+        if (generation === undefined || !current()) return null;
+        this.claimedActions.delete(action);
+        return current;
     }
 
     confirmDynamicActionSpeaker(confirmation: DynamicActionSpeakerConfirmation): DynamicAction[] {
@@ -1270,6 +1307,23 @@ export class IntelligenceEngine extends EventEmitter {
 
     private shouldSkipDynamicActionForSpeaker(segment: TranscriptSegment): boolean {
         return resolveSpeakerIdentity(segment).identity === 'me';
+    }
+
+    private async emitLocalReminders(segment: TranscriptSegment): Promise<void> {
+        const {dynamicActionEngine: engine, currentSessionId: sessionId, currentDynamicActionModeId: modeId,
+            currentDynamicActionTemplateType: modeTemplateType, dynamicActionGateGeneration: generation} = this;
+        if (!engine || !sessionId || !modeId || !modeTemplateType || this.shouldSkipDynamicActionForSpeaker(segment)) return;
+        const input = {transcript: segment.text, speaker: segment.speaker, modeTemplateType};
+        const detectedTriggers = localReminderTriggers(modeTemplateType, engine.detectSignalCandidates(input));
+        if (!detectedTriggers.length) return;
+        const actions = await engine.assessSignals({...input, modeId, sessionId, detectedTriggers,
+            segmentId: segment.segmentId, rawSegmentIds: segment.rawSegmentIds, localRemindersOnly: true});
+        if (!this.realtimeReply || generation !== this.dynamicActionGateGeneration) return;
+        for (const action of actions) {
+            action.autoTriggerEligible = false;
+            action.speakerConfirmation = buildDynamicActionSpeakerConfirmation({segment, hasConsequentialAction: true});
+            this.emit('dynamic_action_emitted', action);
+        }
     }
 
     private async detectConfirmAndEmitDynamicActions(
@@ -1644,7 +1698,7 @@ export class IntelligenceEngine extends EventEmitter {
      * Manual trigger - uses clean transcript pipeline for question inference
      * NEVER returns null - always provides a usable response
      */
-    async runWhatShouldISay(question?: string, confidence: number = 0.8, imagePaths?: string[], options?: { speculative?: boolean; skipCooldown?: boolean; screenContext?: ScreenContext; promptInstruction?: string; uploadedMaterialContext?: string; persist?: boolean; source?: string; requestId?: string; activeSkill?: { id: string; name: string; promptBlock: string }; modeEvent?: ModeEventContext; contextDegradedReasons?: string[]; traceSink?: WhatToAnswerTraceSink; providerScopePolicy?: import('./llm/ProviderRouter').ProviderDataScopePolicy; dynamicActionValidation?: DynamicActionRuntimeValidation; dynamicActionEvaluationSink?: (trace: DynamicActionRuntimeEvaluationTrace) => void }): Promise<string | null> {
+    async runWhatShouldISay(question?: string, confidence: number = 0.8, imagePaths?: string[], options?: { speculative?: boolean; skipCooldown?: boolean; screenContext?: ScreenContext; promptInstruction?: string; uploadedMaterialContext?: string; persist?: boolean; source?: string; requestId?: string; activeSkill?: { id: string; name: string; promptBlock: string }; modeEvent?: ModeEventContext; contextDegradedReasons?: string[]; traceSink?: WhatToAnswerTraceSink; providerScopePolicy?: import('./llm/ProviderRouter').ProviderDataScopePolicy; actionStillCurrent?: () => boolean; dynamicActionValidation?: DynamicActionRuntimeValidation; dynamicActionEvaluationSink?: (trace: DynamicActionRuntimeEvaluationTrace) => void }): Promise<string | null> {
         const now = Date.now();
         const isSpeculative = options?.speculative === true;
         const skipCooldown = options?.skipCooldown === true;
@@ -1786,6 +1840,7 @@ export class IntelligenceEngine extends EventEmitter {
                 180
             );
 
+            if (options?.actionStillCurrent?.() === false) return null;
             const lastInterviewerTurn = this.session.getLastInterviewerTurn();
             const intentResult = await classifyIntent(
                 lastInterviewerTurn,
@@ -1817,6 +1872,7 @@ export class IntelligenceEngine extends EventEmitter {
 
             const generationId = ++this.currentGenerationId;
             if (
+                options?.actionStillCurrent?.() === false ||
                 requestAbortController.signal.aborted ||
                 (
                     options?.requestId &&

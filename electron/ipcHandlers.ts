@@ -3790,13 +3790,19 @@ export function initializeIpcHandlers(appState: AppState): void {
           .getLLMHelper()
           .consumeChatImageGrants(event.sender.id, imageTokens);
         const intelligenceManager = appState.getIntelligenceManager();
+        const sanitizedModeEvent = sanitizeModeEvent(requestOptions.modeEvent);
+        const dynamic = requestOptions.source === 'dynamic_action' || !!sanitizedModeEvent?.actionId;
+        const actionStillCurrent = dynamic
+          ? intelligenceManager.beginDynamicActionGeneration(sanitizedModeEvent?.actionId, sanitizedModeEvent?.actionType)
+          : undefined;
+        const staleAction = { answer: null as null, error: '动作已失效。', statusCode: 'invalid-request' };
+        if (dynamic && !actionStillCurrent) return staleAction;
         if (!explicitBusinessQuery) intelligenceManager.reserveWhatShouldISayRequest(requestOptions.requestId);
         const providerScopes = SettingsManager.getInstance().get('providerDataScopes') || {};
         const startedAt = Date.now();
         const answerId = `ans_${startedAt}_${crypto.randomBytes(6).toString('hex')}`;
         let whatToAnswerTrace: any | null = null;
         let runtimeEvaluationTrace: any | null = null;
-        const sanitizedModeEvent = sanitizeModeEvent(requestOptions.modeEvent);
         const contextPreparation = await prepareWhatToSayContext({
           question,
           imagePaths,
@@ -3807,6 +3813,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           ragManager: appState.getRAGManager(),
           llmHelper: appState.processingHelper.getLLMHelper(),
         });
+        if (actionStillCurrent?.() === false) return staleAction;
         const {
           validatedImagePaths,
           screenContext,
@@ -3951,6 +3958,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             source: requestOptions.source,
             requestId: requestOptions.requestId,
             modeEvent: sanitizedModeEvent,
+            actionStillCurrent: actionStillCurrent ?? undefined,
             contextDegradedReasons: contextBudgetDegradedReasons,
             traceSink: (trace) => {
               whatToAnswerTrace = trace;
