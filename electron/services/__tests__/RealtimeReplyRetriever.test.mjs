@@ -64,3 +64,9 @@ test('parse each indexed version once, including corrections, with no re-parsing
   assert.deepEqual(index.search('批准派车',new Set()).turns.map(t=>t.id),['a']);
   assert.equal(parsed,3);
 });
+
+test('a query vector alone cannot provide hybrid retrieval evidence',()=>{
+  const r=new RealtimeReplyRetriever('local');
+  r.upsert(turn('q','报价多少？'));
+  assert.equal(r.search('报价多少？',new Set(['q']),vec).path,'bm25');
+});

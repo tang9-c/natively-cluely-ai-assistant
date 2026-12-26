@@ -514,6 +514,7 @@ ANSWER SHAPE: ${intentResult.answerShape}
                     ...(requestOptions ?? {}),
                     qcloudRequestClass: requestOptions?.qcloudRequestClass ?? 'realtime_answer',
                 };
+            if (requestOptions?.abortSignal?.aborted) return;
             for await (const token of this.llmHelper.streamChat(
                 packet.userMessage,
                 imagePaths,

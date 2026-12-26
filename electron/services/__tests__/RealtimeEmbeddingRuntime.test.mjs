@@ -92,7 +92,7 @@ test('packaged local provider shares one load with RAG, never recursively leases
     '../../services/telemetry/TelemetryService':{},
   });
   const original=process.resourcesPath;
-  process.resourcesPath='/fixtures';
+  if (!original) process.resourcesPath='/fixtures';
   try {
     const a=new LocalEmbeddingProvider(), b=new LocalEmbeddingProvider();
     assert.ok(a.lease && b.lease);
@@ -103,7 +103,7 @@ test('packaged local provider shares one load with RAG, never recursively leases
     assert.deepEqual(await b.embed('合成文档'),[1]);
     assert.equal(stops,0);
     b.release();assert.equal(stops,1);
-  } finally {process.resourcesPath=original}
+  } finally {if (!original) delete process.resourcesPath;}
 });
 
 test('pipeline returns shared owner exactly once on dispose',()=>{
@@ -115,8 +115,8 @@ test('pipeline returns shared owner exactly once on dispose',()=>{
   p.dispose();p.dispose();assert.equal(n,1);
 });
 
-test('packaged main and standalone RAG module resolve the same unpacked worker',()=>{
+test('packaged main and standalone RAG module resolve the same worker beside packaged dependencies',()=>{
   const {localWorkerPath}=loadReplyModule('electron/rag/LocalEmbeddingRuntime.ts');
-  const target='/bundle/app.asar.unpacked/dist-electron/electron/rag/localEmbeddingWorker.js';
+  const target='/bundle/app.asar/dist-electron/electron/rag/localEmbeddingWorker.js';
   for(const suffix of ['','/rag']) assert.equal(localWorkerPath('/bundle/app.asar/dist-electron/electron'+suffix).replaceAll('\\','/').replace(/^[A-Z]:/,''),target);
 });

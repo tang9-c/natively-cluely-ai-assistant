@@ -638,6 +638,11 @@ test('one symmetric encoding per revision, absolute deadline, no post-question l
   engine.deps.local={name:'local',space:'',symmetric:true,isReady:()=>true,
     embed(text){ calls.push(text);return text.includes('下一页')?new Promise(()=>{}):Promise.resolve(vector); },
     embedQuery:async text=>{calls.push(text);return vector}};
+  // Hybrid ranking needs at least one candidate outside the six recent turns.
+  for(let i=0;i<7;i++) {
+    engine.onFinal({...turn('历史费率'+i),time:100+i,historical:true});
+    await tick(0);
+  }
   const q=turn('本页的费率是多少？');
   engine.onFinal({...q,finalizedAt:Date.now()-25});
   await tick(200);

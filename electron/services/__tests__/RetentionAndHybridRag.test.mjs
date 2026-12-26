@@ -56,8 +56,9 @@ describe('Phase 9 — Retention & doNotPersist gate in MeetingPersistence', () =
   test('stopMeeting short-circuits when meetingRetention is never', () => {
     const src = read('electron/MeetingPersistence.ts');
     // The gate reads the setting and the meta toggle, then early-returns.
-    assert.match(src, /SettingsManager\.getInstance\(\)\.get\(['"]meetingRetention['"]\)/);
-    assert.match(src, /retention\s*===\s*['"]never['"]/, 'must check for "never" retention');
+    assert.ok(src.includes('SettingsManager.getInstance().getMeetingRetentionForWrite()'));
+    assert.ok(src.includes('!this.session.canPersistMeeting(retention)'));
+    assert.ok(read('electron/services/SettingsManager.ts').includes("this.hasLoadError() ? 'never'"));
     // Per-meeting toggle.
     assert.match(src, /doNotPersist/, 'must support per-meeting doNotPersist');
     // Early-return code path: no DB save, no processAndSaveMeeting call.

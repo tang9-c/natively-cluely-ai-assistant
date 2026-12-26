@@ -66,7 +66,7 @@ export class RealtimeReplyRetriever {
 
   search(query: string, exclude: ReadonlySet<string>, queryVector?: number[], boundary?: Turn) {
     const docs = [...this.entries.values()].filter(e => !exclude.has(e.turn.id) && this.before(e,boundary));
-    const vector = queryVector && docs.every(e => e.vector) ? normalize(queryVector) : undefined;
+    const vector = docs.length > 0 && queryVector && docs.every(e => e.vector) ? normalize(queryVector) : undefined;
     const terms = new Set(tokenizeForLexicalSearch(query));
     const n = docs.length;
     const avg = docs.reduce((sum,e)=>sum+e.length,0) / n || 1;

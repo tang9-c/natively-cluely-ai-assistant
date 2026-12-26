@@ -2420,7 +2420,7 @@ test('an internal revision retracts the visible answer and removes its source fr
   assert.equal(events[0].type,'show');
   deliver({...second,editRevision:1,text:'CONTEXT: internal synthetic'});
   assert.equal(events.at(-1).type,'retract');
-  assert.equal(engine.ackRealtimeReply(events[0].key),false);
+  assert.equal(engine.ackRealtimeReply(events[0].key,true),false);
   assert.equal(session.getFullTranscript().length,0);
   deliver({...first,segmentId:'new',timestamp:5100,text:'南馆的场租是多少？'});
   await wait();
@@ -2447,7 +2447,7 @@ test('R2 ignores internal prompts and repeated source revisions, preserving the 
   helper.structuredResponses.push(reply,reply);
   deliver({...original,segmentId:'internal',timestamp:1000,text:'CONTEXT: internal synthetic'});
   deliver(original);await wait();
-  assert.ok(engine.ackRealtimeReply(events.at(-1).key));
+  assert.ok(engine.ackRealtimeReply(events.at(-1).key,true));
   deliver({...original,segmentId:'gap',timestamp:20000,text:'嗯。'});
   deliver(original);await wait();
   assert.equal(helper.structuredCalls.length,1);
@@ -2455,7 +2455,9 @@ test('R2 ignores internal prompts and repeated source revisions, preserving the 
   assert.equal(session.getFullUsage('history')[0].question,original.text);
   assert.equal(session.getFullUsage('history')[0].metadata.revision,0);
   deliver({...original,editRevision:1,text:'运费含税吗？'});await wait();
-  assert.equal(helper.structuredCalls.length,2);
-  assert.ok(engine.ackRealtimeReply(events.at(-1).key));
-  assert.equal(session.getFullUsage('history')[1].metadata.revision,1);
+  assert.equal(helper.structuredCalls.length,1,'a historical revision cannot initiate another answer');
+  assert.equal(events.at(-1).type,'retract');
+  assert.equal(engine.ackRealtimeReply(events.at(-1).key,true),false);
+  assert.equal(session.getFullUsage('history').length,1);
+  assert.equal(session.getFullTranscript()[0].text,'运费含税吗？');
 });

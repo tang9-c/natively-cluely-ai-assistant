@@ -99,7 +99,7 @@ test('R2 forbids countdown and binds a single manual claim to the currently acce
 
 test('a meeting cannot opt back in after fallback and never-persist acknowledgements stay ephemeral',()=>{
   const e=automationEngine();
-  assert.equal(e.ackRealtimeReply({}),true);
+  assert.equal(e.ackRealtimeReply({},false),true);
   e.beginMeetingAutomation();
   e.setRealtimeReplyEnabled(false);
   e.setRealtimeReplyEnabled(true);
@@ -121,4 +121,22 @@ test('dynamic IPC rejects stale manual acceptance before preparation and again b
   canStart=true;
   assert.equal((await request()).statusCode,'invalid-request');
   assert.deepEqual([prepared,started],[1,0]);
+});
+
+test('unreadable settings cannot grant R2 transcript or reference-file access',()=>{
+  const ast=ts.createSourceFile('engine.ts',fs.readFileSync('electron/IntelligenceEngine.ts','utf8'),ts.ScriptTarget.Latest,true);
+  const cls=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='IntelligenceEngine');
+  const method=cls.members.find(n=>n.name?.getText(ast)==='realtimeMode').getText(ast);
+  const {outputText}=ts.transpileModule('class Engine { '+method+' }',{compilerOptions:{target:ts.ScriptTarget.ES2022}});
+  let failed=true;
+  const settings={getInstance:()=>({get:()=>undefined,hasLoadError:()=>failed})};
+  const Engine=new Function('SettingsManager','ModesManager','replyMode',outputText+';return Engine')(
+    settings,{getInstance:()=>({})},(_id,_type,_manager,canRead)=>({materials:canRead}));
+  const engine=new Engine();
+  engine.session={getSessionGeneration:()=>1};
+  const mode=engine.realtimeMode(1);
+  assert.equal(mode.allowed({kind:'transcript'}),false);
+  assert.equal(mode.materials(),false);
+  failed=false;
+  assert.equal(mode.allowed({kind:'transcript'}),true);
 });

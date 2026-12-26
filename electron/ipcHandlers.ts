@@ -4345,7 +4345,9 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle('reset-intelligence', async () => {
     try {
       const intelligenceManager = appState.getIntelligenceManager();
-      intelligenceManager.reset();
+      // An overlay reset can also arrive while final audio is draining.
+      intelligenceManager.clearSessionContext();
+      intelligenceManager.resetEngine();
       return { success: true };
     } catch (error: any) {
       return { success: false, error: error.message };

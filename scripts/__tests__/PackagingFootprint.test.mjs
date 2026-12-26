@@ -234,3 +234,9 @@ test('release size audit emits JSON and enforces a byte budget', () => {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
+
+test('release checks exercise the actual embedding child in the packaged module tree',()=>{
+  const smoke=fs.readFileSync(path.join(root,'scripts/smoke-packaged-runtime.mjs'),'utf8');
+  assert.ok(smoke.includes("fork(path.join(asarPath, 'dist-electron/electron/rag/localEmbeddingWorker.js')"));
+  assert.ok(smoke.includes('vectors?.[0]'));
+});

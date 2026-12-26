@@ -333,7 +333,8 @@ test('packaged runtime smoke covers every required functional subsystem', () => 
   assert.match(source, /fallbackVerified/);
   assert.match(source, /ready\.providerActual !== 'cpu'/);
   assert.match(source, /ready\.fallbackReason !== 'candidate_initialization_failed'/);
-  const embeddingAt = source.indexOf("pipeline('feature-extraction'");
+  const embeddingAt = source.indexOf('const embeddingWorker = fork(');
+  assert.ok(embeddingAt >= 0);
   const isolatedSenseVoiceAt = source.indexOf('createSenseVoiceWorker(path.join', embeddingAt);
   assert.match(source, /fork\(workerPath/);
   assert.ok(isolatedSenseVoiceAt > embeddingAt, 'Windows smoke must prove SenseVoice works in an isolated process after Embedding');

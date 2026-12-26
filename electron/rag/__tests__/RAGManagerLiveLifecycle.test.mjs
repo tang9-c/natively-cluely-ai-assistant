@@ -136,3 +136,17 @@ test('retention revoked during initialization cannot create even a provisional m
   assert.deepEqual(events,['discard','purge']);
   assert.deepEqual(manager.pendingLiveSegments,[]);
 });
+
+test('transient row cleanup failure blocks key reuse until retry succeeds',()=>{
+  let locked=true;
+  const manager=Object.assign(Object.create(RAGManager.prototype),{
+    liveIndexer:{discard(){}},vectorStore:{deleteChunksForMeeting(){}},
+    db:{prepare:sql=>({run(){
+      if(locked && sql.includes('FROM meetings'))throw new Error('busy');
+      return {changes:0};
+    }})},
+  });
+  assert.throws(()=>manager.discardLiveIndexing(),/busy/);
+  locked=false;
+  assert.doesNotThrow(()=>manager.discardLiveIndexing());
+});

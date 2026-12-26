@@ -694,12 +694,9 @@ export class RAGManager {
         }
         
         // 3. Clean up transient meeting row if it was a live session
-        try {
-            if (meetingId === 'live-meeting-current') {
-                this.db.prepare('DELETE FROM meetings WHERE id = ?').run(meetingId);
-            }
-        } catch (e) {
-            console.warn('[RAGManager] Failed to delete transient meeting row', e);
+        // Propagate failures so the caller cannot reuse a dirty live key.
+        if (meetingId === 'live-meeting-current') {
+            this.db.prepare('DELETE FROM meetings WHERE id = ?').run(meetingId);
         }
     }
 

@@ -83,6 +83,7 @@ function buildMockSession(opts = {}) {
     getEffectiveFullTranscript() { return [...(opts.effectiveTranscript ?? this._transcript)]; },
     getFullUsage() { return [...this._usage]; },
     getFullSessionContext() { return 'full context'; },
+    canPersistMeeting(retention) { return retention !== 'never' && !this._metadata?.doNotPersist; },
     getMeetingMetadata() { return this._metadata; },
     reset() { this._resetCount += 1; },
   };

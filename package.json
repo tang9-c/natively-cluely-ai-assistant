@@ -150,7 +150,6 @@
     ],
     "asarUnpack": [
       "dist-electron/electron/rag/vectorSearchWorker.js",
-      "dist-electron/electron/rag/localEmbeddingWorker.js",
       "node_modules/bindings/**",
       "node_modules/file-uri-to-path/**",
       "**/*.node",

@@ -97,7 +97,7 @@ export class MeetingPersistence {
         let doNotPersist = false;
         try {
             const { SettingsManager } = require('./services/SettingsManager');
-            const retention = SettingsManager.getInstance().get('meetingRetention');
+            const retention = SettingsManager.getInstance().getMeetingRetentionForWrite();
             doNotPersist = !this.session.canPersistMeeting(retention);
         } catch (err) {
             console.error('[MeetingPersistence] Failed to read retention settings, defaulting to discard for safety:', err);

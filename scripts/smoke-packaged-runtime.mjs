@@ -123,9 +123,9 @@ function readPcm16Wav(filePath) {
 
 function waitForWorker(worker, predicate, timeoutMs = 30_000) {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => finish(new Error('SenseVoice packaged worker timed out')), timeoutMs);
+    const timer = setTimeout(() => finish(new Error('Packaged worker timed out')), timeoutMs);
     const onMessage = message => {
-      if (message?.type === 'error') finish(new Error(message.message || 'SenseVoice worker error'));
+      if (message?.type === 'error') finish(new Error(message.message || 'Packaged worker error'));
       else if (predicate(message)) finish(null, message);
     };
     const onError = error => finish(error);
@@ -189,20 +189,20 @@ async function runInternal({ appPath, modelDir, audioPath }) {
     if (renderedSlides.length !== 1) throw new Error(`Expected one rendered PPTX slide, got ${renderedSlides.length}`);
     results.pptx = { ok: true, slideCount: renderedSlides.length };
 
-    const transformersPath = path.join(asarPath, 'node_modules/@huggingface/transformers/dist/transformers.node.mjs');
-    const { pipeline, env } = await import(pathToFileURL(transformersPath).href);
-    env.cacheDir = path.join(resources, 'models');
-    env.localModelPath = path.join(resources, 'models');
-    env.allowLocalModels = true;
-    env.allowRemoteModels = false;
-    if (env.backends?.onnx?.wasm) env.backends.onnx.wasm.proxy = true;
-    const embedder = await pipeline('feature-extraction', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2', {
-      local_files_only: true,
-      model_file_name: 'model_int8',
+    const embeddingWorker = fork(path.join(asarPath, 'dist-electron/electron/rag/localEmbeddingWorker.js'), [], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     });
-    const embedding = await embedder('packaged embedding smoke', { pooling: 'mean', normalize: true });
-    if (embedding.data.length !== 384) throw new Error(`Expected 384 embedding dimensions, got ${embedding.data.length}`);
-    results.embedding = { ok: true, dimensions: embedding.data.length };
+    try {
+      const response = waitForWorker(embeddingWorker, message => message?.id === 1);
+      embeddingWorker.send({id: 1, candidates: [{source: 'bundled', rootPath: path.join(resources, 'models')}],
+        texts: ['packaged embedding smoke']});
+      const vector = (await response).vectors?.[0];
+      if (vector?.length !== 384 || !vector.every(Number.isFinite)) throw new Error('Invalid packaged embedding');
+      results.embedding = { ok: true, dimensions: vector.length };
+    } finally {
+      embeddingWorker.kill();
+    }
 
     const Database = packageRequire('better-sqlite3');
     const db = new Database(':memory:');

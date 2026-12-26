@@ -33,7 +33,7 @@ test('SessionTracker caches the latest interim USER segment (mirror of interview
 
 test('handleTranscript caches interim user segments to lastInterimUser', () => {
   // Extract the handleTranscript method body
-  const start = source.indexOf('handleTranscript(segment: TranscriptSegment):');
+  const start = source.indexOf('handleTranscript(segment: TranscriptSegment');
   assert.ok(start >= 0, 'handleTranscript method must exist');
   // Find the next top-level method or end of class
   const nextMethod = source.indexOf('\n    public ', start + 1);

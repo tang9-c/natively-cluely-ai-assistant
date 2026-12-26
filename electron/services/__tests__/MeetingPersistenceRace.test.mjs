@@ -23,7 +23,7 @@ function persistenceFixture(ts, failSave) {
     crypto: { randomUUID: () => 'meeting-id' },
     electron: { BrowserWindow: { getAllWindows: () => [] } },
     './db/DatabaseManager': { DatabaseManager: { getInstance: () => db } },
-    './services/SettingsManager': { SettingsManager: { getInstance: () => ({ get: () => 'keep' }) } },
+    './services/SettingsManager': { SettingsManager: { getInstance: () => ({ getMeetingRetentionForWrite: () => 'forever' }) } },
     './services/ModesManager': { ModesManager: { getInstance: () => ({ getActiveMode: () => mode }) } },
     './services/dynamic-actions/DynamicActionArtifacts': { buildDynamicActionArtifacts: () => [] },
   };
@@ -33,6 +33,7 @@ function persistenceFixture(ts, failSave) {
   });
   new Function('require', 'exports', outputText)(id => modules[id] ?? {}, exports);
   const persistence = new exports.MeetingPersistence({
+    canPersistMeeting: policy => policy === 'forever',
     flushInterimTranscript() {},
     getSessionStartTime: () => Date.now() - 5000,
     getMeetingMetadata: () => ({}),

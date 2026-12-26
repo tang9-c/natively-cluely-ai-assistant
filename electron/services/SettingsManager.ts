@@ -92,6 +92,10 @@ export class SettingsManager {
 
     public hasLoadError(): boolean { return this.loadFailed; }
 
+    public getMeetingRetentionForWrite(): AppSettings['meetingRetention'] {
+        return this.hasLoadError() ? 'never' : this.get('meetingRetention');
+    }
+
     private retentionListener?: () => void;
     public onMeetingRetentionChanged(listener: () => void): void { this.retentionListener = listener; }
 
@@ -291,7 +295,7 @@ export class SettingsManager {
                 try {
                     const parsed = JSON.parse(data);
                     // Minimal validation to ensure it's an object before assigning
-                    if (typeof parsed === 'object' && parsed !== null) {
+                    if (typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
                         this.settings = parsed;
                         this.migrateLegacySettings();
                         console.log('[SettingsManager] Settings loaded successfully', { keys: Object.keys(this.settings).length });
@@ -299,7 +303,7 @@ export class SettingsManager {
                         throw new Error('Settings JSON is not a valid object');
                     }
                 } catch (parseError) {
-                    console.error('[SettingsManager] Failed to parse settings.json. Continuing with empty settings. Error:', parseError);
+                    console.error('[SettingsManager] Invalid settings file, disabling meeting persistence.');
                     this.settings = {};
                     this.loadFailed = true;
                 }

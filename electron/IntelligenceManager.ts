@@ -101,7 +101,7 @@ export class IntelligenceManager extends EventEmitter {
     canPersistMeeting(): boolean {
         try {
             const settings = require('./services/SettingsManager').SettingsManager.getInstance();
-            return this.session.canPersistMeeting(settings.get('meetingRetention'));
+            return this.session.canPersistMeeting(settings.getMeetingRetentionForWrite());
         } catch { return this.session.canPersistMeeting('never'); }
     }
 
@@ -249,7 +249,7 @@ export class IntelligenceManager extends EventEmitter {
     }
 
     ackRealtimeReply(key: import('../shared/realtimeReply').ReplyKey): boolean {
-        return this.engine.ackRealtimeReply(key);
+        return this.engine.ackRealtimeReply(key, this.canPersistMeeting());
     }
 
     async stopMeeting(): Promise<string | null> {

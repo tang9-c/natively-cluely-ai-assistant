@@ -58,11 +58,11 @@ test('stop freezes both inference paths while draining tail finals into the sess
   const members=f.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='IntelligenceEngine').members;
   const body=members.filter(n=>['freezeMeetingAutomation','handleTranscript'].includes(n.name?.getText(f))).map(n=>n.getText(f)).join('\n');
   const Engine=new Function(ts.transpileModule('class Engine {'+body+'}',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';return Engine')();
-  let drained=0,stopped=0;
-  const e=Object.assign(new Engine(),{session:{handleTranscript:x=>{drained++;return {segment:x}}},
+  let drained=0,stopped=0;const controller=new AbortController();
+  const e=Object.assign(new Engine(),{activeWhatToSayAbortController:controller,session:{handleTranscript:x=>{drained++;return {segment:x}}},
     clearDynamicActionContext(){stopped++},clearSpeculativeAnswerState(){},speculativeTimer:null});
   e.freezeMeetingAutomation();e.handleTranscript(make(1));
-  assert.deepEqual([stopped,drained],[1,1]);
+  assert.deepEqual([stopped,drained],[1,1]);assert.ok(controller.signal.aborted);
 });
 
 test('real transcript route skips all history scans on append and suppresses live indexing during drain',()=>{
@@ -81,4 +81,33 @@ test('real transcript route skips all history scans on append and suppresses liv
   main.isMeetingActive=false;main._isDraining=true;
   main.routeTranscriptPayload({...make(2),speaker:'user'});
   assert.deepEqual(calls,['append','index','append']);
+});
+
+test('corrupt settings lock out live and durable writes while a true first run keeps defaults',()=>{
+  for (const payload of [null,'{','[]','{"meetingRetention":"never"}']) {
+    const {SettingsManager}=loadReplyModule('electron/services/SettingsManager.ts',{
+      electron:{app:{isReady:()=>true,getPath:()=>'/fixture'}},
+      fs:{existsSync:()=>payload!==null,readFileSync:()=>payload},
+    });
+    const settings=SettingsManager.getInstance();
+    const session=new SessionTracker();
+    assert.equal(session.canPersistMeeting(settings.getMeetingRetentionForWrite()),payload===null);
+    assert.equal(session.canPersistMeeting('forever'),payload===null);
+  }
+});
+
+test('overlay reset preserves the current meeting and never clears a latched prohibition',async()=>{
+  const {ipcHandler}=await import('./helpers/onboardingRuntime.mjs');
+  const tracker=new SessionTracker();
+  tracker.setMeetingMetadata({doNotPersist:true});
+  tracker.handleTranscript(make(1));
+  const generation=tracker.getSessionGeneration();
+  let cleared=false;
+  const manager={reset:()=>tracker.reset(),clearSessionContext:()=>tracker.clearSessionContext(),resetEngine:()=>{cleared=true}};
+  const reset=ipcHandler('reset-intelligence',{appState:{getIntelligenceManager:()=>manager}});
+  assert.ok((await reset()).success);
+  assert.equal(tracker.canPersistMeeting('forever'),false);
+  assert.equal(tracker.getSessionGeneration(),generation);
+  assert.equal(tracker.getFullTranscript().length,1);
+  assert.equal(cleared,true);
 });

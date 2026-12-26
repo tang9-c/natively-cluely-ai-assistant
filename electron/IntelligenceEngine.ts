@@ -735,6 +735,7 @@ export class IntelligenceEngine extends EventEmitter {
 
     freezeMeetingAutomation(): void {
         this.automationFrozen = true;
+        this.activeWhatToSayAbortController?.abort();
         if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
         this.speculativeTimer = null;
         this.clearSpeculativeAnswerState();
@@ -772,7 +773,10 @@ export class IntelligenceEngine extends EventEmitter {
     }
 
     private realtimeMode(generation: string) {
-        const scopes = () => SettingsManager.getInstance().get('providerDataScopes');
+        const settings = SettingsManager.getInstance();
+        const scopes = () => settings.hasLoadError()
+            ? {transcript: false, reference_files: false}
+            : settings.get('providerDataScopes');
         const mode = replyMode(this.currentDynamicActionModeId ?? '', this.currentDynamicActionTemplateType ?? 'general',
             ModesManager.getInstance(), () => scopes()?.reference_files !== false);
         return {
@@ -787,13 +791,9 @@ export class IntelligenceEngine extends EventEmitter {
         return this.realtimeReply?.read(key) ?? null;
     }
 
-    ackRealtimeReply(key: ReplyKey): boolean {
+    ackRealtimeReply(key: ReplyKey, canPersist: boolean): boolean {
         const item = this.realtimeReply?.ack(key);
-        if (!item) return false;
-        try {
-            if (!this.session.canPersistMeeting(SettingsManager.getInstance().get('meetingRetention'))) return true;
-        } catch { return true; }
-        return this.session.recordShownReply(item);
+        return !!item && (!canPersist || this.session.recordShownReply(item));
     }
 
     private routeRealtimeTurn(segment: TranscriptSegment, finalizedAt: number, historical = false): void {
@@ -1298,6 +1298,7 @@ export class IntelligenceEngine extends EventEmitter {
     }
 
     private cancelDynamicActionGateRuns(reason: string): void {
+        this.activeWhatToSayAbortController?.abort();
         this.dynamicActionGateGeneration++;
         for (const run of this.dynamicActionGateRuns.values()) {
             run.controller.abort(new Error(reason));
@@ -1701,6 +1702,7 @@ export class IntelligenceEngine extends EventEmitter {
     async runWhatShouldISay(question?: string, confidence: number = 0.8, imagePaths?: string[], options?: { speculative?: boolean; skipCooldown?: boolean; screenContext?: ScreenContext; promptInstruction?: string; uploadedMaterialContext?: string; persist?: boolean; source?: string; requestId?: string; activeSkill?: { id: string; name: string; promptBlock: string }; modeEvent?: ModeEventContext; contextDegradedReasons?: string[]; traceSink?: WhatToAnswerTraceSink; providerScopePolicy?: import('./llm/ProviderRouter').ProviderDataScopePolicy; actionStillCurrent?: () => boolean; dynamicActionValidation?: DynamicActionRuntimeValidation; dynamicActionEvaluationSink?: (trace: DynamicActionRuntimeEvaluationTrace) => void }): Promise<string | null> {
         const now = Date.now();
         const isSpeculative = options?.speculative === true;
+        if (this.automationFrozen && (isSpeculative || options?.source === 'dynamic_action')) return null;
         const skipCooldown = options?.skipCooldown === true;
         const shouldPersist = options?.persist !== false;
         const dynamicActionModeEvent = options?.modeEvent as (ModeEventContext & {
@@ -1840,14 +1842,14 @@ export class IntelligenceEngine extends EventEmitter {
                 180
             );
 
-            if (options?.actionStillCurrent?.() === false) return null;
+            if (requestAbortController.signal.aborted || options?.actionStillCurrent?.() === false) return null;
             const lastInterviewerTurn = this.session.getLastInterviewerTurn();
             const intentResult = await classifyIntent(
                 lastInterviewerTurn,
                 preparedTranscript,
                 this.session.getAssistantResponseHistory().length,
                 this.currentDynamicActionTemplateType,
-                this.buildIntentClassificationOptions(),
+                this.buildIntentClassificationOptions(requestAbortController.signal),
             );
 
             const screenContext = options?.screenContext;

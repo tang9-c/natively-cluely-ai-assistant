@@ -11,7 +11,7 @@ type Slot = {
 // The main bundle is emitted one level above the RAG worker.
 export function localWorkerPath(dir: string) {
   const folder = path.basename(dir) === 'rag' ? dir : path.join(dir,'rag');
-  return path.join(folder, 'localEmbeddingWorker.js').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+  return path.join(folder, 'localEmbeddingWorker.js');
 }
 
 export class LocalEmbeddingRuntime {
