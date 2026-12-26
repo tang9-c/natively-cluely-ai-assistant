@@ -324,3 +324,25 @@ export function evaluate(rows, evidence) {
   }
   return {pass:!failures.size,failures:[...failures],groups};
 }
+
+// All timestamps are offsets from final receipt on the main process clock.
+export function screen(rows) {
+  const groups = ['fact','unknown','commitment','concern'];
+  const complete = rows.length === 20 && new Set(rows.map(r=>r.family)).size === 20 &&
+    rows.every(r=>nonempty(r.family)) && groups.every(c=>rows.filter(r=>r.category===c).length===5);
+  const misses = rows.filter(r=>!(r.valid===true && r.complete===true && r.calls===1 &&
+    [r.sentMs,r.returnedMs,r.ackMs].every(finite) && r.sentMs>=350 && r.returnedMs>=r.sentMs &&
+    r.ackMs>=r.returnedMs && r.ackMs<=1000)).map(r=>r.family);
+  return {pass:complete && misses.length<=1,stop:misses.length>=2,misses};
+}
+
+// Compare both traces under the original instruction. Reuse the raw candidate only.
+export function baselineAction(original, current) {
+  if (!original || !current || !nonempty(original.family) || original.family!==current.family ||
+      typeof original.sent!=='boolean' || typeof current.sent!=='boolean') return 'unverified';
+  if (!original.sent) return 'skip';
+  if (!paths.includes(original.path) || !/^[0-9a-f]{64}$/.test(original.digest) ||
+      !nonempty(original.model) || !nonempty(original.parameters) || !sourceKeys(original.sources)) return 'unverified';
+  return current.sent && ['path','model','parameters','digest'].every(k=>original[k]===current[k]) &&
+    sameSources(original.sources,current.sources) ? 'reuse' : 'replay';
+}
