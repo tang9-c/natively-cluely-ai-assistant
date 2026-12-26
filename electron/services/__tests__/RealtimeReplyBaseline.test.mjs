@@ -559,7 +559,7 @@ test('unverified events cannot be hidden inside a follow-up or a gap',()=>{
     assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence,reply,sourceIds:[]}),new Map()),null,reply);
   }
   for(const text of ['刚才那一问不算了。','前面那个请求我收回。','我撤回刚刚那条提问。',
-    '入场要带证件吗？哦，通知里写了，带工牌就够了。','我来念一下议程，第一项是签到。']){
+    '我来念一下议程，第一项是签到。']){
     assert.equal(selectRequest({text,speaker:'other'},[]),null,text);
   }
   assert.equal(selectRequest({text:'我收回刚才的提问，保修多长？',speaker:'other'},[]),'保修多长？');

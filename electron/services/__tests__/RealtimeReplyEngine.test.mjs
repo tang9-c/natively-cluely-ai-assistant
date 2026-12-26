@@ -439,6 +439,18 @@ test('withdrawal followed by a new question sends both clauses intact',async t=>
   engine.stop();
 });
 
+test('a plausible self-answer can stay silent through the single model decision', async t => {
+  const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('入场要带证件吗？哦，通知里写了，带工牌就够了。'));
+  await tick(350);
+  assert.equal(requests.length,1);
+  requests[0].resolve(JSON.stringify({shouldRespond:false,evidence:'not_required',reply:'',sourceIds:[]}));
+  await tick(350);
+  assert.deepEqual(events,[]);
+  assert.equal(requests.length,1);
+});
+
 test('a valid silent decision produces no display or retry',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal(turn('这是客户转述的报价'));
@@ -473,6 +485,7 @@ test('only unambiguous dismissals suppress generation, never a new question or r
 });
 
 for (const text of ['明天可以交货吗？上一题我看到了，不用了。','报价多少？运费我找到了，不用了。',
+  '明天要交货吗？哦，通知里写了，交报名表就够了。','明天要交货吗？哦，通知里写了，提交报名表就够了。',
   '明天可以交货吗？通知里写了，入场带工牌就行了。','请报价、运费怎么付？通知里写了，转账就行了。',
   '请报价，运费怎么付？通知里写了，转账就行了。','明天可以交货吗？原来是上一题带工牌就行了。']) {
   test('preserve the complete question before a separate self-answer: '+text,async t=>{

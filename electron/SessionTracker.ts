@@ -328,11 +328,10 @@ export class SessionTracker {
         const revision = segment.editRevision ?? 0;
         const known = this.finalRevisions.get(incomingSegmentKey);
         if (known !== undefined && revision <= known) return null;
-        const copy = this.wholeCopies.get(incomingSegmentKey);
+        let copy = this.wholeCopies.get(incomingSegmentKey);
         const canonicalId = this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
         const merged = this.mergedParts.get(canonicalId);
-        // After removal, a fragment cannot stand in for the restored whole.
-        if (known !== undefined && canonicalId !== incomingSegmentKey && !merged && !copy) return null;
+        if (known !== undefined && this.isDetachedFragment(incomingSegmentKey, canonicalId)) return null;
         if (isInternalTranscriptPrompt(text)) {
             this.finalRevisions.set(incomingSegmentKey, revision);
             if (known !== undefined) {
@@ -370,9 +369,15 @@ export class SessionTracker {
             if (known !== undefined && parts) {
                 const ids = segment.rawSegmentIds;
                 const single = ids.length === 1 && ids[0] === incomingSegmentKey && parts.has(incomingSegmentKey);
-                const whole = copy ? copy.every(id => ids.includes(id))
-                    : incomingSegmentKey === owner && [...parts.keys()].every(id => ids.includes(id));
-                if (!single && !whole) return null;
+                if (copy) {
+                    // Explicit IDs describe this revision. A copy can extend to a
+                    // longer prefix but must not skip or repeat a fragment.
+                    const covered = ids.filter(id => parts.has(id));
+                    if (covered.length < copy.length || ids.some(id => !this.finalRevisions.has(id))) return null;
+                    copy = covered;
+                } else if (!single && (incomingSegmentKey !== owner || ![...parts.keys()].every(id => ids.includes(id)))) {
+                    return null;
+                }
             }
             if (segment.rawSegmentIds.some(id => this.finalRevisions.has(id) &&
                 this.resolveSpeakerVerificationOverrideKey(id) !== owner)) return null;
@@ -593,14 +598,23 @@ export class SessionTracker {
             (preview.segmentId === segment.segmentId && (preview.editRevision ?? 0) <= (segment.editRevision ?? 0)));
     }
 
+    // Deletion or a whole-turn rewrite can discard the boundary of an old alias.
+    private isDetachedFragment(id: string, owner: string): boolean {
+        return owner !== id && !this.mergedParts.get(owner)?.parts.has(id) && !this.wholeCopies.has(id);
+    }
+
     isStalePreview(id: string, revision = 0): boolean {
-        return (this.finalRevisions.get(id) ?? -1) >= revision;
+        if ((this.finalRevisions.get(id) ?? -1) >= revision) return true;
+        if (this.isDetachedFragment(id, this.resolveSpeakerVerificationOverrideKey(id))) return true;
+        const pending = this.lastInterimUser?.segmentId === id ? this.lastInterimUser : this.lastInterimInterviewer;
+        return pending?.segmentId === id && (pending.editRevision ?? 0) > revision;
     }
 
     /**
      * Handle incoming transcript from native audio service
      */
     handleTranscript(segment: TranscriptSegment, onRemoved?: (id: string, revision: number) => void): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
+        if (!segment.final && segment.segmentId && this.isStalePreview(segment.segmentId, segment.editRevision)) return null;
         // Track interim segments for both interviewer AND user to prevent
         // data loss on stop — the interviewer path has always done this;
         // user (mic) previously only logged and dropped the last interim

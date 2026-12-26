@@ -22,6 +22,55 @@ function fixture(t, fetch, acquire = async () => {}) {
   return { run, events, helper };
 }
 
+test('screenshot permission is checked again after the answer queue, including OCR-only answers', async t => {
+  const { ipcHandler } = await import('./helpers/onboardingRuntime.mjs');
+  const mocks = { electron:{}, './services/telemetry/TelemetryService':{telemetryService:{track(){}}} };
+  mocks['./llm'] = loadReplyModule('electron/llm/index.ts', mocks);
+  const { IntelligenceEngine } = loadReplyModule('electron/IntelligenceEngine.ts', mocks);
+  const { SessionTracker } = loadReplyModule('electron/SessionTracker.ts', mocks);
+  const { helper } = fixture(t, async()=>assert.fail('unexpected transport'));
+  helper.currentModelId = 'gpt-4o';
+  helper.processImage = async()=>({mimeType:'image/png',data:'c3ludGhldGlj'});
+  for (const mode of ['allowed','revoke-image','revoke-ocr']) {
+    const session = new SessionTracker();
+    session.setMeetingMetadata({doNotPersist:true});
+    const engine = new IntelligenceEngine(helper,session);
+    engine.getSessionGeneration = () => session.getSessionGeneration();
+    engine._setIntentClassificationOptionsForTest({});
+    let allowed=true, queues=0, emitted=0;
+    const calls=[];
+    engine.on('suggested_answer',()=>emitted++);
+    helper.getProviderScopePolicy = ()=>({screenshots:allowed,transcript:true});
+    helper.rateLimiters.openai.acquire = async()=>{ if (++queues===2 && mode!=='allowed') allowed=false; };
+    helper.openaiClient = {chat:{completions:{create:async (body,opts)=>{
+      assert.equal(opts?.maxRetries,0);
+      calls.push({stream:!!body.stream,image:JSON.stringify(body).includes('c3ludGhldGlj')});
+      return body.stream ? [{choices:[{delta:{content:'合成回答'}}]}] : {choices:[{message:{content:'合成识别'}}]};
+    }}}};
+    const generate=ipcHandler('generate-what-to-say',{
+      sanitizeGenerateWhatToSayOptions:x=>x,sanitizeModeEvent:x=>x,
+      SettingsManager:{getInstance:()=>({get:()=>helper.getProviderScopePolicy()})},crypto:{randomBytes:()=>''},
+      appState:{processingHelper:{getLLMHelper:()=>({consumeChatImageGrants:()=>['package.json']})},
+        getIntelligenceManager:()=>engine,getRAGManager(){}},
+      prepareWhatToSayContext:async ({imagePaths,abortSignal})=>({
+        screenContext:{ocrText:await helper.runVisionRequest('openai','test','',imagePaths[0],abortSignal)},
+        validatedImagePaths:mode==='revoke-ocr'?undefined:imagePaths,screenContextStatus:'available',
+        citations:[],degradedReasons:[],contextBudgetDegradedReasons:[],businessSystemResult:{kind:'skipped'},
+        realtimeContextPlan:{injected:[],omitted:[]},contextNeedDecision:{},
+      }),
+      getDynamicActionRuntimeValidationPolicy:()=>null,buildDynamicActionRuntimeGrounding:()=>({}),
+      DatabaseManager:{getInstance:()=>({saveAnswerContextTrace(){}})},redactForLog:()=>[],
+    });
+    const response=await generate({sender:{id:1}},'请根据截图回答',['image'],{requestId:mode});
+    assert.equal(queues,2,mode);
+    const expected=[{stream:false,image:true}];
+    if (mode==='allowed') expected.push({stream:true,image:true});
+    assert.deepEqual(calls,expected,mode);
+    assert.equal(emitted,mode==='allowed'?1:0);
+    assert.equal(response.answer, mode==='allowed'?'合成回答':null);
+  }
+});
+
 test('the registered vision adapter rechecks cancellation after queueing and forwards the signal to the SDK',async t=>{
   const {helper}=fixture(t,async()=>assert.fail('unexpected transport'));
   const creds=new Proxy({}, {get:(_,key)=>()=>key==='getOpenaiApiKey'?'fixture':key==='getCustomProviders'?[]:null});

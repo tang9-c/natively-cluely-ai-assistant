@@ -190,6 +190,51 @@ test('K+1 outliers do not force rescoring the duplicate population', async t => 
   }
 });
 
+test('moving the minority vectors to the beginning or interleaving them preserves bounded scoring', async t => {
+  const {db,store,query} = setup(t);
+  db.exec("INSERT INTO meetings(id,embedding_space) VALUES('m','active')");
+  query.fill(1);
+  const insert = db.prepare("INSERT INTO chunks(id,meeting_id,cleaned_text,embedding) VALUES(?,'m','test',?)");
+  const same = Buffer.from(Float32Array.from(query).buffer);
+  const opposite = Buffer.from(Float32Array.from(query,x=>-x).buffer);
+  let calls = 0;
+  const register = db.function.bind(db);
+  db.function = (name,options,fn) => register(name,options,function(a,b){calls++;return fn(a,b);});
+  for (const minority of [i=>i<=17,i=>i%30===0,i=>i%2===0]) {
+    db.exec('DELETE FROM chunks');
+    const expected=[];
+    for (let i=1;i<=512;i++) {
+      insert.run(i,minority(i)?opposite:same);
+      if (!minority(i) && expected.length<16) expected.push(i);
+    }
+    calls=0;
+    const rows = await store.searchSimilar(query,{spaceKey:'active',limit:16});
+    assert.deepEqual(rows.map(r=>r.id),expected);
+    assert.ok(calls<=18, 'two distinct vectors caused '+calls+' scores');
+  }
+});
+
+test('duplicate groups preserve ties and fill remaining slots with the next best rows', async t => {
+  const { db, store, query } = setup(t);
+  db.exec("INSERT INTO meetings(id,embedding_space) VALUES('m','active')");
+  query.fill(0);
+  query[0] = 1;
+  const insert = db.prepare("INSERT INTO chunks(id,meeting_id,cleaned_text,embedding) VALUES(?,'m','test',?)");
+  const put = (id,x,y) => {
+    const v = new Float32Array(query.length);
+    v[0]=x; v[1]=y;
+    insert.run(id,Buffer.from(v.buffer));
+  };
+  const ids = async () => (await store.searchSimilar(query,{spaceKey:'active',limit:4,minSimilarity:0})).map(r=>r.id);
+  put(1,1,1); put(2,1,1); put(3,1,1); put(4,1,1); put(5,1,0);
+  assert.deepEqual(await ids(),[5,1,2,3]);
+  put(6,2,0);
+  assert.deepEqual(await ids(),[5,6,1,2]);
+  db.exec('DELETE FROM chunks');
+  put(1,1,1); put(2,1,-1); put(3,1,1); put(4,1,-1); put(5,1,1);
+  assert.deepEqual(await ids(),[1,2,3,4]);
+});
+
 test('a zero query breaks all ties by id without scoring the whole corpus', async t => {
   const { db, store, query } = setup(t);
   db.exec(`

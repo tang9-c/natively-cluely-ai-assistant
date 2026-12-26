@@ -180,6 +180,29 @@ function scopedNeighbors(db: Database.Database, message: NativeVecSearchChunksMe
         if (!sample.length) return [];
         const shared = sample.find((value, i) => sample.some((other, j) => j < i && value.equals(other)));
 
+        const score = (embedding: Buffer) =>
+            cosineSimilarityF32(query, new Float32Array(embedding.buffer, embedding.byteOffset, dim), 0, dim);
+
+        // A repeated sample may be the minority. If all other rows are
+        // identical, score that group once too. Otherwise retain native ranking.
+        const alternatives = shared ? db.prepare(`SELECT DISTINCT r.embedding
+            ${source} ${scope} AND r.embedding <> @shared LIMIT 2`)
+            .pluck().all({ ...params, shared }) as Buffer[] : [];
+        if (shared && alternatives.length < 2) {
+            const groups = [shared, ...alternatives]
+                .map(embedding => ({ embedding, similarity: score(embedding) }))
+                .sort((a, b) => b.similarity - a.similarity);
+            if (groups.length === 1 || groups[0].similarity === groups[1].similarity) {
+                return db.prepare(`SELECT ${columns}, @similarity AS similarity ${source} ${scope} ORDER BY r.id LIMIT @limit`)
+                    .all({ ...params, similarity: groups[0].similarity }) as any[];
+            }
+            const best = db.prepare(`SELECT ${columns}, @similarity AS similarity
+                ${source} ${scope} AND r.embedding = @embedding ORDER BY r.id LIMIT @limit`);
+            const rows = best.all({ ...params, ...groups[0] }) as any[];
+            if (rows.length < limit) rows.push(...best.all({ ...params, ...groups[1], limit: limit - rows.length }));
+            return rows;
+        }
+
         // The squared norms must be normal finite float32 values. For both
         // candidates allow four accumulated rounding errors per dimension.
         const roundingBand = 2 * 4 * dim * 2 ** -24;
@@ -203,7 +226,7 @@ function scopedNeighbors(db: Database.Database, message: NativeVecSearchChunksMe
         `).all({ ...params, shared, query: queryBlob, norm, minNorm: 2 ** -63, maxNorm: 2 ** 63, roundingBand }) as any[];
         if (!shared) return others;
 
-        const similarity = cosineSimilarityF32(query, new Float32Array(shared.buffer, shared.byteOffset, dim), 0, dim);
+        const similarity = score(shared);
         const winners = db.prepare(`SELECT ${columns}, @similarity AS similarity
             ${source} ${scope} AND r.embedding = @shared ORDER BY r.id LIMIT @limit`)
             .all({ ...params, shared, similarity }) as any[];

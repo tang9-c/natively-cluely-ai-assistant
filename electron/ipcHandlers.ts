@@ -3801,9 +3801,12 @@ export function initializeIpcHandlers(appState: AppState): void {
         if (dynamic && !actionStillCurrent) return staleAction;
         const generation = intelligenceManager.getSessionGeneration();
         if (!explicitBusinessQuery) preparationSignal = intelligenceManager.reserveWhatShouldISayRequest(requestOptions.requestId);
-        const isCurrent = () => !preparationSignal?.aborted && generation === intelligenceManager.getSessionGeneration()
-          && actionStillCurrent?.() !== false;
         const providerScopes = SettingsManager.getInstance().get('providerDataScopes') || {};
+        // The answer may still use OCR text after dropping the original image.
+        const usesScreenshot = imagePaths?.length && providerScopes.screenshots !== false;
+        const isCurrent = () => !preparationSignal?.aborted && generation === intelligenceManager.getSessionGeneration()
+          && actionStillCurrent?.() !== false
+          && (!usesScreenshot || SettingsManager.getInstance().get('providerDataScopes')?.screenshots !== false);
         const startedAt = Date.now();
         const answerId = `ans_${startedAt}_${crypto.randomBytes(6).toString('hex')}`;
         let whatToAnswerTrace: any | null = null;
@@ -3820,10 +3823,6 @@ export function initializeIpcHandlers(appState: AppState): void {
           llmHelper: appState.processingHelper.getLLMHelper(),
         });
         if (!isCurrent()) return dynamic ? staleAction : staleRequest;
-        // A queued screenshot may have lost permission during OCR. Do not pass
-        // its paths or derived context to the answer model under the old policy.
-        if (imagePaths?.length && providerScopes.screenshots !== false &&
-            SettingsManager.getInstance().get('providerDataScopes')?.screenshots === false) return staleRequest;
         const {
           validatedImagePaths,
           screenContext,

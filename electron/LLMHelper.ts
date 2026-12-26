@@ -4711,6 +4711,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       temperature: 0.4,
       abortSignal: options.abortSignal,
+      ...(options.canSend && options.dataScopes?.includes('screenshots') ? { httpOptions: { retryOptions: { attempts: 1 } } } : {}),
       ...(useCacheName
         ? { cachedContent: useCacheName }
         : systemInstruction
@@ -4781,7 +4782,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const signal = options.abortSignal ? AbortSignal.any([raceController.signal, options.abortSignal]) : raceController.signal;
 
     const race = async (model: string): Promise<string> => {
-      const result = await this.collectStreamResponse(fullMessage, model, imagePaths, signal, systemInstruction, options.canSend);
+      const result = await this.collectStreamResponse(fullMessage, model, imagePaths, signal, systemInstruction, options);
       // This model won — signal the other to stop waiting for its result.
       raceController.abort(new Error(`${model} won the race`));
       return result;
@@ -4812,7 +4813,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Accepts an AbortSignal so the losing model can be cancelled by the winner.
    * Timing reference: Flash 10-15s (up to 30s with images), Pro up to 30s.
    */
-  private async collectStreamResponse(fullMessage: string, model: string, imagePaths?: string[], signal?: AbortSignal, systemInstruction?: string, canSend?: () => boolean): Promise<string> {
+  private async collectStreamResponse(fullMessage: string, model: string, imagePaths?: string[], signal?: AbortSignal, systemInstruction?: string, options: ProviderRequestOptions = {}): Promise<string> {
     if (!this.client) throw new Error("Gemini client not initialized");
     this.assertOutboundScopes('gemini', fullMessage, imagePaths);
 
@@ -4843,6 +4844,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const buildConfig = (useCacheName: string | null) => ({
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       temperature: 0.4,
+      ...(options.canSend && options.dataScopes?.includes('screenshots') ? { httpOptions: { retryOptions: { attempts: 1 } } } : {}),
       ...(useCacheName
         ? { cachedContent: useCacheName }
         : systemInstruction
@@ -4860,7 +4862,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     });
 
     const runOnce = async (useCacheName: string | null): Promise<any> => {
-      assertCanSend({abortSignal: signal, canSend});
+      assertCanSend({abortSignal: signal, canSend: options.canSend});
       const apiCall = callWithConfig(useCacheName);
       if (signal) {
         const abortPromise = new Promise<never>((_, reject) => {

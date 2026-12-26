@@ -70,6 +70,51 @@ function fixture(t) {
   return { session, chunks, index, ragManager, pipeline, send, store, delivered };
 }
 
+test('a copy with explicit expanded coverage replaces the suffix exactly once', async t => {
+  const { session, index, send, delivered } = fixture(t);
+  await index.start('fixture');
+  send('a','本次项目的交付日期');
+  send('b','确定在周三',0,1100);
+  send('m','本次项目的交付日期确定在周三',0,1100,{rawSegmentIds:['a','b']});
+  send('c','下午三点。',0,1200);
+  send('m','不连续修订',1,1100,{rawSegmentIds:['a','c']});
+  assert.equal(session.getFullTranscript()[0].text,'本次项目的交付日期确定在周三下午三点。');
+  const corrected = '本次项目的交付日期确定在周五下午四点。';
+  send('m',corrected,1,1100,{rawSegmentIds:['a','b','c']});
+  assert.deepEqual(session.getFullTranscript().map(s=>s.text),[corrected]);
+  assert.deepEqual(index.acceptedSegments.map(s=>s.text),[corrected]);
+  assert.deepEqual(overlayTranscript(delivered),[corrected]);
+  send('b','已失去边界的片段',2,1100,{final:false});
+  assert.equal(session.getLastInterimUser(),null);
+});
+
+test('a discarded fragment cannot reopen its preview after a rejected final', t => {
+  const { session, send, delivered } = fixture(t);
+  send('a','本次项目的交付日期');
+  send('b','确定在周三',0,1100);
+  send('b','CONTEXT: internal',2,1100);
+  send('b','片段预览',3,1100,{final:false});
+  send('b','片段定稿',3,1100);
+  send('b','过期回放',3,1100,{final:false});
+  assert.deepEqual(overlayTranscript(delivered),[]);
+  assert.equal(session.getLastInterimUser(),null);
+  send('a','主句恢复',1);
+  assert.deepEqual(overlayTranscript(delivered),['主句恢复']);
+});
+
+test('an out-of-order interim cannot overwrite the version saved at stop', t => {
+  const { session, send, delivered } = fixture(t);
+  send('d','新',2,1100,{final:false});
+  send('d','新预览',2,1100,{final:false});
+  send('d','旧预览',1,1100,{final:false});
+  assert.deepEqual(overlayTranscript(delivered),['新预览']);
+  const other = {speaker:'interviewer', segmentId:'e', final:false, timestamp:2200};
+  session.handleTranscript({...other,text:'对方新预览',editRevision:2});
+  session.handleTranscript({...other,text:'对方旧预览',editRevision:1});
+  session.flushInterimTranscript();
+  assert.deepEqual(session.getFullTranscript().map(s=>s.text),['新预览','对方新预览']);
+});
+
 test('a copy correction preserves the suffix appended after the copy', async t => {
   const { session, index, send, delivered } = fixture(t);
   await index.start('fixture');

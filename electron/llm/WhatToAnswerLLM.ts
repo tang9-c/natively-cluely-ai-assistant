@@ -505,7 +505,10 @@ ANSWER SHAPE: ${intentResult.answerShape}
             if (temporalContext?.hasRecentResponses && temporalContext.previousResponses.length > 0) packetScopes.push('profile_history');
             const { actionStillCurrent, ...chatOptions } = requestOptions ?? {};
             if (requestOptions?.abortSignal?.aborted || actionStillCurrent?.() === false) return;
-            const dispatchOptions = actionStillCurrent ? { ...chatOptions, canSend: actionStillCurrent } : chatOptions;
+            const dispatchOptions = actionStillCurrent ? {
+                ...chatOptions, canSend: actionStillCurrent,
+                ...(hasAttachedImages || screenContext?.ocrText ? { dataScopes: ['screenshots'] as ProviderDataScope[] } : {}),
+            } : chatOptions;
             const streamChatOptions = activeSkill
                 ? {
                     ...dispatchOptions,
