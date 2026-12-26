@@ -2162,7 +2162,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       timeoutMs,
     );
     const taskLabel = options.taskLabel ?? 'structured';
-    console.log(`[LLMHelper] Structured generation: using selected model ${providerName}`);
+    // The main process writes console.log synchronously. R2 already has per-request timings.
+    const logProgress = options.qcloudRequestClass !== 'realtime_reply';
+    if (logProgress) console.log(`[LLMHelper] Structured generation: using selected model ${providerName}`);
     const startedAt = Date.now();
     let result: string;
     try {
@@ -2192,7 +2194,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       clearTimeout(requestTimeout);
       options.abortSignal?.removeEventListener('abort', abortFromCaller);
     }
-    console.log('[LLMHelper] Structured generation provider duration', {
+    if (logProgress) console.log('[LLMHelper] Structured generation provider duration', {
       taskLabel,
       provider: providerName,
       elapsedMs: Date.now() - startedAt,

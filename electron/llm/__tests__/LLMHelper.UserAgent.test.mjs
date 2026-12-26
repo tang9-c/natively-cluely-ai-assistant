@@ -27,7 +27,7 @@ async function captureWire(run) {
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    requests.push({ headers: req.headers, body: JSON.parse(body || '{}') });
+    requests.push({ headers: req.headers, body: JSON.parse(body || '{}'), port: req.socket.remotePort });
     if (requests.at(-1).body.stream) {
       res.setHeader('content-type', 'text/event-stream');
       res.end('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n');
@@ -82,6 +82,32 @@ test('QCLOUD ordinary generation sends the running app identity on the wire', as
     assert.equal(requests.length, 1);
     assertRequest(requests[0]);
     assert.equal(requests[0].body.messages.at(-1).content, 'local probe');
+  });
+});
+
+test('the first and subsequent R2 requests reuse an existing QCLOUD connection without extra calls', async () => {
+  await captureWire(async requests => {
+    const helper = new LLMHelper();
+    helper.setNativelyKey('local-dummy');
+    helper.setModel('natively');
+    helper.getProviderScopePolicy = () => ({ transcript: true });
+    // Simulate an unrelated request already made by the user before the first meeting question.
+    assert.equal(await helper.generatePptxKnowledgeWithNatively('earlier'), 'ok');
+    for (const id of ['first', 'next']) {
+      await new Promise(resolve => setTimeout(resolve, 350));
+      assert.equal(await helper.generateContentStructured(id, {
+        requestId: id, qcloudRequestClass: 'realtime_reply', providerStrategy: 'selected_model_only',
+        dataScopes: ['transcript'], maxOutputTokens: 256, totalTimeoutMs: 3000,
+      }), 'ok');
+    }
+    assert.deepEqual(requests.map(r => r.body.messages.at(-1).content), ['earlier', 'first', 'next']);
+    assert.ok(requests[0].port);
+    for (const r of requests.slice(1)) {
+      assert.equal(r.port, requests[0].port);
+      assertRequest(r);
+      assert.equal(r.body.thinking.type, 'disabled');
+      assert.equal(r.body.max_tokens, 256);
+    }
   });
 });
 

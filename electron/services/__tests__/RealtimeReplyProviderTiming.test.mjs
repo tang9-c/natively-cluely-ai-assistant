@@ -22,6 +22,16 @@ function fixture(t, fetch, acquire = async () => {}) {
   return { run, events, helper };
 }
 
+test('R2 avoids synchronous progress logs and still emits the provider timings', async t => {
+  const {run,events}=fixture(t,async()=>new Response('{"content":"ok"}'));
+  const log=t.mock.method(console,'log',()=>{});
+  assert.equal(await run(),'ok');
+  assert.equal(log.mock.callCount(),0);
+  assert.ok(events[0].r2.parsedAt>=events[0].r2.fetchAt);
+  assert.equal(await run({qcloudRequestClass:'dynamic_action'}),'ok');
+  assert.ok(log.mock.callCount()>0);
+});
+
 test('one R2 trial correlates real structured routing and a rejected inner answer without persisting content', async t => {
   const { RealtimeReplyEngine } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
   t.mock.timers.enable({ apis: ['setTimeout'] });

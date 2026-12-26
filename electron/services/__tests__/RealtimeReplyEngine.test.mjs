@@ -31,6 +31,25 @@ test('merge, single attempt and ack once',async t=>{
   assert.equal(engine.ack(key),null);
   await tick(3500);assert.equal(events.length,1);engine.stop();assert.equal(events[1].type,'retract');
 });
+test('a direct question without evidence requests a clarification and accepts it in one pass',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  engine.onFinal({...turn('试饮杯用白瓷。','background'),speaker:'me',time:500});
+  const question=turn('你们能确认试饮杯的容量吗？','question');
+  engine.onFinal(question);
+  await tick(350);
+  const {prompt,resolve}=requests[0];
+  const data=JSON.parse(prompt.split('\n').at(-1));
+  assert.equal(data.q,question.text);
+  assert.equal(data.history.s1.text,'试饮杯用白瓷。');
+  assert.match(prompt,/明确问我方.*缺依据.*shouldRespond=true.*evidence=insufficient/u);
+  const reply='容量还需确认。';
+  resolve(JSON.stringify({shouldRespond:true,evidence:'insufficient',reply,sourceIds:[]}));
+  await tick(0);
+  assert.equal(engine.read(events[0].key).reply,reply);
+  assert.equal(engine.ack(events[0].key).reply,reply);
+  assert.equal(requests.length,1);
+});
 test('record the actual retrieval path and digest of the context sent under the same request ID',async t=>{
   const {engine,requests,tick}=fixture(t);
   const samples=[];

@@ -20,6 +20,19 @@ export function stillAllowed(p: Prepared, allowed: ContextInput['allowed']): boo
   return [...p.sent.values()].every(allowed);
 }
 
+// Only needed when history exceeds the wire budget. Protect both sides of corrections.
+function protectedTurns(ordered: Turn[], recent: Turn[]): Set<string> {
+  const keep = new Set(recent.slice(-2).map(t => t.id));
+  for (const [i,t] of ordered.entries()) {
+    if (explicitField(t.text) || ordered.some(other => oppositeFacts(t.text,other.text))) keep.add(t.id);
+    if (!correction.test(t.text)) continue;
+    keep.add(t.id);
+    if (i) keep.add(ordered[i-1].id);
+    for (const prior of ordered.slice(0,i)) if (correctsEarlier(t.text,prior.text)) keep.add(prior.id);
+  }
+  return keep;
+}
+
 export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_BUDGETS.realtime_reply): Prepared | null {
   const {current, allowed} = input;
   const turns = new Map<string,Turn>();
@@ -39,20 +52,15 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   const scopes: ProviderDataScope[] = ['transcript'];
   const instructions = replyInstructions(input.mode);
   const serialize = () => instructions + '\n' + JSON.stringify({history,materials,q:q.text,current:{speaker:current.speaker,revision:current.revision}});
-  // Protect recent referents and both sides of corrections. Only evict unrelated turns.
-  const keep = new Set(input.recent.slice(-2).map(t => t.id));
-  for (const [i,t] of ordered.entries()) {
-    if (explicitField(t.text) || ordered.some(other => oppositeFacts(t.text,other.text))) keep.add(t.id);
-    if (!correction.test(t.text)) continue;
-    keep.add(t.id);
-    if (i) keep.add(ordered[i-1].id);
-    for (const prior of ordered.slice(0,i)) if (correctsEarlier(t.text,prior.text)) keep.add(prior.id);
-  }
+  let keep: Set<string> | undefined;
+  let prompt: string;
   let retained = ordered;
   while (true) {
     for (const key of Object.keys(history)) delete history[key];
     retained.forEach((t,i) => { history['s'+(i+1)] = {speaker:t.speaker,text:t.text,revision:t.revision}; });
-    if (estimateQCloudInputTokens(serialize()) <= budget) break;
+    prompt = serialize();
+    if (estimateQCloudInputTokens(prompt) <= budget) break;
+    keep ??= protectedTurns(ordered,input.recent);
     const discard = retained.find(t => !keep.has(t.id) && !overlaps(q.text,t.text));
     if (!discard) return null;
     retained = retained.filter(t => t !== discard);
@@ -69,7 +77,8 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
     seen.set(identity,source);
     const key = 'm' + seen.size;
     materials[key] = source.text;
-    if (estimateQCloudInputTokens(JSON.stringify(materials)) > 2000 || estimateQCloudInputTokens(serialize()) > budget) {
+    const candidate = estimateQCloudInputTokens(JSON.stringify(materials)) <= 2000 ? serialize() : undefined;
+    if (!candidate || estimateQCloudInputTokens(candidate) > budget) {
       // Dropping a correction or a conflicting chunk can turn a stale claim into a confirmed answer.
       if (correction.test(source.text) || input.materials.some(other =>
           other !== source && other.kind === 'reference_files' && allowed(other) &&
@@ -78,8 +87,9 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
       delete materials[key];
       continue;
     }
+    prompt = candidate;
     sent.set(key,source);
   }
   if (Object.keys(materials).length) scopes.push('reference_files');
-  return {prompt:serialize(),sent,scopes};
+  return {prompt,sent,scopes};
 }

@@ -29,6 +29,24 @@ test('trim unrelated history before dropping a question, never split a correctio
   assert.equal(prepareContext({...req,history:[turn('old','交货'+huge.text),turn('new','更正，周五交货。')]}),null);
 });
 
+test('fitting history needs no pairwise eviction checks, overflow still protects corrections',()=>{
+  const policy=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+  let comparisons=0;
+  const {prepareContext:prepare}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyContext.ts',{
+    './RealtimeReplyPolicy':{...policy,oppositeFacts:(a,b)=>{comparisons++;return policy.oppositeFacts(a,b);}},
+  });
+  const history=[turn('a','会议在周一。'),turn('b','更正，会议在周五。')];
+  const req={...input,history,recent:[],materials:[]};
+  const full=prepare(req);
+  assert.deepEqual([...full.sent.values()].map(s=>s.id),['a','b','private-id']);
+  assert.equal(comparisons,0);
+  const budget=applyQCloudInputBudget(full.prompt,'realtime_reply').estimatedTokens;
+  assert.equal(prepare(req,budget-1),null);
+  assert.ok(comparisons>0);
+  const large={kind:'reference_files',id:'oversize',revision:1,text:'无关'.repeat(1300)};
+  assert.deepEqual(prepare({...req,materials:[large]}),full);
+});
+
 test('same file corrections survive deduplication and cannot be truncated into a stale answer',()=>{
   const {parseReply}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
   const texts=['标准版支持离线导出。','更正，标准版不支持离线导出。'];
