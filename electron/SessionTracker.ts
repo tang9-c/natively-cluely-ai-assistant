@@ -98,6 +98,7 @@ export class SessionTracker {
 
     // Meeting metadata
     private currentMeetingMetadata: {
+        doNotPersist?: boolean;
         title?: string;
         calendarEventId?: string;
         source?: 'manual' | 'calendar';
@@ -162,7 +163,20 @@ export class SessionTracker {
         this.recapLLM = recapLLM;
     }
 
+    private persistenceBlocked = false;
+    private keepOriginals = false;
+
+    retainOriginals(): void { this.keepOriginals = true; }
+
+    canPersistMeeting(retention: unknown): boolean {
+        // Undefined uses the application's default. Never re-enable writing partway through a meeting.
+        if (this.currentMeetingMetadata?.doNotPersist || (retention !== undefined &&
+            retention !== 'forever' && retention !== '7d' && retention !== '30d')) this.persistenceBlocked = true;
+        return !this.persistenceBlocked;
+    }
+
     public setMeetingMetadata(metadata: any): void {
+        if (metadata?.doNotPersist) this.persistenceBlocked = true;
         this.currentMeetingMetadata = metadata;
     }
 
@@ -298,7 +312,7 @@ export class SessionTracker {
      * Only stores FINAL transcripts.
      * Returns { role, isRefinementCandidate } so the engine can decide whether to trigger follow-up.
      */
-    addTranscript(segment: TranscriptSegment, onRemoved?: (id: string) => void): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
+    addTranscript(segment: TranscriptSegment, onRemoved?: (id: string) => void): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
         if (!segment.final) return null;
 
         const legacyKey = SessionTracker.speakerVerificationSegmentKey({ speaker: segment.speaker, timestamp: segment.timestamp, text: segment.text });
@@ -366,6 +380,7 @@ export class SessionTracker {
                 merged.segment = segment;
             } else if (previous) {
                 segment.segmentId = canonicalId;
+                segment.timestamp = previous.timestamp;
                 segment.editRevision = Math.max(revision, (previous.editRevision ?? 0) + 1);
                 segment.rawSegmentIds ??= previous.rawSegmentIds;
                 segment.speakerIdentityCorrection ??= previous.speakerIdentityCorrection;
@@ -384,7 +399,7 @@ export class SessionTracker {
                     coalescedFromCount:segment.coalescedFromCount,
                     speakerIdentityCorrection:segment.speakerIdentityCorrection};
             }
-            return {role, segment};
+            return {role, segment, historical: true};
         }
 
         this.finalRevisions.set(incomingSegmentKey, revision);
@@ -392,13 +407,25 @@ export class SessionTracker {
             if (!this.finalRevisions.has(id)) this.finalRevisions.set(id, 0);
         }
 
-        // Deduplicate: check if this exact item already exists
+        const tail = this.fullTranscript.at(-1);
+        if (tail && segment.timestamp < tail.timestamp) {
+            const index = this.fullTranscript.findIndex(item => item.timestamp > segment.timestamp);
+            this.fullTranscript.splice(index, 0, segment);
+            const near = this.contextItems.findIndex(item => item.timestamp > segment.timestamp);
+            if (near >= 0) this.contextItems.splice(near,0,contextItem);
+            this.evictOldEntries();
+            return {role, segment, historical:true};
+        }
+
+        // A provider alias must explicitly link the previous turn. Text alone is not an identity.
         const lastItem = this.contextItems[this.contextItems.length - 1];
-        if (lastItem &&
+        if (lastItem?.segmentId && tail?.segmentId === lastItem.segmentId &&
+            segment.rawSegmentIds?.includes(lastItem.segmentId) &&
+            tail.speakerId === segment.speakerId && tail.providerSpeakerId === segment.providerSpeakerId &&
             lastItem.role === role &&
             Math.abs(lastItem.timestamp - segment.timestamp) < 500 &&
             lastItem.text === text) {
-            const retained = this.fullTranscript.find(item => item.segmentId === lastItem.segmentId);
+            const retained = tail;
             if (retained?.segmentId) {
                 this.wholeCopies.add(incomingSegmentKey);
                 this.remapSpeakerVerificationOverrideKey(incomingSegmentKey, retained.segmentId);
@@ -527,7 +554,7 @@ export class SessionTracker {
     /**
      * Handle incoming transcript from native audio service
      */
-    handleTranscript(segment: TranscriptSegment, onRemoved?: (id: string) => void): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
+    handleTranscript(segment: TranscriptSegment, onRemoved?: (id: string) => void): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
         // Track interim segments for both interviewer AND user to prevent
         // data loss on stop — the interviewer path has always done this;
         // user (mic) previously only logged and dropped the last interim
@@ -923,6 +950,10 @@ export class SessionTracker {
     // ============================================
 
     reset(): void {
+        this.keepOriginals = false;
+        this.isCompacting = false;
+        this.persistenceBlocked = false;
+        this.clearMeetingMetadata();
         this.sessionGeneration = randomUUID();
         this.contextItems = [];
         this.fullTranscript = [];
@@ -971,7 +1002,8 @@ export class SessionTracker {
      * Called instead of raw slice() to preserve early meeting context.
      */
     private async compactTranscriptIfNeeded(): Promise<void> {
-        if (this.fullTranscript.length <= 1800 || this.isCompacting) return;
+        if (this.keepOriginals || this.fullTranscript.length <= 1800 || this.isCompacting) return;
+        const generation = this.sessionGeneration;
 
         this.isCompacting = true;
         try {
@@ -991,6 +1023,7 @@ export class SessionTracker {
                     const epochSummary = await this.recapLLM.generate(
                         `Summarize this conversation segment into 3-5 concise bullet points preserving key topics, decisions, and questions:\n\n${summaryInput}`
                     );
+                    if (generation !== this.sessionGeneration || this.keepOriginals) return;
                     if (epochSummary && epochSummary.trim().length > 0) {
                         this.transcriptEpochSummaries.push(epochSummary.trim());
                         console.log(`[SessionTracker] Epoch summary created (${this.transcriptEpochSummaries.length} total)`);
@@ -1000,6 +1033,7 @@ export class SessionTracker {
                         this.transcriptEpochSummaries.push(marker);
                     }
                 } catch (e) {
+                    if (generation !== this.sessionGeneration || this.keepOriginals) return;
                     // If summarization fails, store a simple marker
                     const fallback = `[Earlier discussion: ${oldEntries.length} segments summarized without transcript snippets.]`;
                     this.transcriptEpochSummaries.push(fallback);
@@ -1051,7 +1085,7 @@ export class SessionTracker {
                 !summarized.has(item) || summarized.get(item) !== item.editRevision
             );
         } finally {
-            this.isCompacting = false;
+            if (generation === this.sessionGeneration) this.isCompacting = false;
         }
     }
 }

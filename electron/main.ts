@@ -445,6 +445,21 @@ export class AppState {
 
   private intelligenceManager: IntelligenceManager
   private themeManager: ThemeManager
+  private liveRetention = false;
+  private pendingLiveCleanup = false;
+
+  private discardLiveTranscript(): void {
+    if (!this.liveRetention && !this.pendingLiveCleanup) return;
+    this.liveRetention = false;
+    this.pendingLiveCleanup = true;
+    try {
+      this.ragManager?.discardLiveIndexing();
+      this.pendingLiveCleanup = false;
+    } catch {
+      console.warn('[Main] Live index cleanup pending, refusing reuse.');
+    }
+  }
+
   private ragManager: RAGManager | null = null
   private longMeetingRuntimeProbe: LongMeetingRuntimeProbe | null = null
   private readonly transcriptIpcBatcher = new TranscriptIpcBatcher({
@@ -552,6 +567,11 @@ export class AppState {
   constructor() {
     // 1. Load boot-critical settings first (used by WindowHelpers)
     const settingsManager = SettingsManager.getInstance();
+    settingsManager.onMeetingRetentionChanged(() => {
+      if ((this.isMeetingActive || this._isDraining) && !this.intelligenceManager.canPersistMeeting()) {
+        this.discardLiveTranscript();
+      }
+    });
     this._verboseLogging = settingsManager.get('verboseLogging') ?? false;
     setVerboseLoggingFlag(this._verboseLogging);
     console.log(`[AppState] Initialized with verboseLogging=${this._verboseLogging}`);
@@ -1347,38 +1367,34 @@ export class AppState {
   }
 
   private routeTranscriptPayload(transcriptPayload: NativeAudioTranscriptPayload, synthetic = false, generation = this._onboardingMeetingGeneration): void {
+    const finalizedAt = performance.timeOrigin + performance.now();
     if (this.isMeetingActive) this.recordOnboardingMeetingEvent({ kind: 'transcript', generation,
       synthetic: synthetic || this._onboardingMeetingSynthetic, hasNonEmptyText: !!transcriptPayload.text.trim() });
     const receivedAt = transcriptPayload.timestamp ?? Date.now();
     const speaker = transcriptPayload.speaker === 'user' ? 'user' : 'interviewer';
     const routedPayload = {
       ...transcriptPayload,
-      ...(transcriptPayload.final ? { segmentId: transcriptPayload.segmentId || crypto.randomUUID(),
+      ...(transcriptPayload.final ? { finalizedAt, segmentId: transcriptPayload.segmentId || crypto.randomUUID(),
         sessionGeneration: this.intelligenceManager.getSessionGeneration() } : {}),
       speaker,
       timestamp: receivedAt,
     };
     this.logMeetingEchoDiagnostics(speaker, routedPayload.text, routedPayload.final, receivedAt);
 
-    this.intelligenceManager.handleTranscript(routedPayload);
-    if (routedPayload.final) {
-      const canonical = this.intelligenceManager.findSpeakerIdentitySegment(routedPayload);
-      if (canonical) {
-        this.ragManager?.correctLiveSpeakerIdentity(canonical);
-        Object.assign(routedPayload, {
+    const result = this.intelligenceManager.handleTranscript(routedPayload);
+    if (routedPayload.final && result) {
+      const canonical = result.segment;
+      Object.assign(routedPayload, {
         canonicalSegmentId: canonical.segmentId, canonicalText: canonical.text,
         canonicalRawSegmentIds: canonical.rawSegmentIds, speakerIdentityCorrection: canonical.speakerIdentityCorrection,
-        });
+      });
+      if (this.isMeetingActive && this.liveRetention && this.ragManager) {
+        if (!this.intelligenceManager.canPersistMeeting()) this.discardLiveTranscript();
+        else {
+          if (result.mergedIntoPrevious || result.historical) this.ragManager.correctLiveSpeakerIdentity(canonical);
+          this.ragManager.feedLiveTranscript([{...routedPayload, rawSegmentIds:canonical.rawSegmentIds}]);
+        }
       }
-    }
-    if (routedPayload.final && this.ragManager) {
-      this.ragManager.feedLiveTranscript([{
-        ...routedPayload,
-        rawSegmentIds: routedPayload.canonicalRawSegmentIds ?? routedPayload.rawSegmentIds,
-        speaker: routedPayload.speaker,
-        text: routedPayload.text,
-        timestamp: routedPayload.timestamp ?? receivedAt,
-      }]);
     }
 
     if (routedPayload.final && routedPayload.text.trim()) {
@@ -1388,7 +1404,7 @@ export class AppState {
     }
     this.transcriptIpcBatcher.enqueue(routedPayload);
 
-    if (routedPayload.final && speaker === 'interviewer') {
+    if (this.isMeetingActive && routedPayload.final && speaker === 'interviewer') {
       let trackerFeedAllowed = true;
       try {
         const { ModesManager } = require('./services/ModesManager');
@@ -3390,6 +3406,7 @@ export class AppState {
     // the state event arrives, so the user only ever sees the overlay.
     this.windowHelper.setWindowMode('overlay');
 
+    this.intelligenceManager.beginMeetingAutomation();
     this.isMeetingActive = true;
     this._meetingAudioStartedAt = Date.now();
     this.recordOnboardingMeetingEvent({ kind: 'entered', generation: this._onboardingMeetingGeneration, synthetic: this._onboardingMeetingSynthetic });
@@ -3399,6 +3416,8 @@ export class AppState {
     if (metadata) {
       this.intelligenceManager.setMeetingMetadata(metadata);
     }
+
+    this.intelligenceManager.canPersistMeeting(); // Latch prohibition before asynchronous startup.
 
     // Phase 3 — bind dynamic action engine to this meeting + active mode.
     // Action store is per-(sessionId, modeId), so a fresh sessionId here gives
@@ -3485,8 +3504,14 @@ export class AppState {
         this.googleSTT_User?.start();
 
         // Start JIT RAG live indexing
-        if (this.ragManager) {
-          void this.ragManager.startLiveIndexing('live-meeting-current').catch(error => {
+        if (this.pendingLiveCleanup) this.discardLiveTranscript();
+        if (this.ragManager && !this.pendingLiveCleanup && this.isMeetingActive &&
+            this.intelligenceManager.canPersistMeeting()) {
+          this.liveRetention = true;
+          const canWrite = () => this.liveRetention && this.isMeetingActive &&
+            audioMeetingGeneration === this.intelligenceManager.getSessionGeneration() &&
+            this.intelligenceManager.canPersistMeeting();
+          void this.ragManager.startLiveIndexing('live-meeting-current', canWrite).catch(error => {
             console.warn('[Main] Live RAG indexing startup failed (non-fatal):', error);
           });
         }
@@ -3520,6 +3545,8 @@ export class AppState {
     // Notify UI so user knows microphone/audio failed to start
     const message = '音频启动失败，请检查权限和设备后重试。';
     this.isMeetingActive = false;
+    this.intelligenceManager.freezeMeetingAutomation();
+    this.discardLiveTranscript();
     this.adaptivePreloadManager.notifyMeetingStopped();
     this.broadcastMeetingState();
     this.windowHelper.setWindowMode('launcher');
@@ -3579,6 +3606,8 @@ export class AppState {
     // the 250 ms STT drain finishes. The transcript handler keys off
     // `_isDraining` instead so trailing finals are still accepted.
     this.isMeetingActive = false;
+    this.intelligenceManager.freezeMeetingAutomation();
+    this.discardLiveTranscript();
     this.recordOnboardingMeetingEvent({ kind: 'ended', generation: this._onboardingMeetingGeneration, synthetic: this._onboardingMeetingSynthetic });
     this._audioCaptureEpoch++;
     this.cancelAudioRecovery();
@@ -3645,7 +3674,6 @@ export class AppState {
     // `_pendingTeardown` so a fast start→stop→start sequence awaits this
     // completion in startMeeting() before booting a new session on the
     // (still-shared) STT instances.
-    const ragManager = this.ragManager;
     let resolveSave!: () => void;
     let rejectSave!: (error: unknown) => void;
     this._pendingMeetingSave = new Promise<void>((resolve, reject) => {
@@ -3716,28 +3744,8 @@ export class AppState {
         resolveSave();
         if (this._isQuitting) return;
 
-        // 5. RAG cleanup — same logic as before, just inside the BG IIFE.
-        if (meetingId) {
-          if (ragManager) {
-            await ragManager.stopLiveIndexing();
-            if (this._isQuitting) return;
-            console.log('[Main] Live RAG indexing stopped.');
-          }
-          await this.processCompletedMeetingForRAG(meetingId);
-          if (this._isQuitting) return;
-          if (ragManager && !this.isMeetingActive) {
-            ragManager.deleteMeetingData('live-meeting-current');
-            console.log('[Main] JIT RAG provisional chunks cleaned up.');
-          } else if (this.isMeetingActive) {
-            console.log('[Main] New meeting started during cleanup — skipping live-meeting-current deletion.');
-          }
-        } else {
-          if (ragManager) {
-            await ragManager.stopLiveIndexing().catch(() => {});
-            if (this._isQuitting) return;
-            if (!this.isMeetingActive) ragManager.deleteMeetingData('live-meeting-current');
-          }
-        }
+        // Provisional chunks were discarded at Stop. Only index the committed meeting.
+        if (meetingId) await this.processCompletedMeetingForRAG(meetingId);
       } catch (err) {
         console.error('[Main] Background meeting teardown failed');
         if (!persistenceCommitted) {

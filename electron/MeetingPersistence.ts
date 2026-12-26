@@ -98,11 +98,7 @@ export class MeetingPersistence {
         try {
             const { SettingsManager } = require('./services/SettingsManager');
             const retention = SettingsManager.getInstance().get('meetingRetention');
-            if (retention === 'never') doNotPersist = true;
-            // Per-meeting toggle is read from SessionTracker meeting metadata
-            // (e.g. set via the renderer "Do not persist this meeting" toggle).
-            const meta = this.session.getMeetingMetadata?.();
-            if (meta && (meta as any).doNotPersist === true) doNotPersist = true;
+            doNotPersist = !this.session.canPersistMeeting(retention);
         } catch (err) {
             console.error('[MeetingPersistence] Failed to read retention settings, defaulting to discard for safety:', err);
             doNotPersist = true; // Fail-secure fallback
@@ -188,7 +184,7 @@ export class MeetingPersistence {
             console.error('[MeetingPersistence] Failed to notify windows after saving meeting');
         }
 
-        this.processAndSaveMeeting(snapshot, meetingId, metadataSnapshot, modeSnapshot).catch(err => {
+        this.processAndSaveMeeting({usage:snapshot.usage, durationMs}, meetingId, metadataSnapshot, modeSnapshot).catch(err => {
             console.error('[MeetingPersistence] Background processing failed:', err);
         });
 

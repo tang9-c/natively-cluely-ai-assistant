@@ -567,13 +567,14 @@ export class RAGManager {
      * Start JIT indexing for a live meeting.
      * Call when a meeting session begins.
      */
-    startLiveIndexing(meetingId: string): Promise<void> {
+    startLiveIndexing(meetingId: string, canWrite: () => boolean = () => true): Promise<void> {
+        if (!canWrite()) return Promise.resolve();
         if (this.disposed) return Promise.resolve();
         if (this.liveRagStartPromise) {
             return this.liveRagStartPromise;
         }
 
-        const starting = this.startLiveIndexingInternal(meetingId);
+        const starting = this.startLiveIndexingInternal(meetingId, canWrite);
         this.liveRagStartPromise = starting;
         void starting.then(
             () => {
@@ -591,9 +592,16 @@ export class RAGManager {
         return starting;
     }
 
-    private async startLiveIndexingInternal(meetingId: string): Promise<void> {
+    discardLiveIndexing(): void {
+        this.liveRagStartPromise = null;
+        this.pendingLiveSegments = [];
+        this.liveIndexer.discard();
+        this.deleteMeetingData('live-meeting-current');
+    }
+
+    private async startLiveIndexingInternal(meetingId: string, canWrite: () => boolean): Promise<void> {
         await this.embeddingPipeline.ensureInitialized();
-        if (this.disposed) return;
+        if (this.disposed || !canWrite()) return;
 
         // Ensure meeting row exists in DB to satisfy foreign key constraints for chunks
         try {
@@ -605,8 +613,8 @@ export class RAGManager {
             console.warn('[RAGManager] Failed to create transient meeting row for live indexing', e);
         }
 
-        await this.liveIndexer.start(meetingId);
-        if (this.disposed) return;
+        await this.liveIndexer.start(meetingId, canWrite);
+        if (this.disposed || !canWrite()) return;
         if (this.pendingLiveSegments.length > 0) {
             const pendingSegments = this.pendingLiveSegments;
             this.pendingLiveSegments = [];

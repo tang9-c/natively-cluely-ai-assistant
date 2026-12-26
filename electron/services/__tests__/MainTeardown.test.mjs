@@ -47,7 +47,7 @@ import { createRequire } from 'node:module';
 function lifecycleHarness() {
   const tree = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true);
   const cls = tree.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'AppState');
-  const names = new Set(['endMeeting', 'startMeeting', 'startMeetingInternal', 'finishMeetingBeforeQuit', 'stopAudioTest', 'recordOnboardingMeetingEvent']);
+  const names = new Set(['discardLiveTranscript','endMeeting', 'startMeeting', 'startMeetingInternal', 'finishMeetingBeforeQuit', 'stopAudioTest', 'recordOnboardingMeetingEvent']);
   const methods = cls.members.filter(n => n.name && names.has(n.name.getText(tree))).map(n => n.getText(tree)).join('\n');
   const notices = [];
   const compiled = ts.transpileModule(`class Lifecycle { ${methods} }; globalThis.Lifecycle = Lifecycle;`, {compilerOptions: {target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS}}).outputText;
@@ -64,7 +64,7 @@ function lifecycleHarness() {
     cancelAudioRecovery(){}, stopDefaultOutputWatcher(){}, processingHelper: {cancelAndDrain: async () => true}, clearQueues(){},
     transcriptIpcBatcher: {flush(){}, snapshotAndResetDiagnostics(){}},
     adaptivePreloadManager: {notifyMeetingStopped(){}},
-    intelligenceManager: {stopMeeting: async () => 'A', resetEngine(){}, clearDynamicActionContext(){}},
+    intelligenceManager: {freezeMeetingAutomation(){},beginMeetingAutomation(){},canPersistMeeting:()=>true,stopMeeting: async () => 'A', resetEngine(){}, clearDynamicActionContext(){}},
     drainSttFinalsForMeetingStop: async () => {}, processCompletedMeetingForRAG: async () => {},
   });
   return {state, notices, context};
@@ -218,7 +218,7 @@ test('A2-fix2-Q5 Start already awaiting microphone permission cannot commit afte
   assert.equal(quit.quits(), 1);
 });
 
-test('A2-fix2-Q6 durable SQLite placeholder permits quit while live RAG and an earlier Start remain pending', async () => {
+test('A2-fix2-Q6 durable SQLite placeholder permits quit while post-save RAG and an earlier Start remain pending', async () => {
   const {state} = lifecycleHarness(); const embedding = deferred(); const title = deferred(); let completedRag = 0;
   const require = createRequire(import.meta.url);
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'a2-quit-'));
@@ -229,15 +229,14 @@ test('A2-fix2-Q6 durable SQLite placeholder permits quit while live RAG and an e
   }};
   const {MeetingPersistence} = require(path.join(root, 'dist-electron/electron/MeetingPersistence.js'));
   const transcript = Array.from({length: 3}, (_, i) => ({speaker: 'user', text: `durable fixture ${i}`, timestamp: i}));
-  const session = {flushInterimTranscript(){}, getSessionStartTime: () => Date.now() - 5000,
+  const session = {canPersistMeeting:()=>true,flushInterimTranscript(){}, getSessionStartTime: () => Date.now() - 5000,
     getFullTranscript: () => transcript, getEffectiveFullTranscript: () => transcript, getFullUsage: () => [],
     getFullSessionContext: () => 'fixture', getMeetingMetadata: () => null, reset(){}};
   let calls = 0;
   const persistence = new MeetingPersistence(session, {generateMeetingSummary: async () => ++calls === 1 ? title.promise : JSON.stringify({keyPoints: [], actionItems: [], decisions: [], openQuestions: []})});
   let meetingId;
   state.intelligenceManager.stopMeeting = async () => {meetingId = await persistence.stopMeeting(); return meetingId;};
-  state.ragManager = {stopLiveIndexing: () => embedding.promise};
-  state.processCompletedMeetingForRAG = async () => {completedRag++;};
+  state.processCompletedMeetingForRAG = async () => {await embedding.promise; if (!state._isQuitting) completedRag++;};
   state.resetMeetingEchoDiagnostics = () => {throw new Error('B must not initialize');};
   await state.endMeeting(); await tick();
   const start = state.startMeeting().then(() => null, error => error);

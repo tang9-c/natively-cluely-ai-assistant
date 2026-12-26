@@ -46,6 +46,7 @@ export class LiveRAGIndexer {
     private stoppingPromise: Promise<void> | null = null;
     private isActive = false;
     private disposed = false;
+    private canWrite = () => true;
 
     constructor(vectorStore: VectorStore, embeddingPipeline: EmbeddingPipeline) {
         this.vectorStore = vectorStore;
@@ -56,13 +57,13 @@ export class LiveRAGIndexer {
      * Start live indexing for a meeting.
      * Begins a background timer that periodically chunks & embeds new transcript.
      */
-    async start(meetingId: string): Promise<void> {
+    async start(meetingId: string, privateWriteAllowed: () => boolean = () => true): Promise<void> {
         if (this.disposed) return;
         if (this.isActive || this.stoppingPromise) {
             await this.stop();
         }
-        if (this.disposed) return;
-
+        if (this.disposed || !privateWriteAllowed()) return;
+        this.canWrite = privateWriteAllowed;
         this.meetingId = meetingId;
         this.allSegments = [];
         this.acceptedSegments = [];
@@ -88,7 +89,7 @@ export class LiveRAGIndexer {
      * Stable raw IDs preserve the link to canonical identity corrections.
      */
     feedSegments(segments: RawSegment[]): void {
-        if (!this.isActive || !this.meetingId) return;
+        if (!this.isActive || !this.meetingId || !this.canWrite()) return;
         const copies = segments.map(segment => ({ ...segment }));
         this.acceptedSegments.push(...copies);
         this.allSegments.push(...copies);
@@ -145,6 +146,7 @@ export class LiveRAGIndexer {
     private async processTick(force: boolean): Promise<boolean> {
         if (!this.isActive || !this.meetingId) return false;
 
+        if (!this.canWrite()) return false;
         const batchEnd = this.allSegments.length;
         if (batchEnd === 0 || (!force && batchEnd < MIN_NEW_SEGMENTS)) return false;
 
@@ -193,13 +195,13 @@ export class LiveRAGIndexer {
                 let embeddedCount = 0;
                 for (let i = 0; i < chunkIds.length; i++) {
                     try {
-                        if (this.disposed || identityRevision !== this.identityRevision) return false;
+                        if (this.disposed || identityRevision !== this.identityRevision || !this.canWrite()) return false;
                         const embedding = await this.embeddingPipeline.getEmbedding(indexedChunks[i].text);
-                        if (this.disposed || identityRevision !== this.identityRevision) return false;
+                        if (this.disposed || identityRevision !== this.identityRevision || !this.canWrite()) return false;
                         this.vectorStore.storeEmbedding(chunkIds[i], embedding);
                         embeddedCount++;
                     } catch (err) {
-                        if (this.disposed || identityRevision !== this.identityRevision) return false;
+                        if (this.disposed || identityRevision !== this.identityRevision || !this.canWrite()) return false;
                         console.warn(`[LiveRAGIndexer] Failed to embed chunk ${chunkIds[i]}:`, err);
                         // Continue with remaining chunks — partial indexing is better than none
                     }
@@ -297,6 +299,15 @@ export class LiveRAGIndexer {
     /** Quit discards derived work; the durable transcript can rebuild it later. */
     dispose(): void {
         this.disposed = true;
+        this.discard();
+    }
+
+    // Unlike stop(), never flush a prohibited transcript. Invalidates any pending embedding.
+    discard(): void {
+        this.indexedChunkCount = 0;
+        this.processingPromise = null;
+        this.identityRebuildPending = false;
+        this.canWrite = () => false;
         this.isActive = false;
         if (this.timer) clearInterval(this.timer);
         this.timer = null;

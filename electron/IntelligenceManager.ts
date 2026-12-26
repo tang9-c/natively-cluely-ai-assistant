@@ -96,6 +96,15 @@ export class IntelligenceManager extends EventEmitter {
     // Context Management (delegates to session)
     // ============================================
 
+    beginMeetingAutomation(): void { this.engine.beginMeetingAutomation(); }
+    freezeMeetingAutomation(): void { this.engine.freezeMeetingAutomation(); }
+    canPersistMeeting(): boolean {
+        try {
+            const settings = require('./services/SettingsManager').SettingsManager.getInstance();
+            return this.session.canPersistMeeting(settings.get('meetingRetention'));
+        } catch { return this.session.canPersistMeeting('never'); }
+    }
+
     setMeetingMetadata(metadata: any): void {
         this.session.setMeetingMetadata(metadata);
     }

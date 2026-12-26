@@ -179,7 +179,7 @@ test('main wires adaptive preload to startup, meeting lifecycle, and application
   );
   assert.match(
     source,
-    /void this\.ragManager\.startLiveIndexing\('live-meeting-current'\)\.catch/,
+    /void this\.ragManager\.startLiveIndexing\('live-meeting-current', canWrite\)\.catch/,
     'lazy embedding startup must not delay or fail the audio startup path',
   );
   assert.ok(

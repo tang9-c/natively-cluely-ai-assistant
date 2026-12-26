@@ -722,14 +722,26 @@ export class IntelligenceEngine extends EventEmitter {
      * Process transcript from native audio, and trigger follow-up if appropriate
      */
     private realtimeReply?: RealtimeReplyEngine;
+    private automationFrozen = false;
     private unsubscribeReply?: () => void;
+
+    beginMeetingAutomation(): void { this.automationFrozen = false; }
+
+    freezeMeetingAutomation(): void {
+        this.automationFrozen = true;
+        if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
+        this.speculativeTimer = null;
+        this.clearSpeculativeAnswerState();
+        this.clearDynamicActionContext();
+    }
 
     setRealtimeReplyEnabled(enabled: boolean): void {
         this.realtimeReply?.stop();
         this.realtimeReply = undefined;
         this.unsubscribeReply?.();
         this.unsubscribeReply = undefined;
-        if (!enabled) return;
+        if (!enabled || this.automationFrozen) return;
+        this.session.retainOriginals();
         if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
         this.speculativeTimer = null;
         this.clearSpeculativeAnswerState();
@@ -739,6 +751,7 @@ export class IntelligenceEngine extends EventEmitter {
         const settings = SettingsManager.getInstance();
         const engine = new RealtimeReplyEngine({
             sessionGeneration: generation,
+            now: () => performance.timeOrigin + performance.now(),
             local: new LocalEmbeddingProvider(),
             llm: this.llmHelper,
             ...this.realtimeMode(generation),
@@ -772,28 +785,29 @@ export class IntelligenceEngine extends EventEmitter {
         return item ? this.session.recordShownReply(item) : false;
     }
 
-    private routeRealtimeTurn(segment: TranscriptSegment, finalizedAt: number): void {
+    private routeRealtimeTurn(segment: TranscriptSegment, finalizedAt: number, historical = false): void {
         if (!segment.segmentId || !['interviewer', 'user'].includes(segment.speaker)) return;
         const identity = resolveSpeakerIdentity(segment).identity;
         if (isInternalTranscriptPrompt(segment.text)) return;
         this.realtimeReply?.onFinal({
             id: segment.segmentId, revision: segment.editRevision ?? 0, text: segment.text,
             rawSegmentIds: segment.rawSegmentIds,
-            time: segment.timestamp, finalizedAt, speaker: identity === 'numbered' ? 'unknown' : identity,
+            time: segment.timestamp, finalizedAt, historical, speaker: identity === 'numbered' ? 'unknown' : identity,
         });
     }
 
     handleTranscript(
         segment: TranscriptSegment,
         skipRefinementCheck: boolean = false,
-    ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean } | null {
+    ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
         const result = this.session.handleTranscript(segment, id => this.realtimeReply?.removeSource(id));
         this.lastTranscriptTime = Date.now();
+        if (this.automationFrozen) return result;
+        if (result) result.segment = this.session.applySpeakerVerificationOverride(result.segment);
 
         if (this.realtimeReply) {
             if (segment.final && result) {
-                this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(result.segment),
-                    segment.finalizedAt ?? segment.timestamp);
+                this.routeRealtimeTurn(result.segment, segment.finalizedAt ?? segment.timestamp, result.historical);
             } else if (!segment.final && resolveSpeakerIdentity(segment).identity === 'me') {
                 this.realtimeReply.onSelfSpeaking(true);
             }
@@ -812,7 +826,7 @@ export class IntelligenceEngine extends EventEmitter {
         // transcript path remains fire-and-forget; continuation starts after
         // the gate settles so the two structured requests do not contend.
         if (segment.final && result) {
-            const effectiveSegment = this.session.applySpeakerVerificationOverride(result.segment);
+            const effectiveSegment = result.segment;
             const providerDataScopes = this.buildIntentClassificationOptions().providerDataScopes;
             const latencyContext: DynamicActionLatencyContext = {
                 requestId: `dynamic_gate_${segment.timestamp}_${++this.dynamicActionLatencySequence}`,
@@ -840,11 +854,10 @@ export class IntelligenceEngine extends EventEmitter {
         segment: TranscriptSegment,
         action: SpeakerVerificationSessionOverrideAction,
     ): void {
-        if (!segment.final) return;
+        if (!segment.final || this.automationFrozen) return;
 
         if (this.realtimeReply) {
-            this.realtimeReply.invalidate();
-            this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(segment), Date.now());
+            this.routeRealtimeTurn(this.session.applySpeakerVerificationOverride(segment), segment.timestamp, true);
             return;
         }
         if (action === 'force_not_me') {

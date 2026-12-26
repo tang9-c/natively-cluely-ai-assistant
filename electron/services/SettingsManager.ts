@@ -92,6 +92,9 @@ export class SettingsManager {
 
     public hasLoadError(): boolean { return this.loadFailed; }
 
+    private retentionListener?: () => void;
+    public onMeetingRetentionChanged(listener: () => void): void { this.retentionListener = listener; }
+
     public onConfigurationChanged(callback: (target: ValidationTarget) => void): () => void {
         this.configurationListeners.add(callback);
         return () => { this.configurationListeners.delete(callback); };
@@ -156,6 +159,7 @@ export class SettingsManager {
             }
             throw error;
         }
+        if (key === 'meetingRetention' && previousValue !== value) this.retentionListener?.();
         if (key === 'providerDataScopes') {
             const before = previousValue as AppSettings['providerDataScopes'];
             const after = value as AppSettings['providerDataScopes'];

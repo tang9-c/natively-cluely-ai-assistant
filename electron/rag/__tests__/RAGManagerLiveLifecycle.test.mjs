@@ -118,3 +118,21 @@ test('A2-fix2-R4 dispose releases queue backoff without waiting for its timer', 
   await manager.dispose(); await new Promise(resolve => setImmediate(resolve));
   try {assert.equal(finished, true);} finally {t.mock.timers.tick(60000); await backoff;}
 });
+
+test('retention revoked during initialization cannot create even a provisional meeting or replay buffered finals', async () => {
+  const ready=deferred(),events=[];
+  let allowed=true;
+  const manager=Object.assign(Object.create(RAGManager.prototype),{
+    embeddingPipeline:{ensureInitialized:()=>ready.promise},
+    liveIndexer:{start(){events.push('start')},discard(){events.push('discard')},feedSegments(){events.push('feed')}},
+    db:{prepare(){events.push('sql');return {run(){}}}},
+    deleteMeetingData(){events.push('purge')},pendingLiveSegments:[],
+  });
+  const starting=manager.startLiveIndexing('live-meeting-current',()=>allowed);
+  manager.feedLiveTranscript([{text:'fixture'}]);
+  allowed=false;
+  manager.discardLiveIndexing();
+  ready.resolve();await starting;
+  assert.deepEqual(events,['discard','purge']);
+  assert.deepEqual(manager.pendingLiveSegments,[]);
+});

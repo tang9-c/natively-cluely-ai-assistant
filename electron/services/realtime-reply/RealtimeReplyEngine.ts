@@ -81,7 +81,7 @@ export class RealtimeReplyEngine {
     try {
       const task = same ? this.encoding?.turn === question ? this.encoding.task : undefined : local.embedQuery(text);
       if (!task) return;
-      return await Promise.race([task,new Promise<undefined>(resolve=>{ timer=setTimeout(resolve,wait); })]);
+      return await Promise.race([task,new Promise<undefined>(resolve=>{ timer=setTimeout(() => resolve(undefined),wait); })]);
     } catch { return; }
     finally { clearTimeout(timer); }
   }

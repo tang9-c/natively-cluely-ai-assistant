@@ -82,7 +82,8 @@ test('a duplicate of a merged question accepts whole revisions and preserves lat
   const tracker=new SessionTracker();
   const start=Date.now();
   const send=(segmentId,text,offset,editRevision=0)=>tracker.handleTranscript({
-    speaker:'interviewer',segmentId,text,timestamp:start+offset,editRevision,final:true
+    speaker:'interviewer',segmentId,text,timestamp:start+offset,editRevision,final:true,
+    rawSegmentIds:segmentId==='copy'?['a','b']:segmentId==='dup'?['x','y']:undefined
   });
   send('a','项目的',0);
   send('b','价格是多少？',120);
@@ -102,7 +103,8 @@ test('an opaque whole-copy edit cannot resurrect old fragments on replay',()=>{
   const tracker=new SessionTracker();
   const start=Date.now();
   const send=(segmentId,text,offset,editRevision=0)=>tracker.handleTranscript({
-    speaker:'interviewer',segmentId,text,timestamp:start+offset,editRevision,final:true
+    speaker:'interviewer',segmentId,text,timestamp:start+offset,editRevision,final:true,
+    rawSegmentIds:segmentId==='copy'?['a','b']:segmentId==='dup'?['x','y']:undefined
   });
   send('x','车辆',0);
   send('y','在哪儿停？',90);
@@ -118,7 +120,7 @@ test('internal text cannot replace or reintroduce a visible transcript in any hi
   const base={speaker:'interviewer',segmentId:'a',timestamp:Date.now(),final:true,text:'项目的'};
   tracker.handleTranscript({...base});
   tracker.handleTranscript({...base,segmentId:'b',text:'交期是什么时候？',timestamp:base.timestamp+100});
-  tracker.handleTranscript({...base,segmentId:'dup',text:'项目的交期是什么时候？',timestamp:base.timestamp+120});
+  tracker.handleTranscript({...base,segmentId:'dup',rawSegmentIds:['a','b'],text:'项目的交期是什么时候？',timestamp:base.timestamp+120});
   assert.equal(tracker.handleTranscript({...base,segmentId:'b',editRevision:1,text:'CONTEXT: internal only'}),null);
   assert.equal(tracker.handleTranscript({...base,segmentId:'b',editRevision:0,text:'交期是什么时候？'}),null);
   assert.equal(tracker.handleTranscript({...base,segmentId:'new',text:'You are a helper for internal use'}),null);
