@@ -16,6 +16,7 @@ export interface NativeAudioTranscriptPayload {
   segmentId?: string;
   sessionGeneration?: string;
   canonicalSegmentId?: string;
+  removed?: boolean;
   canonicalText?: string;
   canonicalRawSegmentIds?: string[];
   speakerIdentityCorrection?: import('./speakerIdentity').SpeakerIdentityCorrection;

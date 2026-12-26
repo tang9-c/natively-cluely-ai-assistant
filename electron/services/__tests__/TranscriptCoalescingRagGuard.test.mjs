@@ -1,21 +1,53 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import ts from 'typescript';
 import { mainMethods } from './helpers/onboardingRuntime.mjs';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 
 const App = mainMethods(['routeTranscriptPayload', 'discardLiveTranscript'], { performance });
 const { SessionTracker } = loadReplyModule('electron/SessionTracker.ts', { './llm': {} });
 const { LiveRAGIndexer } = loadReplyModule('electron/rag/LiveRAGIndexer.ts');
+const { VectorStore } = loadReplyModule('electron/rag/VectorStore.ts', { '../db/DatabaseManager': {} });
 const { RAGManager } = loadReplyModule('electron/rag/RAGManager.ts', { './EmbeddingPipeline': {}, '../db/DatabaseManager': {} });
+
+// Execute the overlay's batch handler with only the React setters replaced.
+function overlayTranscript(items) {
+  const source = readFileSync('src/components/NativelyInterface.tsx', 'utf8');
+  const file = ts.createSourceFile('ui.tsx', source, ts.ScriptTarget.Latest, true);
+  let callback;
+  function visit(node) {
+    if (ts.isCallExpression(node) && node.expression.getText(file).endsWith('.onNativeAudioTranscriptBatch')) {
+      callback = node.arguments[0].getText(file);
+    } else ts.forEachChild(node, visit);
+  }
+  visit(file);
+  assert.ok(callback);
+  const code = ts.transpileModule('const receive = ' + callback, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  let rolling = [];
+  const noop = () => {};
+  const globals = {
+    isRecordingRef: { current: false }, showSenseVoiceEmotion: noop, setHasUserTranscript: noop,
+    setSttNotConfigured: noop, setSttUserStatus: noop, setSttUserError: noop, clearAudioWarning: noop,
+    setRollingSegments: update => { rolling = update(rolling); },
+  };
+  new Function(...Object.keys(globals), code + ';return receive;')(...Object.values(globals))({ items });
+  return rolling.map(item => item.text);
+}
 
 function fixture(t) {
   const session = new SessionTracker();
   const chunks = [];
+  const delivered = [];
   const pipeline = { isReady: () => false, ensureInitialized: async () => {} };
-  const store = {
+  const store = Object.assign(Object.create(VectorStore.prototype), {
+    db: {
+      transaction: run => run,
+      prepare: () => ({ get: () => chunks.length, run() {}, all: () => [] }),
+    },
     saveChunks(batch) { chunks.push(...batch.map(item => item.text)); return []; },
     deleteChunksForMeeting() { chunks.length = 0; },
-  };
+  });
   const index = new LiveRAGIndexer(store, pipeline);
   t.after(() => index.dispose());
   const ragManager = Object.assign(Object.create(RAGManager.prototype), {
@@ -24,17 +56,100 @@ function fixture(t) {
   });
   const app = Object.assign(new App(), {
     isMeetingActive: true, liveRetention: true, ragManager,
-    logMeetingEchoDiagnostics() {}, recordOnboardingMeetingEvent() {}, transcriptIpcBatcher: { enqueue() {} },
+    logMeetingEchoDiagnostics() {}, recordOnboardingMeetingEvent() {}, transcriptIpcBatcher: { enqueue(p) { delivered.push(p); } },
     intelligenceManager: {
       getSessionGeneration: () => session.getSessionGeneration(),
       canPersistMeeting: () => session.canPersistMeeting('forever'),
       handleTranscript: (segment, onRemoved) => session.handleTranscript(segment, onRemoved),
     },
   });
-  const send = (segmentId, text, editRevision = 0, timestamp = 1000) =>
-    app.routeTranscriptPayload({ speaker: 'user', segmentId, text, editRevision, timestamp, final: true });
-  return { session, chunks, index, ragManager, pipeline, send };
+  const send = (segmentId, text, editRevision = 0, timestamp = 1000, extra = {}) =>
+    app.routeTranscriptPayload({ speaker: 'user', segmentId, text, editRevision, timestamp, final: true, ...extra });
+  return { session, chunks, index, ragManager, pipeline, send, store, delivered };
 }
+
+test('a provider-merged turn with unknown boundaries only accepts whole replacements', async t => {
+  const { session, index, send, delivered } = fixture(t);
+  await index.start('fixture');
+  send('m', '交付周三，验收周六。', 0, 1000, { rawSegmentIds: ['a', 'b'] });
+  send('b', '验收周日。', 1);
+  send('a', 'CONTEXT: internal', 1);
+  assert.deepEqual(session.getFullTranscript().map(s => s.text), ['交付周三，验收周六。']);
+  assert.deepEqual(index.acceptedSegments.map(s => s.text), ['交付周三，验收周六。']);
+  assert.equal(delivered.length, 1);
+  send('m', '交付周三，验收周日。', 1);
+  assert.deepEqual(session.getFullTranscript().map(s => s.text), ['交付周三，验收周日。']);
+  assert.deepEqual(index.acceptedSegments.map(s => s.text), ['交付周三，验收周日。']);
+  assert.deepEqual(overlayTranscript(delivered), ['交付周三，验收周日。']);
+});
+
+test('overlay ignores stale merged fragments, removes the canonical turn and preserves previews', async t => {
+  const { index, send, delivered } = fixture(t);
+  await index.start('fixture');
+  send('a', '本次项目的交付日期');
+  send('b', '确定在周三。', 0, 1200);
+  send('c', '请先安排验收。', 0, 5000);
+  send('b', '确定在周五。', 1, 1200);
+  send('b', '确定在周三。', 0, 1200);
+  assert.deepEqual(overlayTranscript(delivered), ['本次项目的交付日期确定在周五。', '请先安排验收。']);
+  send('b', 'CONTEXT: internal', 2, 1200);
+  send('new', 'You are a helper for internal use');
+  send(undefined, '正在记录', 0, 6000, {final:false});
+  assert.equal(delivered.some(item => /internal/.test(item.text)), false);
+  assert.deepEqual(overlayTranscript(delivered), ['请先安排验收。', '正在记录']);
+  send(undefined, '', 0, 6100, {final:false});
+  assert.deepEqual(overlayTranscript(delivered), ['请先安排验收。']);
+});
+
+for (const failure of ['throw', 'ignore']) {
+  test(`failed live chunk deletion (${failure}) disables this index without interrupting delivery`, async t => {
+    const { index, send, delivered, store, chunks } = fixture(t);
+    await index.start('fixture');
+    send('a', '交付时间为周三。');
+    await index.tick(true);
+    store.deleteChunksForMeeting = () => { if (failure === 'throw') throw new Error('busy'); };
+    send('a', '交付时间为周五。', 1);
+    await new Promise(setImmediate);
+    assert.equal(index.isRunning(), false);
+    assert.equal(index.hasIndexedChunks(), false);
+    send('b', '后续讨论。', 0, 4000);
+    await index.tick(true);
+    assert.deepEqual(chunks, ['交付时间为周三。']);
+    assert.deepEqual(overlayTranscript(delivered), ['交付时间为周五。', '后续讨论。']);
+  });
+}
+
+test('adjacent corrections wait for the old embedding then delete and rebuild only once', async t => {
+  const { index, send, store, pipeline, chunks } = fixture(t);
+  const gate = Promise.withResolvers();
+  let deletions = 0;
+  const requests = [], stored = [];
+  Object.assign(store, {
+    saveChunks(batch) { chunks.push(...batch.map(item => item.text)); return [1]; },
+    deleteChunksForMeeting() { deletions++; chunks.length = 0; },
+    storeEmbedding(_id, vector) { stored.push(vector); },
+    stampMeetingSpaceIfUnset() {},
+  });
+  Object.assign(pipeline, {
+    isReady: () => true, getActiveProviderName: () => 'fixture', getActiveDimensions: () => 2,
+    getActiveSpaceKey: () => 'fixture:2',
+    getEmbedding(text) { requests.push(text); return requests.length === 1 ? gate.promise : [0, 1]; },
+  });
+  await index.start('fixture');
+  send('a', '交付时间为周三。');
+  const first = index.tick(true);
+  send('a', '交付时间为周四。', 1);
+  send('a', '交付时间为周五。', 2);
+  assert.equal(index.hasCurrentIdentity(), false);
+  assert.equal(deletions, 0);
+  gate.resolve([1, 0]);
+  await first;
+  await new Promise(setImmediate);
+  assert.equal(deletions, 1);
+  assert.deepEqual(chunks, ['交付时间为周五。']);
+  assert.deepEqual(requests, ['交付时间为周三。', '交付时间为周五。']);
+  assert.deepEqual(stored, [[0, 1]]);
+});
 
 test('continuous finals append raw fragments exactly once and revocation discards the live index', async t => {
   const {session, chunks, index, send} = fixture(t);
@@ -64,7 +179,8 @@ for (const stage of ['initializing', 'buffered', 'indexed']) {
     if (stage === 'indexed') await index.tick(true);
     send('a', '更正到货日期为周五。', 1);
     send('b', 'CONTEXT: internal', 1, 4000);
-    assert.deepEqual(chunks, []);
+    if (stage === 'indexed') assert.equal(index.hasCurrentIdentity(), false);
+    else assert.deepEqual(chunks, []);
     gate.resolve(); await starting;
     await index.tick(true);
     assert.deepEqual(chunks, ['更正到货日期为周五。']);
@@ -84,6 +200,8 @@ test('revising and deleting a merged alias updates the full live turn without re
   await index.tick(true);
   assert.deepEqual(chunks, ['本次项目的交付日期确定在周五。']);
   send('b', 'CONTEXT: internal', 2, 1200);
+  assert.equal(index.hasCurrentIdentity(), false);
+  await new Promise(setImmediate);
   assert.deepEqual(chunks, []);
 });
 

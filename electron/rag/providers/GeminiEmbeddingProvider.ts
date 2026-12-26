@@ -142,7 +142,10 @@ export class GeminiEmbeddingProvider implements IEmbeddingProvider {
 
   private async embedSerial(texts: string[], opts: EmbedOptions): Promise<number[][]> {
     const out: number[][] = [];
-    for (const t of texts) out.push(await this.embed(t, opts));
+    for (const t of texts) {
+      opts.assertAllowed?.();
+      out.push(await this.embed(t, opts));
+    }
     return out;
   }
 }

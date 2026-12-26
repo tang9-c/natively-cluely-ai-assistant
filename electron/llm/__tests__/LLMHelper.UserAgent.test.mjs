@@ -22,12 +22,16 @@ function loadWithAppVersion(file) {
 const { LLMHelper } = loadWithAppVersion('../../../dist-electron/electron/LLMHelper.js');
 const { createSelectedModelToolAdapter } = require('../../../dist-electron/electron/services/business-system/SelectedModelToolAdapterFactory.js');
 
-async function captureWire(run) {
+async function captureWire(run, redirectStatus) {
   const requests = [];
   const server = http.createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
     requests.push({ headers: req.headers, body: JSON.parse(body || '{}'), port: req.socket.remotePort });
+    if (redirectStatus && requests.length === 1) {
+      res.writeHead(redirectStatus, { location: '/retry' });
+      return res.end();
+    }
     if (requests.at(-1).body.stream) {
       res.setHeader('content-type', 'text/event-stream');
       res.end('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n');
@@ -110,6 +114,22 @@ test('the first and subsequent R2 requests reuse an existing QCLOUD connection w
     }
   });
 });
+
+for (const status of [307, 308]) {
+  test(`R2 never forwards the same prompt through HTTP ${status}`, async () => {
+    await captureWire(async requests => {
+      const helper = new LLMHelper();
+      helper.setNativelyKey('local-dummy');
+      helper.setModel('natively');
+      helper.getProviderScopePolicy = () => ({ transcript: true });
+      await assert.rejects(helper.generateContentStructured('local probe', {
+        qcloudRequestClass: 'realtime_reply', providerStrategy: 'selected_model_only',
+        dataScopes: ['transcript'], totalTimeoutMs: 3000,
+      }));
+      assert.equal(requests.length, 1);
+    }, status);
+  });
+}
 
 test('all SDK clients retain the app identity after construction and key replacement', async () => {
   await captureWire(async requests => {

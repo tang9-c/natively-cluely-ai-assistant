@@ -155,7 +155,14 @@ async function run(){
   assert.equal(history().length,0);
   assert.equal(await js('document.querySelector("[role=status]")===null'),true);
   body=reply;
+  await js(`document.body.insertAdjacentHTML('beforeend','<div id="cover" style="position:fixed;inset:0;background:black;z-index:50"></div>')`);
   turn('担心重启影响营业。');
+  await until(()=>js('!!document.querySelector("[role=status]")'),'covered card');
+  await js('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true)))))');
+  assert.equal(await js('document.elementFromPoint(20,15)?.id'),'cover');
+  await sleep(80);
+  assert.equal(history().length,0,'covered text must not be acknowledged');
+  await js('document.getElementById("cover").remove()');
   await until(()=>history().length===1,'first painted ack');
   await expectCard('acknowledged');
   assert.equal(await js('document.querySelector("[role=status]").textContent'),reply);

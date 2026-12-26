@@ -184,6 +184,7 @@ export class DynamicActionEngine {
 
     async assessSignals(params: {
         transcript: string;
+        abortSignal?: AbortSignal;
         segmentId?: string;
         rawSegmentIds?: string[];
         speaker?: string;
@@ -306,6 +307,7 @@ export class DynamicActionEngine {
             selectedModelRunsLocally: params.selectedModelRunsLocally,
             cloudClassifier: params.cloudClassifier,
         });
+        if (params.abortSignal?.aborted) return [];
         const passedGateDecisions = selectPassedGateDecisions(gateDecisions);
         const selectedActionTypes = new Set(passedGateDecisions.map(decision => decision.candidate.actionType));
         const selectedByExclusiveGroup = new Map(
@@ -412,6 +414,10 @@ export class DynamicActionEngine {
         }
 
         return candidateActions;
+    }
+
+    discardTranscriptEvidence(sessionId: string, matches: (ref: EvidenceRef) => boolean): void {
+        this.signalTracker.discardTranscriptEvidence(sessionId, matches);
     }
 
     discardSignalsForAssessment(params: {

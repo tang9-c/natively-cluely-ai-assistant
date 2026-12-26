@@ -65,6 +65,64 @@ test('a runtime model switch cancels queued work, rejects late cloud replies and
   assert.equal(engine.ack(events[0].key),null);
 });
 
+for (const change of ['revoke', 'expire']) {
+  test(`R2 checks permission and deadline after leaving the limiter: ${change}`, async t => {
+    const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
+    t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
+    let permitted=true, offset=0, queued=0, sent=0;
+    const {helper}=fixture(t,async()=>{
+      sent++;
+      return new Response('{"content":"{}"}');
+    },async()=>{
+      queued++;
+      // The file watcher or expiry timer has not received its callback yet.
+      if(change==='expire') offset=2655;
+      else permitted=false;
+    });
+    helper.getProviderScopePolicy=()=>({transcript:true,reference_files:true});
+    const diagnoses=[];
+    const engine=new RealtimeReplyEngine({
+      llm:helper,modeId:'general',sessionGeneration:'s',thirdParties:()=>[],allowed:()=>true,
+      materials:async()=>[{id:'ref',revision:1,kind:'reference_files',text:'合成报价'}],
+      now:()=>Date.now()+offset, valid:refs=>permitted || ![...refs].some(s=>s.id==='ref'),
+      emit:()=>assert.fail('stale card'),onDiagnostic:row=>diagnoses.push(row.outcome),
+    });
+    t.after(()=>engine.stop());
+    engine.onFinal({id:'q',time:Date.now(),revision:1,speaker:'other',text:'请确认报价。'});
+    t.mock.timers.tick(350);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(queued,1);
+    assert.equal(sent,0);
+    assert.deepEqual(diagnoses,[change==='expire'?'expired':'access_changed']);
+  });
+}
+
+for (const provider of ['openai','qcloud']) {
+  test(`a stopped or expired action cannot dispatch after ${provider} queueing`, async t=>{
+    const {WhatToAnswerLLM}=loadReplyModule('electron/llm/WhatToAnswerLLM.ts',{electron:{}});
+    let queued=0,sent=0,current=true;
+    const controller=new AbortController();
+    const {helper}=fixture(t,async()=>{sent++;return new Response('{"content":"ok"}')});
+    if(provider==='openai'){
+      helper.currentModelId='gpt-4o';
+      helper.openaiClient={chat:{completions:{create:async()=>{sent++;return [];}}}};
+    }
+    helper.rateLimiters[provider].acquire=async()=>{
+      queued++;
+      if(provider==='openai') controller.abort();
+      else current=false;
+    };
+    const answerer=new WhatToAnswerLLM(helper,{getActiveModeSystemPromptSuffix:()=>'',
+      buildActiveModeContextBlock:()=>'',buildRetrievedActiveModeContextBlock:()=>''});
+    const stream=answerer.generateStream('合成会议问题',undefined,undefined,undefined,undefined,
+      undefined,undefined,undefined,{modeTemplateType:'sales'},undefined,undefined,undefined,
+      {requestId:'a',requestSource:'dynamic_action',actionStillCurrent:()=>current,abortSignal:controller.signal});
+    await Array.fromAsync(stream).catch(error=>{if(current && !controller.signal.aborted)throw error;});
+    assert.equal(queued,1);
+    assert.equal(sent,0);
+  });
+}
+
 test('R2 avoids synchronous progress logs and still emits the provider timings', async t => {
   const {run,events}=fixture(t,async()=>new Response('{"content":"ok"}'));
   const log=t.mock.method(console,'log',()=>{});

@@ -404,7 +404,9 @@ export class SessionTracker {
 
         this.finalRevisions.set(incomingSegmentKey, revision);
         for (const id of segment.rawSegmentIds ?? []) {
-            if (!this.finalRevisions.has(id)) this.finalRevisions.set(id, 0);
+            // Provider-merged text has no editable boundaries for previously unseen
+            // fragments. Only a new revision of the complete turn may replace it.
+            if (!this.finalRevisions.has(id)) this.finalRevisions.set(id, Infinity);
         }
 
         const tail = this.fullTranscript.at(-1);

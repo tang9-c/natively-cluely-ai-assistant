@@ -255,7 +255,9 @@ export class IntelligenceEngine extends EventEmitter {
     private assistCancellationToken: AbortController | null = null;
     private currentGenerationId: number = 0;
     private reservedWhatToSayRequestId: string | null = null;
+    private whatToSayPreparation?: AbortController;
     private activeWhatToSayAbortController: AbortController | null = null;
+    private activeWhatToSayActionId?: string;
 
     // Keep reference to LLMHelper for client access
     private llmHelper: LLMHelper;
@@ -292,9 +294,10 @@ export class IntelligenceEngine extends EventEmitter {
     private dynamicActionLatencySequence = 0;
     private dynamicActionGateGeneration = 0;
     private dynamicActionGateRuns = new Map<string, {
+        segment: TranscriptSegment;
         fingerprint: string;
         controller: AbortController;
-        promise: Promise<void>;
+        promise: Promise<boolean>;
     }>();
 
     private static isNonAnswerSentinel(answer: string): boolean {
@@ -330,13 +333,19 @@ export class IntelligenceEngine extends EventEmitter {
         this.speculativeTextExpiry = Infinity;
     }
 
-    public reserveWhatShouldISayRequest(requestId?: string): void {
-        if (!requestId) return;
-        this.reservedWhatToSayRequestId = requestId;
-        this.activeWhatToSayAbortController?.abort(new Error('what_to_say request superseded'));
-        this.activeWhatToSayAbortController = null;
-        ++this.currentGenerationId;
-        this.clearSpeculativeAnswerState();
+    public reserveWhatShouldISayRequest(requestId?: string): AbortSignal {
+        if (requestId) {
+            this.whatToSayPreparation?.abort();
+            this.reservedWhatToSayRequestId = requestId;
+            this.activeWhatToSayAbortController?.abort(new Error('what_to_say request superseded'));
+            this.activeWhatToSayAbortController = null;
+            ++this.currentGenerationId;
+            this.clearSpeculativeAnswerState();
+        }
+        if (!this.whatToSayPreparation || this.whatToSayPreparation.signal.aborted) {
+            this.whatToSayPreparation = new AbortController();
+        }
+        return this.whatToSayPreparation.signal;
     }
 
     private tryPublishSpeculativeAnswer(trigger: SuggestionTrigger): boolean {
@@ -414,7 +423,7 @@ export class IntelligenceEngine extends EventEmitter {
             .trim();
     }
 
-    private buildIntentClassificationOptions(abortSignal?: AbortSignal): IntentClassificationOptions {
+    private buildIntentClassificationOptions(abortSignal?: AbortSignal, canSend?: () => boolean): IntentClassificationOptions {
         if (this.intentClassificationOptionsForTest) {
             return this.intentClassificationOptionsForTest;
         }
@@ -443,13 +452,14 @@ export class IntelligenceEngine extends EventEmitter {
             localIntentEnhancementEnabled,
             localIntentEnhancementAvailable,
             customIntentKeywords,
-            cloudIntentClassifier: (input) => this.classifyIntentWithCloud(input, abortSignal),
+            cloudIntentClassifier: (input) => this.classifyIntentWithCloud(input, abortSignal, canSend),
         };
     }
 
     private async classifyIntentWithCloud(
         input: CloudIntentClassifierInput,
         abortSignal?: AbortSignal,
+        canSend?: () => boolean,
     ): Promise<CloudIntentClassifierResult | null> {
         const candidateSet = new Set(input.candidateIntents);
         const prompt = [
@@ -471,6 +481,7 @@ export class IntelligenceEngine extends EventEmitter {
             const raw = await this.llmHelper.generateContentStructured(prompt, {
                 taskLabel: 'intent-classification',
                 abortSignal,
+                canSend,
                 dataScopes: ['transcript'],
                 maxOutputTokens: 96,
                 perProviderTimeoutMs: 6000,
@@ -490,7 +501,7 @@ export class IntelligenceEngine extends EventEmitter {
                 confidence: Math.max(0, Math.min(1, confidence)),
             };
         } catch (error) {
-            if (!abortSignal?.aborted) console.warn('[IntelligenceEngine] Cloud intent classifier failed', redactForLog([error]));
+            if (!abortSignal?.aborted && canSend?.() !== false) console.warn('[IntelligenceEngine] Cloud intent classifier failed', redactForLog([error]));
             return null;
         }
     }
@@ -730,12 +741,14 @@ export class IntelligenceEngine extends EventEmitter {
     private readonly claimedActions = new WeakMap<DynamicAction, number>();
 
     beginMeetingAutomation(): void {
+        this.whatToSayPreparation?.abort();
         this.automationFrozen = false;
         this.canStartRealtime = true;
     }
 
     freezeMeetingAutomation(): void {
         this.automationFrozen = true;
+        this.whatToSayPreparation?.abort();
         this.session.retainOriginals();
         this.activeWhatToSayAbortController?.abort();
         if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
@@ -801,8 +814,9 @@ export class IntelligenceEngine extends EventEmitter {
         this.realtimeReply?.noteHiddenReply(key, stage);
     }
 
-    ackRealtimeReply(key: ReplyKey, canPersist: boolean): boolean {
-        return !!this.realtimeReply?.ack(key, canPersist ? item => this.session.recordShownReply(item) : undefined);
+    ackRealtimeReply(key: ReplyKey, canPersist: () => boolean): boolean {
+        if (this.automationFrozen || key.sessionGeneration !== this.session.getSessionGeneration()) return false;
+        return !!this.realtimeReply?.ack(key, item => !canPersist() || this.session.recordShownReply(item));
     }
 
     private routeRealtimeTurn(segment: TranscriptSegment, finalizedAt: number, historical = false): void {
@@ -822,6 +836,7 @@ export class IntelligenceEngine extends EventEmitter {
         onRemoved?: (id: string) => void,
     ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
         const result = this.session.handleTranscript(segment, id => {
+            this.invalidateActionSource({ segmentId: id });
             this.realtimeReply?.removeSource(id);
             onRemoved?.(id);
         });
@@ -835,7 +850,10 @@ export class IntelligenceEngine extends EventEmitter {
                 this.routeRealtimeTurn(result.segment, segment.finalizedAt ?? segment.timestamp, result.historical);
             }
             // Corrections update history, live indexing and in-flight dependencies only.
-            if (result.historical) return result;
+            if (result.historical) {
+                this.invalidateActionSource(result.segment);
+                return result;
+            }
         }
 
         if (realtime) {
@@ -871,8 +889,8 @@ export class IntelligenceEngine extends EventEmitter {
             const dynamicActionGate = this.detectConfirmAndEmitDynamicActions(effectiveSegment, latencyContext).catch((err) => {
                 console.warn('[IntelligenceEngine] detectConfirmAndEmitDynamicActions failed', (err as Error)?.message);
             });
-            void dynamicActionGate.then(() =>
-                generation === this.dynamicActionGateGeneration && !this.realtimeReply
+            void dynamicActionGate.then(current =>
+                current !== false && generation === this.dynamicActionGateGeneration && !this.realtimeReply
                     ? this.observeDynamicActionContinuation(effectiveSegment, providerDataScopes) : undefined
             ).catch((error) => {
                 console.warn('[IntelligenceEngine] continuation observation failed', redactForLog([error]));
@@ -896,7 +914,7 @@ export class IntelligenceEngine extends EventEmitter {
             return;
         }
         if (action === 'force_not_me') {
-            this.retractDynamicActionsForSpeakerCorrection(segment, true);
+            this.retractDynamicActionsForSegment(segment, true);
             const latencyContext: DynamicActionLatencyContext = {
                 requestId: `dynamic_override_${segment.timestamp}_${++this.dynamicActionLatencySequence}`,
                 startedAt: performance.now(),
@@ -911,11 +929,27 @@ export class IntelligenceEngine extends EventEmitter {
             return;
         }
 
-        this.retractDynamicActionsForSpeakerCorrection(segment, false);
+        this.retractDynamicActionsForSegment(segment, false);
     }
 
-    private retractDynamicActionsForSpeakerCorrection(
-        segment: TranscriptSegment,
+    private invalidateActionSource(segment: Pick<TranscriptSegment, 'segmentId' | 'rawSegmentIds'>): void {
+        if (!this.dynamicActionEngine || !this.currentSessionId) return;
+        const ids = new Set([segment.segmentId, ...(segment.rawSegmentIds ?? [])].filter(Boolean));
+        const matches = (source: typeof segment) =>
+            ids.has(source.segmentId) || source.rawSegmentIds?.some(id => ids.has(id)) === true;
+        for (const run of this.dynamicActionGateRuns.values()) {
+            if (matches(run.segment)) run.controller.abort();
+        }
+        this.dynamicActionEngine.discardTranscriptEvidence(this.currentSessionId, matches);
+        const continuation = this.dynamicActionContinuationService.getActiveForSession(this.currentSessionId);
+        if (continuation && (continuation.originalEvidenceRefs.some(matches) || continuation.collectedCustomerTurns.some(matches))) {
+            this.dynamicActionContinuationService.cancelForContext(this.currentSessionId);
+        }
+        this.retractDynamicActionsForSegment({ segmentId: segment.segmentId, rawSegmentIds: segment.rawSegmentIds }, true);
+    }
+
+    private retractDynamicActionsForSegment(
+        segment: Pick<TranscriptSegment, 'segmentId' | 'rawSegmentIds'> & Partial<Pick<TranscriptSegment, 'text' | 'timestamp'>>,
         discardWithoutCooldown: boolean,
     ): void {
         if (!this.dynamicActionEngine || !this.currentSessionId) return;
@@ -933,8 +967,10 @@ export class IntelligenceEngine extends EventEmitter {
                     ? confirmation.timestamp === segment.timestamp && confirmation.text.replace(/\s+/g, ' ').trim() === normalizedText
                     : activeAction.evidenceRefs.some(evidence => (evidence.text || '').replace(/\s+/g, ' ').trim() === normalizedText));
             if (!matchesTargetSegment) continue;
+            if (this.activeWhatToSayActionId === activeAction.id) this.activeWhatToSayAbortController?.abort();
             if (discardWithoutCooldown) {
                 this.dynamicActionEngine.discardAction(activeAction.id);
+                this.session.dismissShownCard(activeAction.id);
             } else {
                 this.dynamicActionEngine.dismissAction(activeAction.id);
             }
@@ -1335,20 +1371,22 @@ export class IntelligenceEngine extends EventEmitter {
         const input = {transcript: segment.text, speaker: segment.speaker, modeTemplateType};
         const detectedTriggers = localReminderTriggers(modeTemplateType, engine.detectSignalCandidates(input));
         if (!detectedTriggers.length) return;
-        const actions = await engine.assessSignals({...input, modeId, sessionId, detectedTriggers,
-            segmentId: segment.segmentId, rawSegmentIds: segment.rawSegmentIds, localRemindersOnly: true});
-        if (!this.realtimeReply || generation !== this.dynamicActionGateGeneration) return;
-        for (const action of actions) {
-            action.autoTriggerEligible = false;
-            action.speakerConfirmation = buildDynamicActionSpeakerConfirmation({segment, hasConsequentialAction: true});
-            this.emit('dynamic_action_emitted', action);
-        }
+        await this.trackActionGate(`local:${segment.segmentId}`, segment, async abortSignal => {
+            const actions = await engine.assessSignals({...input, modeId, sessionId, detectedTriggers, abortSignal,
+                segmentId: segment.segmentId, rawSegmentIds: segment.rawSegmentIds, localRemindersOnly: true});
+            if (abortSignal.aborted || !this.realtimeReply || generation !== this.dynamicActionGateGeneration) return;
+            for (const action of actions) {
+                action.autoTriggerEligible = false;
+                action.speakerConfirmation = buildDynamicActionSpeakerConfirmation({segment, hasConsequentialAction: true});
+                this.emit('dynamic_action_emitted', action);
+            }
+        });
     }
 
     private async detectConfirmAndEmitDynamicActions(
         segment: TranscriptSegment,
         latencyContext?: DynamicActionLatencyContext,
-    ): Promise<void> {
+    ): Promise<boolean | void> {
         if (!this.dynamicActionEngine || !this.currentSessionId
             || !this.currentDynamicActionModeId || !this.currentDynamicActionTemplateType) {
             return;
@@ -1393,8 +1431,18 @@ export class IntelligenceEngine extends EventEmitter {
             this.currentDynamicActionTemplateType,
             candidateKey,
         ].join('|');
+        return this.trackActionGate(gateKey, segment, abortSignal =>
+            this.runDynamicActionGate(segment, text, detectorOnlyMode, detectedTriggers, abortSignal, latencyContext), fingerprint);
+    }
+
+    private trackActionGate(
+        gateKey: string,
+        segment: TranscriptSegment,
+        run: (signal: AbortSignal) => Promise<void>,
+        fingerprint = segment.text,
+    ): Promise<boolean> {
         const existingRun = this.dynamicActionGateRuns.get(gateKey);
-        if (existingRun?.fingerprint === fingerprint) {
+        if (existingRun?.fingerprint === fingerprint && !existingRun.controller.signal.aborted) {
             return existingRun.promise;
         }
         if (existingRun) {
@@ -1402,19 +1450,12 @@ export class IntelligenceEngine extends EventEmitter {
         }
 
         const controller = new AbortController();
-        const promise = this.runDynamicActionGate(
-            segment,
-            text,
-            detectorOnlyMode,
-            detectedTriggers,
-            controller.signal,
-            latencyContext,
-        ).finally(() => {
+        const promise = run(controller.signal).then(() => !controller.signal.aborted).finally(() => {
             if (this.dynamicActionGateRuns.get(gateKey)?.controller === controller) {
                 this.dynamicActionGateRuns.delete(gateKey);
             }
         });
-        this.dynamicActionGateRuns.set(gateKey, { fingerprint, controller, promise });
+        this.dynamicActionGateRuns.set(gateKey, { segment, fingerprint, controller, promise });
         return promise;
     }
 
@@ -1456,6 +1497,7 @@ export class IntelligenceEngine extends EventEmitter {
         const gateArbitrationStatuses: SemanticGateArbitrationStatus[] = [];
         const dynamicActionAssessmentNow = Date.now();
         const newActions = await this.dynamicActionEngine.assessSignals({
+            abortSignal,
             transcript: text,
             segmentId: segment.segmentId,
             rawSegmentIds: segment.rawSegmentIds,
@@ -1751,6 +1793,7 @@ export class IntelligenceEngine extends EventEmitter {
         this.activeWhatToSayAbortController?.abort(new Error('what_to_say request superseded'));
         const requestAbortController = new AbortController();
         this.activeWhatToSayAbortController = requestAbortController;
+        this.activeWhatToSayActionId = dynamicActionModeEvent?.actionId;
         const generationId = ++this.currentGenerationId;
         const sessionGeneration = this.session.getSessionGeneration();
         const requestIsCurrent = () => !requestAbortController.signal.aborted &&
@@ -1874,7 +1917,7 @@ export class IntelligenceEngine extends EventEmitter {
                 preparedTranscript,
                 this.session.getAssistantResponseHistory().length,
                 this.currentDynamicActionTemplateType,
-                this.buildIntentClassificationOptions(requestAbortController.signal),
+                this.buildIntentClassificationOptions(requestAbortController.signal, requestIsCurrent),
             );
 
             const screenContext = options?.screenContext;
@@ -2065,6 +2108,7 @@ export class IntelligenceEngine extends EventEmitter {
                         claimDomain: runtimeValidationPolicy?.claimDomain ?? 'capability',
                         providerDataScopes: options.dynamicActionValidation.providerDataScopes,
                         abortSignal: requestAbortController.signal,
+                        canSend: requestIsCurrent,
                     });
                 if (!requestIsCurrent()) return null;
                 const evaluation = evaluateDynamicActionAcceptedOutput({
@@ -2197,6 +2241,7 @@ export class IntelligenceEngine extends EventEmitter {
         } finally {
             if (this.activeWhatToSayAbortController === requestAbortController) {
                 this.activeWhatToSayAbortController = null;
+                this.activeWhatToSayActionId = undefined;
                 if (this.currentGenerationId === generationId && this.activeMode === 'what_to_say') {
                     this.setMode('idle');
                 }
@@ -2592,6 +2637,7 @@ export class IntelligenceEngine extends EventEmitter {
      * Reset engine state (cancels any in-flight operations)
      */
     reset(): void {
+        this.whatToSayPreparation?.abort();
         this.setRealtimeReplyEnabled(false);
         this.activeMode = 'idle';
         this.currentGenerationId++; // Increment to break all active LLM streams

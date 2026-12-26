@@ -3775,6 +3775,8 @@ export function initializeIpcHandlers(appState: AppState): void {
       imageTokens?: string[],
       options?: { requestId?: string; promptInstruction?: string; persist?: boolean; source?: 'overlay' | 'launcher' | 'dynamic_action'; modeEvent?: ModeEventContext; businessSystemSourceId?: string },
       ) => {
+        let preparationSignal: AbortSignal | undefined;
+        const staleRequest = { answer: null as null, statusCode: 'no-result' };
         try {
         const requestOptions = sanitizeGenerateWhatToSayOptions(options);
         const { businessSystemSourceId } = requestOptions;
@@ -3797,13 +3799,17 @@ export function initializeIpcHandlers(appState: AppState): void {
           : undefined;
         const staleAction = { answer: null as null, error: '动作已失效。', statusCode: 'invalid-request' };
         if (dynamic && !actionStillCurrent) return staleAction;
-        if (!explicitBusinessQuery) intelligenceManager.reserveWhatShouldISayRequest(requestOptions.requestId);
+        const generation = intelligenceManager.getSessionGeneration();
+        if (!explicitBusinessQuery) preparationSignal = intelligenceManager.reserveWhatShouldISayRequest(requestOptions.requestId);
+        const isCurrent = () => !preparationSignal?.aborted && generation === intelligenceManager.getSessionGeneration()
+          && actionStillCurrent?.() !== false;
         const providerScopes = SettingsManager.getInstance().get('providerDataScopes') || {};
         const startedAt = Date.now();
         const answerId = `ans_${startedAt}_${crypto.randomBytes(6).toString('hex')}`;
         let whatToAnswerTrace: any | null = null;
         let runtimeEvaluationTrace: any | null = null;
         const contextPreparation = await prepareWhatToSayContext({
+          abortSignal: preparationSignal,
           question,
           imagePaths,
           source: requestOptions.source,
@@ -3813,7 +3819,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           ragManager: appState.getRAGManager(),
           llmHelper: appState.processingHelper.getLLMHelper(),
         });
-        if (actionStillCurrent?.() === false) return staleAction;
+        if (!isCurrent()) return dynamic ? staleAction : staleRequest;
         const {
           validatedImagePaths,
           screenContext,
@@ -3958,7 +3964,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             source: requestOptions.source,
             requestId: requestOptions.requestId,
             modeEvent: sanitizedModeEvent,
-            actionStillCurrent: actionStillCurrent ?? undefined,
+            actionStillCurrent: isCurrent,
             contextDegradedReasons: contextBudgetDegradedReasons,
             traceSink: (trace) => {
               whatToAnswerTrace = trace;
@@ -3984,6 +3990,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             },
           },
         );
+        if (!isCurrent()) return dynamic ? staleAction : staleRequest;
         if (screenContextStatus === 'failed') degradedReasons.push('screen_context_failed');
         for (const reason of contextBudgetDegradedReasons) {
           if (!degradedReasons.includes(reason)) degradedReasons.push(reason);
@@ -4107,6 +4114,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           usedImageInput,
         };
       } catch (error: any) {
+        if (preparationSignal?.aborted) return staleRequest;
         console.error('[IPC] generate-what-to-say error:', redactForLog([error]));
         return {
           answer: null,
@@ -4370,6 +4378,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   safeHandle('ack-realtime-reply', (event, key: import('../shared/realtimeReply').ReplyKey) => {
+    if (!appState.getIsMeetingActive()) return false;
     const overlay = appState.getWindowHelper().getOverlayWindow();
     if (!overlay || overlay.isDestroyed()
         || event.sender !== overlay.webContents || !key || typeof key.triggerId !== 'string'

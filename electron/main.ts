@@ -1383,8 +1383,13 @@ export class AppState {
 
     const result = this.intelligenceManager.handleTranscript(routedPayload, id => {
       if (this.isMeetingActive && this.liveRetention) this.ragManager?.reviseLiveTranscript(id);
+      this.transcriptIpcBatcher.enqueue({
+        segmentId: id, sessionGeneration: routedPayload.sessionGeneration,
+        speaker, final: true, removed: true, text: '',
+      });
     });
-    if (routedPayload.final && result) {
+    if (routedPayload.final) {
+      if (!result) return;
       const canonical = result.segment;
       Object.assign(routedPayload, {
         canonicalSegmentId: canonical.segmentId, canonicalText: canonical.text,

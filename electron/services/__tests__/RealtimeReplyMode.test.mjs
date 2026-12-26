@@ -7,6 +7,20 @@ import { join } from 'node:path';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const {replyMode}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyMode.ts');
 
+test('aborting a long lexical search stops it before every chunk has been scored',async()=>{
+  const {MaterialRagRetriever}=loadReplyModule('electron/services/knowledge/MaterialRagRetriever.ts');
+  const retriever=new MaterialRagRetriever(null);
+  const controller=new AbortController();
+  const chunks=Array(200).fill('产品报价三万元。');
+  const sources=[{id:'f',title:'报价',text:chunks.join(''),scope:'mode',chunks}];
+  let scored=0;
+  retriever.computeCandidateLexicalScore=()=>{ scored++; return 1; };
+  setImmediate(()=>controller.abort());
+  const result=await retriever.retrieve({query:'产品报价',sources,signal:controller.signal});
+  assert.ok(scored>0 && scored<chunks.length);
+  assert.deepEqual(result.chunks,[]);
+});
+
 test('only explicitly publishable files in this mode and revision can reach local retrieval',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'reply-grants-'));
   const file=join(dir,'grants.json');
@@ -85,6 +99,30 @@ test('a lower-ranked correction in an approved file stays with the retrieved quo
   sent.set('q',{text:'甲单报价多少？'});
   assert.deepEqual(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',
     reply:results[0].text,sourceIds:['m1']}),sent)?.sourceIds,['m1']);
+});
+
+test('long approved material yields to revocation without losing a distant correction on the next query',async t=>{
+  const content='甲单报价三万。'+'其他说明及注意事项。'.repeat(5000)+'更正，甲单报价五万。';
+  const source={modeId:'a',id:'f',fileName:'报价',content};
+  const grant=JSON.stringify([{modeId:'a',revision:1,
+    publish:[{id:'f',sha256:createHash('sha256').update(content).digest('hex')}]}]);
+  const {replyMode}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyMode.ts',{
+    'node:fs':{readFileSync:()=>grant},
+  });
+  for(const [key,value] of Object.entries({CUEUP_R2_GRANTS_FILE:'test',CUEUP_R2_ISOLATED:'1',ELECTRON_E2E:'1',ELECTRON_E2E_SKIP_AUDIO_START:'1'})){
+    const old=process.env[key];process.env[key]=value;
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+  const modes={getActiveMode:()=>({id:'a',templateType:'sales'}),getContextReferenceFiles:()=>[source]};
+  const mode=replyMode('a','sales',modes,()=>true);
+  const controller=new AbortController();
+  setImmediate(()=>controller.abort());
+  assert.equal((await mode.materials('三万',controller.signal)).length,0);
+  const results=await mode.materials('三万',new AbortController().signal);
+  assert.ok(results.some(s=>s.text.includes('三万')));
+  assert.ok(results.some(s=>s.text.includes('五万')));
+  source.content='甲单报价六万。';
+  assert.deepEqual(await mode.materials('三万',new AbortController().signal),[]);
 });
 
 test('local reminders use the actual template and policy, never spoken responses or cloud fallback',()=>{

@@ -175,6 +175,19 @@ export class SignalStateTracker {
         this.rollbackSnapshots.delete(key);
     }
 
+    discardTranscriptEvidence(sessionId: string, matches: (ref: EvidenceRef) => boolean): void {
+        for (const [key, state] of this.states) {
+            if (state.sessionId !== sessionId || !state.evidenceRefs.some(ref => ref.source === 'transcript' && matches(ref))) continue;
+            // Confidence and auto-surface eligibility were derived from this evidence too.
+            this.rollbackSnapshots.delete(key);
+            if (state.status === 'cooling_down') {
+                this.states.set(key, { ...state, confidence: 0, latestTurn: undefined, evidenceRefs: [] });
+            } else {
+                this.states.delete(key);
+            }
+        }
+    }
+
     rollbackLatestAssessmentIfEvidenceMatches(
         sessionId: string,
         modeTemplateType: string,

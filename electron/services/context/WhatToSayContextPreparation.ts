@@ -77,6 +77,7 @@ export interface WhatToSayContextPreparationTimings {
 }
 
 export interface WhatToSayContextPreparationInput {
+    abortSignal?: AbortSignal;
     question?: string;
     imagePaths?: string[];
     source?: WhatToSaySource;
@@ -506,6 +507,7 @@ async function prepareScreenContext(input: {
 
     // Never reuse an earlier screenshot summary after screenshot access is revoked.
     const cacheKey = input.providerScopes?.screenshots === false ? undefined : await getScreenCacheKey(paths);
+    input.request.abortSignal?.throwIfAborted();
     const cached = cacheKey && input.service.readScreenResult(cacheKey, input.now());
     if (cached) {
         return {
@@ -551,6 +553,7 @@ async function prepareScreenContext(input: {
                 localVisionAvailable,
             },
         });
+        input.request.abortSignal?.throwIfAborted();
         input.timings.screenMs = measure(input.now, startedAt);
         if (cacheKey) input.service.writeScreenResult(cacheKey, sur, input.now());
         return {
@@ -566,6 +569,7 @@ async function prepareScreenContext(input: {
             visionFailureReason: sur.failureReason,
         };
     } catch (error) {
+        input.request.abortSignal?.throwIfAborted();
         input.timings.screenMs = measure(input.now, startedAt);
         warnContextPreparationFailure('screen_context', error, {
             source: input.request.source,
@@ -692,6 +696,7 @@ async function prepareMaterialContext(input: {
         surface: input.request.source,
         deferContextPlan: true,
     });
+    input.request.abortSignal?.throwIfAborted();
     input.timings.materialMs = measure(input.now, startedAt);
     input.contextCandidates.push(...contribution.contextCandidates);
     input.citations.push(...contribution.citations);
@@ -763,6 +768,7 @@ async function prepareWhatToSayContextWithService(
 
     const ragReadinessStartedAt = now();
     const { ragReady, embeddingReady } = await getRagReadinessForDecision(input.ragManager, contextNeedDecision);
+    input.abortSignal?.throwIfAborted();
     timings.ragReadinessMs = measure(now, ragReadinessStartedAt);
 
     const screenPromise = prepareScreenContext({
@@ -804,6 +810,7 @@ async function prepareWhatToSayContextWithService(
         businessPromise,
         materialPromise,
     ]);
+    input.abortSignal?.throwIfAborted();
     if (!ragReady && materialResult.materialRagAttempted) addUniqueReason(degradedReasons, 'rag_unavailable');
     if (!embeddingReady && materialResult.materialRagAttempted) addUniqueReason(degradedReasons, 'embedding_unavailable');
 

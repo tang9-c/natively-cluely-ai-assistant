@@ -16,6 +16,8 @@ export interface MaterialRagSource {
     id: string;
     title: string;
     text: string;
+    /** Reuse the caller's split when it also needs the unselected chunks. */
+    chunks?: readonly string[];
     scope: 'global' | 'mode' | 'scenario' | 'meeting';
     modeId?: string;
     scenarioType?: string;
@@ -134,6 +136,7 @@ export class MaterialRagRetriever {
     async retrieve(params: {
         query: string;
         sources: MaterialRagSource[];
+        signal?: AbortSignal;
         filters?: MaterialRagFilters;
         tokenBudget?: number;
         topK?: number;
@@ -167,6 +170,9 @@ export class MaterialRagRetriever {
         const hasCjkQuery = hasCjkText(queryText);
         const relevanceThreshold = hasCjkQuery ? adaptiveThreshold * CJK_RELEVANCE_THRESHOLD_MULTIPLIER : adaptiveThreshold;
 
+        const lexical = () => this.scoreLexical(
+            candidates, queryWords, relevanceThreshold, hasCjkQuery, params.weightedTerms, params.signal,
+        );
         let scored: Candidate[];
         let usedFallback = false;
         let degradedReason: MaterialRagContext['degradedReason'];
@@ -194,13 +200,7 @@ export class MaterialRagRetriever {
                     modeId: params.filters?.modeId,
                     errorClass: error instanceof Error ? error.constructor.name : typeof error,
                 });
-                scored = this.scoreLexical(
-                    candidates,
-                    queryWords,
-                    relevanceThreshold,
-                    hasCjkQuery,
-                    params.weightedTerms,
-                );
+                scored = await lexical();
             }
         } else {
             usedFallback = true;
@@ -211,13 +211,7 @@ export class MaterialRagRetriever {
                 queryTokenCount: queryWords.size,
                 modeId: params.filters?.modeId,
             });
-            scored = this.scoreLexical(
-                candidates,
-                queryWords,
-                relevanceThreshold,
-                hasCjkQuery,
-                params.weightedTerms,
-            );
+            scored = await lexical();
         }
 
         scored.sort((a, b) => this.rankingScore(b) - this.rankingScore(a));
@@ -291,7 +285,7 @@ export class MaterialRagRetriever {
     private buildCandidates(sources: MaterialRagSource[]): Candidate[] {
         const candidates: Candidate[] = [];
         for (const source of sources) {
-            const chunks = source.parentText ? [source.text] : chunkText(source.text);
+            const chunks = source.parentText ? [source.text] : source.chunks ?? chunkText(source.text);
             chunks.forEach((text, index) => {
                 candidates.push({
                     source,
@@ -356,26 +350,22 @@ export class MaterialRagRetriever {
             .filter((candidate) => this.finalScore(candidate) >= minScore);
     }
 
-    private scoreLexical(
+    private async scoreLexical(
         candidates: Candidate[],
         queryWords: Set<string>,
         minScore: number,
         hasCjkQuery: boolean,
         weightedTerms?: WeightedMaterialQueryTerm[],
-    ): Candidate[] {
-        return candidates
-            .map((candidate) => ({
-                ...candidate,
-                ftsScore: this.computeCandidateLexicalScore(
-                    candidate.text,
-                    queryWords,
-                    hasCjkQuery,
-                    weightedTerms,
-                ),
-                vectorScore: 0,
-                usesVector: false,
-            }))
-            .filter((candidate) => candidate.ftsScore >= minScore);
+        signal?: AbortSignal,
+    ): Promise<Candidate[]> {
+        const results: Candidate[] = [];
+        for (const [i, candidate] of candidates.entries()) {
+            if (signal && i && i % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+            if (signal?.aborted) return [];
+            const ftsScore = this.computeCandidateLexicalScore(candidate.text, queryWords, hasCjkQuery, weightedTerms);
+            if (ftsScore >= minScore) results.push({...candidate, ftsScore});
+        }
+        return results;
     }
 
     private computeCandidateLexicalScore(

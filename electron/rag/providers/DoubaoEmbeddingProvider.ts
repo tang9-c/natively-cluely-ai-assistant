@@ -1,5 +1,5 @@
 import { llmFetch } from '../../llm/LlmHttpTransport';
-import { IEmbeddingProvider } from './IEmbeddingProvider';
+import type { EmbedOptions, IEmbeddingProvider } from './IEmbeddingProvider';
 import { embeddingSpaceKey } from '../embeddingSpace';
 
 export class DoubaoEmbeddingProvider implements IEmbeddingProvider {
@@ -43,13 +43,14 @@ export class DoubaoEmbeddingProvider implements IEmbeddingProvider {
     }
   }
 
-  async embed(text: string): Promise<number[]> {
+  async embed(text: string, opts?: EmbedOptions): Promise<number[]> {
     // Try standard embeddings endpoint first, then multimodal if it fails with 404/400
     try {
       return await this._embedWithEndpoint(`${this.baseUrl}/embeddings`, text);
     } catch (error: any) {
       if (error.message?.includes('404') || error.message?.includes('NotFound')
         || error.message?.includes('400') || error.message?.includes('Bad Request')) {
+        opts?.assertAllowed?.();
         console.log('[DoubaoEmbedding] Standard endpoint failed, trying multimodal endpoint...');
         return await this._embedWithEndpoint(`${this.baseUrl}/embeddings/multimodal`, text);
       }
@@ -93,20 +94,21 @@ export class DoubaoEmbeddingProvider implements IEmbeddingProvider {
     return this.normalize(embedding);
   }
 
-  async embedQuery(text: string): Promise<number[]> {
+  async embedQuery(text: string, opts?: EmbedOptions): Promise<number[]> {
     // Doubao embedding model is symmetric by default
     // For optimal search performance, prepend instruction (as shown in example)
     const queryText = `Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: ${text}`;
-    return this.embed(queryText);
+    return this.embed(queryText, opts);
   }
 
-  async embedBatch(texts: string[]): Promise<number[][]> {
+  async embedBatch(texts: string[], opts?: EmbedOptions): Promise<number[][]> {
     // Try standard embeddings endpoint first (supports true batching)
     try {
       return await this._embedBatchWithEndpoint(`${this.baseUrl}/embeddings`, texts);
     } catch (error: any) {
       if (error.message?.includes('404') || error.message?.includes('NotFound')
         || error.message?.includes('400') || error.message?.includes('Bad Request')) {
+        opts?.assertAllowed?.();
         console.log('[DoubaoEmbedding] Standard batch endpoint failed, falling back to parallel multimodal single requests...');
         // Multimodal endpoint doesn't support true batching — send parallel single requests
         return Promise.all(texts.map(text => this._embedWithEndpoint(`${this.baseUrl}/embeddings/multimodal`, text)));

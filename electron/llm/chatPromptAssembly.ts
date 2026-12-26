@@ -24,6 +24,7 @@ export interface ChatPromptOptions {
   idleTimeoutMs?: number;
   totalTimeoutMs?: number;
   abortSignal?: AbortSignal;
+  canSend?: () => boolean;
   qcloudRequestClass?: 'realtime_answer' | 'dynamic_action' | 'meeting_summary' | 'post_call';
 }
 

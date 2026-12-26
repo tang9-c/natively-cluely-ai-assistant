@@ -284,7 +284,19 @@ test('multiple merges keep stable alias resolution and original time',async()=>{
 });
 
 for (const deltaMs of [0, 200]) {
-  test(`duplicate finals retain stable and legacy aliases at ${deltaMs}ms without changing manual boundary`, async () => {
+  test(`unlinked identical finals remain separate across a manual boundary at ${deltaMs}ms`, async () => {
+    const { SessionTracker } = await loadSessionTracker();
+    const tracker = new SessionTracker();
+    const original = segment({segmentId:'a', text:'重复内容'});
+    tracker.addTranscript(original);
+    tracker.setSpeakerVerificationOverride({
+      segmentId:'a', sessionGeneration:tracker.getSessionGeneration(), action:'force_not_me',
+    });
+    tracker.addTranscript(segment({segmentId:'b', text:original.text, timestamp:original.timestamp + deltaMs}));
+    assert.deepEqual(tracker.getFullTranscript().map(s => s.segmentId), ['a','b']);
+  });
+
+  test(`explicitly linked finals retain stable and legacy aliases at ${deltaMs}ms without changing manual boundary`, async () => {
     const { SessionTracker } = await loadSessionTracker();
     const tracker = new SessionTracker();
     const timestamp = Date.now();
@@ -294,7 +306,7 @@ for (const deltaMs of [0, 200]) {
       segmentId: 'dedup-a', sessionGeneration: tracker.getSessionGeneration(), action: 'force_not_me',
     });
     const before = structuredClone(tracker.getFullTranscript()[0]);
-    const duplicate = segment({ segmentId: 'dedup-b', text: original.text, timestamp: timestamp + deltaMs });
+    const duplicate = segment({ segmentId: 'dedup-b', rawSegmentIds: ['dedup-a'], text: original.text, timestamp: timestamp + deltaMs });
     assert.equal(tracker.addTranscript(duplicate), null);
     const retained = tracker.getFullTranscript()[0];
     assert.equal(tracker.getFullTranscript().length, 1);

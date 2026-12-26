@@ -22,9 +22,12 @@ export function replyInstructions(mode: string): string {
 }
 
 export function endsRequest(text: string): boolean {
-  const last = text.trim().replace(/[。！!.]+$/u,'').split(/[，,。；;！？?!]/u).at(-1)?.trim() ?? '';
-  return /^(?:我(?:们)?(?:已经)?)?(?:找到了|看到了)$/u.test(last) ||
-    /^(?:(?:这|那|上[一个]?)(?:题|个?问题))?(?:不用(?:再)?(?:答|回答|查|回复)|先别答|跳过|不必回应)(?:了|吧)?$/u.test(last);
+  // A dismissal of the previous question must not erase a new task in another clause.
+  const clauses = text.trim().replace(/[。！!.]+$/u,'').split(/\s*[，,。；;！!]\s*/u);
+  const resolved = /^(?:我(?:们)?(?:已经)?)?(?:找到了|看到了)$/u;
+  if (clauses.length === 2 && /^(?!请)[\p{L}\d]{1,8}上写着$/u.test(clauses[0]) && resolved.test(clauses[1])) return true;
+  return clauses.every(part => resolved.test(part) ||
+    /^(?:(?:这|那|上[一个]?)(?:题|个?问题))?(?:不用(?:再)?(?:答|回答|查|回复)|先别答|跳过|不必回应)(?:了|吧)?$/u.test(part));
 }
 
 // Undefined means ordinary speech. An empty suffix cancels without another request.
@@ -90,19 +93,23 @@ export function correctsEarlier(text: string, earlier: string): boolean {
     (/^[，,：: ]*(?:改为|是)?周[一二三四五六日天][。.]?$/u.test(body) && /周[一二三四五六日天]/u.test(earlier));
 }
 
-// Retrieval chunks can start midway through a paragraph and include overlapping sentences.
+// Compare parsed statements, including corrections split across overlapping chunks.
+export function indexMaterial(text: string) {
+  const unique = new Set(text.split(/(?<=[。！？；\n])/u).map(s => s.trim()));
+  const parts = Array.from(unique, raw => ({raw, fact:indexFact(raw), field:explicitField(raw)}));
+  return {text, parts};
+}
+
+type Material = ReturnType<typeof indexMaterial>;
+
+export function indexedMaterialConflict(current: Material, earlier: Material): boolean {
+  return current.parts.some(a => correctsEarlier(a.raw, earlier.text) || earlier.parts.some(b =>
+    indexedConflict(a.fact,b.fact) ||
+    (!!a.field && !!b.field && a.field[1] === b.field[1] && a.field[2] !== b.field[2])));
+}
+
 export function materialConflict(text: string, earlier: string): boolean {
-  const statements = earlier.split(/(?<=[。！？；\n])/u).map(s => s.trim());
-  return text.split(/(?<=[。！？；\n])/u).some(part => {
-    const current = part.trim();
-    if (correctsEarlier(current, earlier)) return true;
-    const field = explicitField(current);
-    return statements.some(statement => {
-      if (oppositeFacts(current, statement)) return true;
-      const previous = explicitField(statement);
-      return !!field && !!previous && field[1] === previous[1] && field[2] !== previous[2];
-    });
-  });
+  return indexedMaterialConflict(indexMaterial(text), indexMaterial(earlier));
 }
 
 export function explicitField(text: string) {

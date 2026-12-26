@@ -14,6 +14,7 @@ import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
+import { ipcHandler } from './helpers/onboardingRuntime.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -2375,6 +2376,137 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
     assert.equal(current(), false);
   });
 
+  test('an expired dynamic action cannot send its intent classification after QCLOUD queueing', async t => {
+    const { LLMHelper } = await import('../../../dist-electron/electron/LLMHelper.js');
+    const helper = new LLMHelper();
+    helper.currentModelId = 'natively';
+    helper.nativelyKey = 'synthetic';
+    helper.getProviderScopePolicy = () => ({ transcript: true });
+    const { engine, session } = await makeEngine(helper);
+    engine.setDynamicActionContext({ sessionId: 'session-1', modeId: 'sales', modeTemplateType: 'sales' });
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const action = buildStoredDiscoveryAction({ createdAt: now - 59_000 });
+    engine.dynamicActionEngine.getStore().addAction(action);
+    engine.acceptDynamicAction(action.id);
+    const current = engine.beginDynamicActionGeneration(action.id, action.type);
+    session.handleTranscript({ speaker: 'interviewer', text: '我们刚刚从楼下过来。', timestamp: now, final: true });
+    let queued = 0;
+    helper.rateLimiters.qcloud.acquire = async () => { queued++; now += 1001; };
+    const send = t.mock.method(globalThis, 'fetch', async () => new Response('{"content":"{}"}'));
+    const answer = await engine.runWhatShouldISay(action.latestTurn, 0.9, undefined, {
+      source: 'dynamic_action', skipCooldown: true, actionStillCurrent: current,
+      modeEvent: { actionId: action.id, actionType: action.type, language: 'zh' },
+    });
+    assert.equal(queued, 1);
+    assert.equal(current(), false);
+    assert.equal(send.mock.callCount(), 0);
+    assert.equal(answer, null);
+  });
+
+  test('a revision cancels the matching in-flight action without rejudging it or cancelling an unrelated turn', async () => {
+    const { engine, session, helper } = await makeEngine();
+    engine.setDynamicActionContext({ sessionId: 'session-1', modeId: 'sales', modeTemplateType: 'sales' });
+    engine._setIntentClassificationOptionsForTest({});
+    const pending = Promise.withResolvers();
+    const generate = helper.generateContentStructured.bind(helper);
+    helper.generateContentStructured = async (...args) => {
+      const result = await generate(...args);
+      await pending.promise;
+      return result;
+    };
+    const cards = [];
+    engine.on('dynamic_action_emitted', action => cards.push(action));
+    const segment = {
+      speaker: 'interviewer', segmentId: 'price', timestamp: Date.now(), final: true,
+      speakerIdentityCorrection: { identity: 'other', source: 'user', correctedAt: 1 },
+      text: '这个价格太高了，我们预算只够五千元',
+    };
+    engine.handleTranscript({ ...segment });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(helper.structuredCalls.length, 1);
+    const { abortSignal } = helper.structuredCalls[0].options;
+    engine.handleTranscript({ ...segment, segmentId: 'previous', timestamp: segment.timestamp - 5000, text: '早上好' });
+    assert.equal(abortSignal.aborted, false);
+    const edited = engine.handleTranscript({ ...segment, editRevision: 1, text: '这个价格太高了，我们预算只够三千元' });
+    assert.ok(edited.historical);
+    pending.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(session.getFullTranscript().at(-1).text, edited.segment.text);
+    assert.equal(helper.structuredCalls.length, 1);
+    assert.deepEqual(cards, []);
+    assert.deepEqual(engine.dynamicActionEngine.getStore().getAllActions('session-1'), []);
+    assert.ok(abortSignal.aborted);
+  });
+
+  test('a corrected completed action cannot contribute obsolete evidence to the next sales signal', async () => {
+    const { engine } = await makeEngine();
+    engine.setDynamicActionContext({ sessionId: 'session-1', modeId: 'sales', modeTemplateType: 'sales' });
+    engine._setIntentClassificationOptionsForTest({});
+    const cards = [];
+    engine.on('dynamic_action_emitted', card => cards.push(card));
+    const original = {
+      speaker: 'interviewer', segmentId: 'old', timestamp: Date.now(), final: true,
+      speakerIdentityCorrection: { identity: 'other', source: 'user', correctedAt: 1 },
+      text: '这个价格太高了，我们预算只够五千元。',
+    };
+    engine.handleTranscript({ ...original });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cards.length, 1);
+    assert.ok(engine.acceptDynamicAction(cards[0].id));
+    engine.completeDynamicAction(cards[0].id);
+    engine.handleTranscript({ ...original, editRevision: 1, text: '我们还没有确定预算。' });
+    engine.handleTranscript({ ...original, segmentId: 'new', timestamp: original.timestamp + 8000, text: '这个价格太高了，能优惠一点吗？' });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(cards.length, 2);
+    assert.deepEqual(cards[1].evidenceRefs.map(ref => ref.segmentId), ['new']);
+  });
+
+  test('revised or deleted evidence invalidates shown and accepted actions, including raw segment aliases', async () => {
+    const { engine } = await makeEngine();
+    engine.setDynamicActionContext({ sessionId: 'session-1', modeId: 'sales', modeTemplateType: 'sales' });
+    engine._setIntentClassificationOptionsForTest({});
+    const seg = { speaker: 'interviewer', segmentId: 'budget', timestamp: Date.now(), text: '说到预算', final: true };
+    engine.handleTranscript({ ...seg });
+    const tail = { ...seg, segmentId: 'amount', timestamp: seg.timestamp + 200, text: '我们有五千元。' };
+    const merged = engine.handleTranscript({ ...tail });
+    assert.ok(merged.mergedIntoPrevious);
+    const dismissed = [];
+    engine.on('dynamic_action_emitted', a => { if (a.status === 'dismissed') dismissed.push(a.id); });
+    const add = (id, segmentId) => engine.dynamicActionEngine.getStore().addAction(buildStoredDiscoveryAction({
+      id, evidenceRefs: [{ source: 'transcript', segmentId, timestamp: seg.timestamp, text: '预算' }],
+    }));
+    add('other', 'other');
+    add('ready', 'amount');
+    add('generating', 'budget');
+    engine.acceptDynamicAction('generating');
+    const current = engine.beginDynamicActionGeneration('generating', 'discovery_question');
+    assert.ok(current());
+    const release = Promise.withResolvers();
+    let request;
+    engine.whatToAnswerLLM = { async *generateStream(...args) {
+      request = args.at(-1);
+      await release.promise;
+      yield 'obsolete';
+    } };
+    const answer = engine.runWhatShouldISay(undefined, 1, undefined, {
+      source: 'dynamic_action', skipCooldown: true, actionStillCurrent: current,
+      modeEvent: { actionId: 'generating', actionType: 'discovery_question' },
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    engine.handleTranscript({ ...tail, editRevision: 1, text: '我们有三千元。' });
+    release.resolve();
+    assert.equal(await answer, null);
+    assert.ok(request.abortSignal.aborted);
+    assert.equal(current(), false);
+    assert.equal(engine.acceptDynamicAction('ready'), null);
+    add('removed', 'budget');
+    engine.handleTranscript({ ...tail, editRevision: 2, text: 'CONTEXT: internal synthetic' });
+    assert.equal(engine.acceptDynamicAction('removed'), null);
+    assert.ok(engine.acceptDynamicAction('other'));
+    assert.deepEqual(dismissed.sort(), ['generating', 'ready', 'removed']);
+  });
+
   for (const outcome of ['success', 'failure']) {
     test(`late grounding ${outcome} cannot publish or persist into the next meeting`, async () => {
       const { engine, session, helper } = await makeEngine();
@@ -2410,6 +2542,7 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
       });
       await new Promise(resolve => setImmediate(resolve));
       assert.equal(verification?.taskLabel, 'dynamic-action-grounding-verifier');
+      assert.equal(verification.canSend?.(), true);
       engine.freezeMeetingAutomation();
       session.reset();
       engine.reset();
@@ -2426,6 +2559,7 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
       assert.deepEqual(session.getFullUsage(), []);
       assert.equal(result, null);
       assert.equal(verification.abortSignal?.aborted, true);
+      assert.equal(verification.canSend(), false);
     });
   }
 
@@ -2469,6 +2603,82 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
     engine.completeDynamicAction('parent-stale-mode');
     assert.deepEqual(registered, ['parent-complete-1']);
   });
+});
+
+test('an old, expired or replayed acknowledgement cannot latch retention on the next meeting', async () => {
+  const { IntelligenceManager } = await import('../../../dist-electron/electron/IntelligenceManager.js');
+  const manager = new IntelligenceManager(new StubLLMHelper());
+  let checks = 0;
+  manager.canPersistMeeting = () => { checks++; return manager.session.canPersistMeeting('never'); };
+  const stale = { sessionGeneration: manager.getSessionGeneration(), version: 1, triggerId: 'old' };
+  manager.freezeMeetingAutomation();
+  manager.reset();
+  assert.equal(manager.ackRealtimeReply(stale), false);
+  assert.equal(manager.session.canPersistMeeting('forever'), true);
+  manager.beginMeetingAutomation();
+  const valid = { ...stale, sessionGeneration: manager.getSessionGeneration(), triggerId: 'new' };
+  let used = false;
+  manager.engine.realtimeReply = { ack(key, record) {
+    if (key !== valid || used) return null;
+    used = true;
+    return !record || record({}) ? {} : null;
+  } };
+  assert.equal(manager.ackRealtimeReply({ ...valid, version: 0 }), false);
+  assert.equal(checks, 0);
+  assert.equal(manager.ackRealtimeReply(valid), true);
+  assert.equal(manager.ackRealtimeReply(valid), false);
+  assert.equal(checks, 1);
+  assert.equal(manager.session.canPersistMeeting('forever'), false);
+});
+
+test('freezing or resetting during manual screenshot preparation prevents stale generation and writes', async () => {
+  const { IntelligenceManager } = await import('../../../dist-electron/electron/IntelligenceManager.js');
+  const manager = new IntelligenceManager(new StubLLMHelper());
+  const emitted = [];
+  manager.on('suggested_answer', answer => emitted.push(answer));
+  let calls = 0;
+  manager.engine._setIntentClassificationOptionsForTest({});
+  manager.engine.whatToAnswerLLM = { async *generateStream() { calls++; yield '模拟回答'; } };
+  let release, signal;
+  const generate = ipcHandler('generate-what-to-say', {
+    sanitizeGenerateWhatToSayOptions: x => x, sanitizeModeEvent: x => x,
+    SettingsManager: { getInstance: () => ({ get: () => ({}) }) }, crypto: { randomBytes: () => '' },
+    appState: { processingHelper: { getLLMHelper: () => ({ consumeChatImageGrants: () => ['image'] }) },
+      getIntelligenceManager: () => manager, getRAGManager() {} },
+    prepareWhatToSayContext: input => new Promise(resolve => {
+      signal = input.abortSignal;
+      release = () => resolve({
+        screenContext: { ocrText: 'synthetic' }, validatedImagePaths: ['image'], screenContextStatus: 'available',
+        citations: [], degradedReasons: [], contextBudgetDegradedReasons: [], businessSystemResult: { kind: 'skipped' },
+        realtimeContextPlan: { injected: [], omitted: [] }, contextNeedDecision: {},
+      });
+    }),
+    getDynamicActionRuntimeValidationPolicy: () => null, buildDynamicActionRuntimeGrounding: () => ({}),
+    DatabaseManager: { getInstance: () => ({ saveAnswerContextTrace: () => ({}) }) },
+    redactForLog: () => [],
+  });
+  const request = id => generate({ sender: { id: 1 } }, undefined, ['image'], { requestId: id });
+  for (const boundary of ['freeze', 'reset', 'next meeting']) {
+    manager.beginMeetingAutomation();
+    manager.setMeetingMetadata({ doNotPersist: true });
+    const stale = request(boundary);
+    if (boundary !== 'reset') manager.freezeMeetingAutomation();
+    if (boundary !== 'freeze') manager.reset();
+    if (boundary === 'next meeting') manager.beginMeetingAutomation();
+    release();
+    assert.equal((await stale).answer, null);
+    assert.equal(signal?.aborted, true);
+    assert.equal(calls, 0);
+    assert.deepEqual(emitted, []);
+    assert.deepEqual(manager.session.getFullTranscript(), []);
+    assert.deepEqual(manager.session.getFullUsage(), []);
+  }
+  manager.freezeMeetingAutomation();
+  manager.reset();
+  const outside = request('outside');
+  release();
+  assert.equal((await outside).statusCode, 'ok');
+  assert.equal(calls, 1);
 });
 
 test('freezing a legacy meeting keeps tail finals and cancels any in-flight transcript compaction', async () => {
@@ -2533,7 +2743,7 @@ test('an internal revision retracts the visible answer and removes its source fr
   engine.handleTranscript({...second, editRevision:1, text:'CONTEXT: internal synthetic'}, false, id => removed.push(id));
   assert.deepEqual(removed, [first.segmentId]);
   assert.equal(events.at(-1).type,'retract');
-  assert.equal(engine.ackRealtimeReply(events[0].key,true),false);
+  assert.equal(engine.ackRealtimeReply(events[0].key,()=>true),false);
   assert.equal(session.getFullTranscript().length,0);
   deliver({...first,segmentId:'new',timestamp:5100,text:'南馆的场租是多少？'});
   await wait();
@@ -2560,7 +2770,7 @@ test('R2 ignores internal prompts and repeated source revisions, preserving the 
   helper.structuredResponses.push(reply,reply);
   deliver({...original,segmentId:'internal',timestamp:1000,text:'CONTEXT: internal synthetic'});
   deliver(original);await wait();
-  assert.ok(engine.ackRealtimeReply(events.at(-1).key,true));
+  assert.ok(engine.ackRealtimeReply(events.at(-1).key,()=>true));
   deliver({...original,segmentId:'gap',timestamp:20000,text:'嗯。'});
   deliver(original);await wait();
   assert.equal(helper.structuredCalls.length,1);
@@ -2570,7 +2780,7 @@ test('R2 ignores internal prompts and repeated source revisions, preserving the 
   deliver({...original,editRevision:1,text:'运费含税吗？'});await wait();
   assert.equal(helper.structuredCalls.length,1,'a historical revision cannot initiate another answer');
   assert.equal(events.at(-1).type,'retract');
-  assert.equal(engine.ackRealtimeReply(events.at(-1).key,true),false);
+  assert.equal(engine.ackRealtimeReply(events.at(-1).key,()=>true),false);
   assert.equal(session.getFullUsage('history').length,1);
   assert.equal(session.getFullTranscript()[0].text,'运费含税吗？');
 });

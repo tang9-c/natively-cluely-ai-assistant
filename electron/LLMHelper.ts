@@ -78,6 +78,7 @@ function isElectronNodeTestRuntime(): boolean {
 }
 
 interface StructuredGenerationOptions {
+  canSend?: () => boolean;
   taskLabel?: string;
   perProviderTimeoutMs?: number;
   totalTimeoutMs?: number;
@@ -127,6 +128,7 @@ export interface R2ProviderTiming {
 }
 
 interface ProviderRequestOptions {
+  canSend?: () => boolean;
   transcriptOnly?: boolean;
   structuredOutput?: boolean;
   maxOutputTokens?: number;
@@ -146,8 +148,16 @@ interface ProviderRequestOptions {
   qcloudRequestClass?: QCloudRequestClass;
 }
 
+// Check after async preparation/queueing. Never serialize the local guard.
+function assertCanSend(options: ProviderRequestOptions) {
+  options.abortSignal?.throwIfAborted();
+  if (options.canSend?.() === false) throw new Error('Request no longer current');
+}
+
 // Automatic replies have a single transport attempt. Keep shared clients' manual defaults.
-function sdkRequestOptions({ timeoutMs, abortSignal, qcloudRequestClass }: ProviderRequestOptions) {
+function sdkRequestOptions(options: ProviderRequestOptions) {
+  assertCanSend(options);
+  const { timeoutMs, abortSignal, qcloudRequestClass } = options;
   const automatic = qcloudRequestClass === 'realtime_reply';
   if (!timeoutMs && !abortSignal && !automatic) return undefined;
   return {
@@ -731,12 +741,12 @@ export class LLMHelper {
   /**
    * Stream response from Doubao (OpenAI-compatible API)
    */
-  private async * streamWithDoubao(userMessage: string, systemPrompt?: string, imagePaths?: string[], modelId?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithDoubao(userMessage: string, systemPrompt?: string, imagePaths?: string[], modelId?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.doubaoClient) throw new Error("Doubao client not initialized");
     this.assertOutboundScopes('doubao', userMessage, imagePaths);
 
-    await this.rateLimiters.openai.acquire(); // Reuse OpenAI rate limiter
+    await this.rateLimiters.openai.acquire(options.abortSignal); // Reuse OpenAI rate limiter
 
     const model = imagePaths?.length
       ? this.getDoubaoVisionModel(modelId)
@@ -766,7 +776,7 @@ export class LLMHelper {
       messages,
       stream: true,
       max_completion_tokens: this.clampOpenAiCompatMaxCompletionTokens(model),
-    });
+    }, sdkRequestOptions(options));
 
     for await (const chunk of stream) {
       const content = chunk.choices[0]?.delta?.content;
@@ -2033,6 +2043,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (!this.client) throw new Error('Selected Gemini model is not configured');
     this.assertOutboundScopes('gemini', message, undefined, options.dataScopes ?? []);
     await this.rateLimiters.gemini.acquire(options.abortSignal);
+    assertCanSend(options);
     // @ts-ignore
     const response = await this.client.models.generateContent({
       model: modelId,
@@ -2070,6 +2081,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       dataScopes: options.dataScopes,
       disableRetries: true,
       abortSignal: requestController.signal,
+      canSend: options.canSend,
       requestId: options.requestId,
       timingSink: options.timingSink,
       qcloudRequestClass: options.qcloudRequestClass,
@@ -2246,6 +2258,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const providers: ProviderAttempt[] = [];
     const perProviderTimeoutMs = options.perProviderTimeoutMs ?? STRUCTURED_DEFAULT_TIMEOUT_MS;
     const maxOutputTokens = options.maxOutputTokens;
+    const dispatch = { abortSignal: options.abortSignal, canSend: options.canSend, dataScopes: options.dataScopes };
+    const request = { ...dispatch, maxOutputTokens, timeoutMs: perProviderTimeoutMs };
     const maxRotations = options.maxRotations ?? 3;
     const taskLabel = options.taskLabel ?? 'structured';
     const requireCloudProvider = options.requireCloudProvider === true;
@@ -2259,12 +2273,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       if (!requireCloudProvider && this.useOllama && await this.checkOllamaAvailable()) {
         this.logScopeFallback(deniedScopes[0], 'routing');
         const result = await this.withTimeout(
-          this.callOllama(message, undefined, undefined, {
-            maxOutputTokens,
-            timeoutMs: perProviderTimeoutMs,
-            dataScopes: options.dataScopes,
-            abortSignal: options.abortSignal,
-          }),
+          this.callOllama(message, undefined, undefined, request),
           perProviderTimeoutMs,
           `Ollama (${this.ollamaModel}) ${taskLabel} structured generation`,
         );
@@ -2290,12 +2299,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (this.openaiClient) {
       providers.push({
         name: `OpenAI (${OPENAI_MODEL})`,
-        execute: () => this.generateWithOpenai(message, undefined, undefined, undefined, {
-          maxOutputTokens,
-          timeoutMs: perProviderTimeoutMs,
-          dataScopes: options.dataScopes,
-          abortSignal: options.abortSignal,
-        }),
+        execute: () => this.generateWithOpenai(message, undefined, undefined, undefined, request),
       });
     }
 
@@ -2304,12 +2308,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (this.claudeClient) {
       providers.push({
         name: `Claude (${CLAUDE_MODEL})`,
-        execute: () => this.generateWithClaude(message, undefined, undefined, undefined, {
-          maxOutputTokens,
-          timeoutMs: perProviderTimeoutMs,
-          dataScopes: options.dataScopes,
-          abortSignal: options.abortSignal,
-        }),
+        execute: () => this.generateWithClaude(message, undefined, undefined, undefined, request),
       });
     }
 
@@ -2322,6 +2321,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           // Call the API directly with the Pro model instead of touching shared state
           await this.rateLimiters.gemini.acquire(options.abortSignal);
           const response = await this.withRetry(async () => {
+            assertCanSend(options);
             // @ts-ignore
             const res = await this.client!.models.generateContent({
               model: GEMINI_PRO_MODEL,
@@ -2345,6 +2345,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           this.assertOutboundScopes('gemini', message, undefined, options.dataScopes ?? []);
           await this.rateLimiters.gemini.acquire(options.abortSignal);
           const response = await this.withRetry(async () => {
+            assertCanSend(options);
             // @ts-ignore
             const res = await this.client!.models.generateContent({
               model: GEMINI_FLASH_MODEL,
@@ -2367,11 +2368,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       providers.push({
         name: DOUBAO_STRUCTURED_PROVIDER_LABEL,
         execute: () => this.generateWithDoubao(message, undefined, undefined, DOUBAO_STRUCTURED_MODEL, {
-          structuredOutput: true,
-          maxOutputTokens,
-          timeoutMs: perProviderTimeoutMs,
-          dataScopes: options.dataScopes,
-          abortSignal: options.abortSignal,
+          ...request, structuredOutput: true,
         }),
       });
     }
@@ -2407,16 +2404,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           message,
           '',
           undefined,
-          { dataScopes: options.dataScopes, abortSignal: options.abortSignal }
+          dispatch
         )
       });
     } else if (!requireCloudProvider && this.activeCurlProvider) {
       providers.push({
         name: `cURL Provider (${this.activeCurlProvider.name})`,
-        execute: () => this.chatWithCurl(message, undefined, undefined, {
-          abortSignal: options.abortSignal,
-          dataScopes: options.dataScopes,
-        })
+        execute: () => this.chatWithCurl(message, undefined, undefined, dispatch)
       });
     }
 
@@ -2430,11 +2424,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       providers.push({
         name: 'QCLOUD API',
         execute: () => this.generateWithNatively(message, undefined, undefined, {
-          maxOutputTokens,
-          timeoutMs: perProviderTimeoutMs,
-          requestId: options.requestId,
-          abortSignal: options.abortSignal,
-          dataScopes: options.dataScopes,
+          ...request, requestId: options.requestId,
           qcloudRequestClass: options.qcloudRequestClass,
         })
       });
@@ -2461,7 +2451,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
 
       for (const provider of providers) {
-        options.abortSignal?.throwIfAborted();
+        assertCanSend(options);
         try {
           console.log(`[LLMHelper] 🧠 Structured generation: trying ${provider.name}...`);
           const startedAt = Date.now();
@@ -2470,7 +2460,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
             perProviderTimeoutMs,
             `${provider.name} ${taskLabel} structured generation`,
           );
-          options.abortSignal?.throwIfAborted();
+          assertCanSend(options);
           console.log('[LLMHelper] Structured generation provider duration', {
             taskLabel,
             provider: provider.name,
@@ -2483,7 +2473,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           console.warn(`[LLMHelper] ⚠️ ${provider.name} returned empty response`);
           lastFailureByProvider.set(provider.name, 'empty response');
         } catch (error: any) {
-          options.abortSignal?.throwIfAborted();
+          assertCanSend(options);
           const rawReason = (error?.message ?? String(error)).toString();
           const reason = requireCloudProvider
             ? (/timeout|timed out/i.test(rawReason) ? 'provider_timeout' : 'provider_request_failed')
@@ -2744,12 +2734,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
 
       const requestBody = JSON.stringify(body);
+      assertCanSend(_options);
       if (r2) r2.fetchAt = performance.now();
       const response = await llmFetch(endpointUrl, {
         method: 'POST',
         headers,
         body: requestBody,
         signal: qcloudAbortController.signal,
+        ...(_options.qcloudRequestClass === 'realtime_reply' ? { redirect: 'error' as const } : {}),
       });
       let firstByteAt = performance.now();
       if (r2) {
@@ -2973,6 +2965,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // 5. Execute
+    assertCanSend(options);
     try {
       const response = await axios({
         method: curlConfig.method || 'POST',
@@ -3050,7 +3043,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // CACHE BOUNDARY: system blocks are static; dynamic content lives in `messages` only.
         ...(systemPrompt ? { system: this.buildClaudeSystemBlocks(systemPrompt, model) } : {}),
         messages: [{ role: "user", content }],
-      }, sdkRequestOptions({ abortSignal: options.abortSignal, qcloudRequestClass: options.qcloudRequestClass }));
+      }, sdkRequestOptions({ canSend: options.canSend, abortSignal: options.abortSignal, qcloudRequestClass: options.qcloudRequestClass }));
       return await stream.finalMessage();
     };
     const response = await this.withTimeout(
@@ -3134,6 +3127,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     // 5. Execute Fetch (30s default timeout — same as RestSTT uploads)
+    assertCanSend(options);
     const customAbort = new AbortController();
     const abortFromCaller = () => {
       customAbort.abort(options.abortSignal?.reason ?? new Error('Custom Provider request aborted'));
@@ -4012,6 +4006,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       ? `CONTEXT:\n${cloudCombinedContext}\n\nUSER QUESTION:\n${message}`
       : message;
 
+    if (chatPromptOptions) assertCanSend(chatPromptOptions);
+
     // 1. Ollama Streaming
     if (this.useOllama) {
       yield* this.streamWithOllama(message, combinedContext || undefined, finalSystemPrompt, imagePaths);
@@ -4019,13 +4015,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
 
     if (this.isCodexCliModel(this.currentModelId) && this.codexCliConfig.enabled) {
-      yield* this.streamWithCodexCli(userContent, finalSystemPrompt, imagePaths);
+      yield* this.streamWithCodexCli(userContent, finalSystemPrompt, imagePaths, chatPromptOptions?.abortSignal);
       return;
     }
 
     // 2a. CustomProvider (switchToCustom path) — full SSE-capable streaming
     if (this.customProvider) {
-      yield* this.streamWithCustom(message, context, imagePaths, finalSystemPrompt);
+      yield* this.streamWithCustom(message, context, imagePaths, finalSystemPrompt, chatPromptOptions);
       return;
     }
 
@@ -4037,7 +4033,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         finalSystemPrompt,
         message,
         context || "",
-        imagePaths?.[0]
+        imagePaths?.[0],
+        chatPromptOptions,
       );
       yield response;
       return;
@@ -4050,9 +4047,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const openAiSystem = buildProviderSystemPrompt(OPENAI_SYSTEM_PROMPT);
       const finalOpenAiSystem = this.injectLanguageInstruction(openAiSystem);
       if (isMultimodal && imagePaths) {
-        yield* this.streamWithOpenaiMultimodal(userContent, imagePaths, finalOpenAiSystem);
+        yield* this.streamWithOpenaiMultimodal(userContent, imagePaths, finalOpenAiSystem, undefined, chatPromptOptions);
       } else {
-        yield* this.streamWithOpenai(userContent, finalOpenAiSystem);
+        yield* this.streamWithOpenai(userContent, finalOpenAiSystem, undefined, chatPromptOptions);
       }
       return;
     }
@@ -4062,9 +4059,9 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const claudeSystem = buildProviderSystemPrompt(CLAUDE_SYSTEM_PROMPT);
       const finalClaudeSystem = this.injectLanguageInstruction(claudeSystem);
       if (isMultimodal && imagePaths) {
-        yield* this.streamWithClaudeMultimodal(userContent, imagePaths, finalClaudeSystem);
+        yield* this.streamWithClaudeMultimodal(userContent, imagePaths, finalClaudeSystem, undefined, chatPromptOptions);
       } else {
-        yield* this.streamWithClaude(userContent, finalClaudeSystem);
+        yield* this.streamWithClaude(userContent, finalClaudeSystem, undefined, chatPromptOptions);
       }
       return;
     }
@@ -4075,14 +4072,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         // Route multimodal to Groq Llama 4 Scout (vision-capable)
         const groqSystem = buildProviderSystemPrompt(OPENAI_SYSTEM_PROMPT);
         const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
-        yield* this.streamWithGroqMultimodal(userContent, imagePaths, finalGroqSystem);
+        yield* this.streamWithGroqMultimodal(userContent, imagePaths, finalGroqSystem, chatPromptOptions);
         return;
       }
       // Text-only Groq
       const groqSystem = buildProviderSystemPrompt(GROQ_SYSTEM_PROMPT);
       const finalGroqSystem = this.injectLanguageInstruction(groqSystem);
       // CACHE: pass system separately so Groq prefix-cache hits across turns.
-      yield* this.streamWithGroq(userContent, this.currentModelId, finalGroqSystem);
+      yield* this.streamWithGroq(userContent, this.currentModelId, finalGroqSystem, chatPromptOptions);
       return;
     }
 
@@ -4090,7 +4087,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (this.isDoubaoModel(this.currentModelId) && this.doubaoClient) {
       const doubaoSystem = buildProviderSystemPrompt(OPENAI_SYSTEM_PROMPT);
       const finalDoubaoSystem = this.injectLanguageInstruction(doubaoSystem);
-      yield* this.streamWithDoubao(userContent, finalDoubaoSystem, imagePaths);
+      yield* this.streamWithDoubao(userContent, finalDoubaoSystem, imagePaths, undefined, chatPromptOptions);
       return;
     }
 
@@ -4111,6 +4108,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         idleTimeoutMs: chatPromptOptions?.idleTimeoutMs,
         totalTimeoutMs: qcloudChatTimeoutMs,
         abortSignal: chatPromptOptions?.abortSignal,
+        canSend: chatPromptOptions?.canSend,
         qcloudRequestClass: chatPromptOptions?.qcloudRequestClass,
       });
       return;
@@ -4123,12 +4121,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       // `userContent` is not the case — userContent is dynamic — so the system
       // instruction channel is the cacheable surface for Gemini.
       if (this.isGeminiModel(this.currentModelId)) {
-        yield* this.streamWithGeminiModel(userContent, this.currentModelId, imagePaths, finalSystemPrompt);
+        yield* this.streamWithGeminiModel(userContent, this.currentModelId, imagePaths, finalSystemPrompt, chatPromptOptions);
         return;
       }
 
       // Race strategy (default)
-      yield* this.streamWithGeminiParallelRace(userContent, imagePaths, finalSystemPrompt);
+      yield* this.streamWithGeminiParallelRace(userContent, imagePaths, finalSystemPrompt, chatPromptOptions);
       return;
     }
 
@@ -4144,6 +4142,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           requestId: chatPromptOptions?.requestId,
           requestSource: chatPromptOptions?.requestSource,
           abortSignal: chatPromptOptions?.abortSignal,
+          canSend: chatPromptOptions?.canSend,
           qcloudRequestClass: chatPromptOptions?.qcloudRequestClass,
         });
         return;
@@ -4270,6 +4269,8 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       const limiterStartedAt = Date.now();
       await this.rateLimiters.qcloud.acquire(controller.signal);
       limiterWaitMs = Date.now() - limiterStartedAt;
+      controller.signal.throwIfAborted();
+      assertCanSend(options);
       firstTokenTimer = setTimeout(() => abortWith('QCLOUD API first token timeout'), firstTokenTimeoutMs);
       connectTimer = setTimeout(() => abortWith('QCLOUD API connect timeout'), 10_000);
       response = await llmFetch(QCLOUD_CHAT_COMPLETIONS_ENDPOINT, {
@@ -4412,12 +4413,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * `userMessage`) so Groq's prefix cache hits across turns. See generateWithGroq
    * for the full rationale. The single-arg form is retained for legacy callers.
    */
-  private async * streamWithGroq(userMessage: string, modelId: string = GROQ_MODEL, systemPrompt?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithGroq(userMessage: string, modelId: string = GROQ_MODEL, systemPrompt?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.groqClient) throw new Error("Groq client not initialized");
     this.assertOutboundScopes('groq', userMessage);
 
-    await this.rateLimiters.groq.acquire();
+    await this.rateLimiters.groq.acquire(options.abortSignal);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -4432,7 +4433,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       stream: true,
       temperature: 0.4,
       max_tokens: 8192,
-    });
+    }, sdkRequestOptions(options));
 
     for await (const chunk of stream) {
       const content = chunk.choices[0]?.delta?.content;
@@ -4445,12 +4446,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   /**
    * Stream multimodal (image + text) response from Groq using Llama 4 Scout as a last resort
    */
-  private async * streamWithGroqMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithGroqMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.groqClient) throw new Error("Groq client not initialized");
     this.assertOutboundScopes('groq', userMessage, imagePaths);
 
-    await this.rateLimiters.groq.acquire();
+    await this.rateLimiters.groq.acquire(options.abortSignal);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -4475,7 +4476,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       temperature: 1,
       top_p: 1,
       stop: null
-    });
+    }, sdkRequestOptions(options));
 
     for await (const chunk of stream) {
       const content = chunk.choices[0]?.delta?.content;
@@ -4494,12 +4495,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * the cache hits naturally. Do NOT inline per-request data into the system
    * string above the static body, or the cache prefix will be invalidated.
    */
-  private async * streamWithOpenai(userMessage: string, systemPrompt?: string, modelId?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithOpenai(userMessage: string, systemPrompt?: string, modelId?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.openaiClient) throw new Error("OpenAI client not initialized");
     this.assertOutboundScopes('openai', userMessage);
 
-    await this.rateLimiters.openai.acquire();
+    await this.rateLimiters.openai.acquire(options.abortSignal);
 
     // Use explicit override, then currentModelId if it's an OpenAI model, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
@@ -4517,7 +4518,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       stream: true,
       max_completion_tokens: this.clampOpenAiCompatMaxCompletionTokens(model),
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
-    });
+    }, sdkRequestOptions(options));
 
     for await (const chunk of stream) {
       const content = chunk.choices[0]?.delta?.content;
@@ -4530,12 +4531,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   /**
    * Stream response from Claude with proper system/user message separation
    */
-  private async * streamWithClaude(userMessage: string, systemPrompt?: string, modelId?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithClaude(userMessage: string, systemPrompt?: string, modelId?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.claudeClient) throw new Error("Claude client not initialized");
     this.assertOutboundScopes('claude', userMessage);
 
-    await this.rateLimiters.claude.acquire();
+    await this.rateLimiters.claude.acquire(options.abortSignal);
 
     // Use explicit override, then currentModelId if it's a Claude model, else baseline constant
     const model = modelId || (this.isClaudeModel(this.currentModelId) ? this.currentModelId : CLAUDE_MODEL);
@@ -4546,7 +4547,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       // CACHE BOUNDARY: system blocks are static; dynamic content lives in `messages` only.
       ...(systemPrompt ? { system: this.buildClaudeSystemBlocks(systemPrompt, model) } : {}),
       messages: [{ role: "user", content: userMessage }],
-    });
+    }, sdkRequestOptions(options));
 
     for await (const event of stream) {
       if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
@@ -4558,12 +4559,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   /**
    * Stream multimodal (image + text) response from OpenAI with system/user separation
    */
-  private async * streamWithOpenaiMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string, modelId?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithOpenaiMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string, modelId?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.openaiClient) throw new Error("OpenAI client not initialized");
     this.assertOutboundScopes('openai', userMessage, imagePaths);
 
-    await this.rateLimiters.openai.acquire();
+    await this.rateLimiters.openai.acquire(options.abortSignal);
 
     // Use explicit override, then currentModelId if it's an OpenAI model, else baseline constant
     const model = modelId || (this.isOpenAiModel(this.currentModelId) ? this.currentModelId : OPENAI_MODEL);
@@ -4589,7 +4590,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       stream: true,
       max_completion_tokens: this.clampOpenAiCompatMaxCompletionTokens(model),
       ...(cacheKey ? { prompt_cache_key: cacheKey } : {}),
-    });
+    }, sdkRequestOptions(options));
 
     for await (const chunk of stream) {
       const content = chunk.choices[0]?.delta?.content;
@@ -4602,12 +4603,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   /**
    * Stream multimodal (image + text) response from Claude with system/user separation
    */
-  private async * streamWithClaudeMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string, modelId?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithClaudeMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string, modelId?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.claudeClient) throw new Error("Claude client not initialized");
     this.assertOutboundScopes('claude', userMessage, imagePaths);
 
-    await this.rateLimiters.claude.acquire();
+    await this.rateLimiters.claude.acquire(options.abortSignal);
 
     // Use explicit override, then currentModelId if it's a Claude model, else baseline constant
     const model = modelId || (this.isClaudeModel(this.currentModelId) ? this.currentModelId : CLAUDE_MODEL);
@@ -4639,7 +4640,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           { type: "text", text: userMessage }
         ]
       }],
-    });
+    }, sdkRequestOptions(options));
 
     for await (const event of stream) {
       if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
@@ -4665,12 +4666,12 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    *    haven't migrated. Static content leads that string so implicit caching
    *    still applies.
    */
-  private async * streamWithGeminiModel(fullMessage: string, model: string, imagePaths?: string[], systemInstruction?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithGeminiModel(fullMessage: string, model: string, imagePaths?: string[], systemInstruction?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (this.isLocalOnlyMode) throw new Error("Cloud providers disabled in local-only mode");
     if (!this.client) throw new Error("Gemini client not initialized");
     this.assertOutboundScopes('gemini', fullMessage, imagePaths);
 
-    await this.rateLimiters.gemini.acquire();
+    await this.rateLimiters.gemini.acquire(options.abortSignal);
 
     const contents: any[] = [{ text: fullMessage }];
     if (imagePaths?.length) {
@@ -4689,6 +4690,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     // CACHE BOUNDARY: static system content lives in `config.cachedContent`
     // (or `config.systemInstruction` on fallback); dynamic content stays in `contents`.
+    assertCanSend(options);
     const cacheName = systemInstruction
       ? await this.geminiPromptCache.getOrCreate(this.client, model, systemInstruction)
       : null;
@@ -4696,6 +4698,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     const buildConfig = (useCacheName: string | null) => ({
       maxOutputTokens: MAX_OUTPUT_TOKENS,
       temperature: 0.4,
+      abortSignal: options.abortSignal,
       ...(useCacheName
         ? { cachedContent: useCacheName }
         : systemInstruction
@@ -4705,6 +4708,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     let streamResult: any;
     try {
+      assertCanSend(options);
       streamResult = await this.client.models.generateContentStream({
         model,
         contents,
@@ -4717,6 +4721,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       if (cacheName && /cached?[\s_]?content|not\s*found|expired/i.test(msg)) {
         console.warn(`[LLMHelper] Gemini cachedContent ${cacheName} stale (${msg}); retrying with systemInstruction`);
         this.geminiPromptCache.invalidate(cacheName);
+        assertCanSend(options);
         streamResult = await this.client.models.generateContentStream({
           model,
           contents,
@@ -4750,7 +4755,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Optional `systemInstruction` is forwarded to both racers so the static
    * system prompt is separated from `fullMessage` (cache-friendly).
    */
-  private async * streamWithGeminiParallelRace(fullMessage: string, imagePaths?: string[], systemInstruction?: string): AsyncGenerator<string, void, unknown> {
+  private async * streamWithGeminiParallelRace(fullMessage: string, imagePaths?: string[], systemInstruction?: string, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (!this.client) throw new Error("Gemini client not initialized");
 
     // BUG-1 fix: use a shared AbortController so the winning model cancels the loser.
@@ -4761,9 +4766,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     // for the result — the HTTP connection is released when the SDK call eventually settles.
     // Timing reference: Flash ≤15s (≤30s with images), Pro ≤30s.
     const raceController = new AbortController();
+    const signal = options.abortSignal ? AbortSignal.any([raceController.signal, options.abortSignal]) : raceController.signal;
 
     const race = async (model: string): Promise<string> => {
-      const result = await this.collectStreamResponse(fullMessage, model, imagePaths, raceController.signal, systemInstruction);
+      const result = await this.collectStreamResponse(fullMessage, model, imagePaths, signal, systemInstruction, options.canSend);
       // This model won — signal the other to stop waiting for its result.
       raceController.abort(new Error(`${model} won the race`));
       return result;
@@ -4794,7 +4800,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
    * Accepts an AbortSignal so the losing model can be cancelled by the winner.
    * Timing reference: Flash 10-15s (up to 30s with images), Pro up to 30s.
    */
-  private async collectStreamResponse(fullMessage: string, model: string, imagePaths?: string[], signal?: AbortSignal, systemInstruction?: string): Promise<string> {
+  private async collectStreamResponse(fullMessage: string, model: string, imagePaths?: string[], signal?: AbortSignal, systemInstruction?: string, canSend?: () => boolean): Promise<string> {
     if (!this.client) throw new Error("Gemini client not initialized");
     this.assertOutboundScopes('gemini', fullMessage, imagePaths);
 
@@ -4842,6 +4848,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     });
 
     const runOnce = async (useCacheName: string | null): Promise<any> => {
+      assertCanSend({abortSignal: signal, canSend});
       const apiCall = callWithConfig(useCacheName);
       if (signal) {
         const abortPromise = new Promise<never>((_, reject) => {
@@ -4975,7 +4982,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   }
 
   // --- CUSTOM PROVIDER STREAMING ---
-  private async * streamWithCustom(message: string, context?: string, imagePaths?: string[], systemPrompt: string = UNIVERSAL_SYSTEM_PROMPT): AsyncGenerator<string, void, unknown> {
+  private async * streamWithCustom(message: string, context?: string, imagePaths?: string[], systemPrompt: string = UNIVERSAL_SYSTEM_PROMPT, options: ProviderRequestOptions = {}): AsyncGenerator<string, void, unknown> {
     if (!this.customProvider) return;
     // We reuse the executeCustomProvider logic but we need it to stream.
     // If the user provided a curl command, it might support streaming (SSE) or not.
@@ -5021,6 +5028,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       body = injectImageIntoMessages(body, base64Image, imagePaths[0]);
     }
 
+    assertCanSend(options);
     const streamAbort = new AbortController();
     const streamTimeout = setTimeout(() => streamAbort.abort(), 30_000);
     try {
@@ -5028,7 +5036,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         method: requestConfig.method || 'POST',
         headers: headers,
         body: JSON.stringify(body),
-        signal: streamAbort.signal,
+        signal: options.abortSignal ? AbortSignal.any([streamAbort.signal, options.abortSignal]) : streamAbort.signal,
       });
       clearTimeout(streamTimeout);
 

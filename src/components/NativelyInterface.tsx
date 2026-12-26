@@ -2011,6 +2011,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         const rollingItems: NativeAudioTranscriptPayload[] = [];
 
         for (const transcript of batch.items) {
+          if (transcript.removed) {
+            rollingItems.push(transcript);
+            continue;
+          }
           showSenseVoiceEmotion(transcript);
 
           // When Answer button is active, capture USER transcripts for voice input
@@ -2060,13 +2064,19 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         if (rollingItems.length > 0) {
           setRollingSegments(previous => rollingItems.reduce((items, transcript) => {
             const id = transcript.canonicalSegmentId ?? transcript.segmentId;
+            if (transcript.removed) return items.filter(item => item.segmentId !== id);
             const normalized = { ...transcript, segmentId: id,
               text: transcript.canonicalText ?? transcript.text,
               rawSegmentIds: transcript.canonicalRawSegmentIds ?? transcript.rawSegmentIds };
             const retained = items.filter(item =>
-              item.final ? !id || item.segmentId !== id : item.speaker !== transcript.speaker,
+              item.final || item.speaker !== transcript.speaker,
             );
             if (!transcript.final && !transcript.text.trim()) return retained;
+            const existing = id && transcript.final ? retained.findIndex(item => item.segmentId === id) : -1;
+            if (existing >= 0) {
+              retained[existing] = normalized;
+              return retained;
+            }
             return [...retained, normalized].slice(-120);
           }, previous));
         }

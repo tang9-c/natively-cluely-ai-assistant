@@ -6,13 +6,15 @@ import fs from 'node:fs';
 import {loadReplyModule} from './helpers/realtimeReplyRuntime.mjs';
 
 test('ack rejects foreign windows, stale meetings, hidden windows and replay', async()=>{
-  let count=0,visible=true;
+  let count=0,visible=true,active=false;
   const overlay={webContents:{},isDestroyed:()=>false,isVisible:()=>visible,isMinimized:()=>false};
-  const appState={getWindowHelper:()=>({getOverlayWindow:()=>overlay}),
+  const appState={getWindowHelper:()=>({getOverlayWindow:()=>overlay}),getIsMeetingActive:()=>active,
     getIntelligenceManager:()=>({ackRealtimeReply:key=>key.sessionGeneration==='current' && count++===0})};
   const ack=ipcHandler('ack-realtime-reply',{appState});
   const event={sender:overlay.webContents};
   const key={sessionGeneration:'current',version:1,triggerId:'t'};
+  assert.equal(await ack(event,key),false);
+  active=true;
   assert.equal(await ack({sender:{}},key),false);
   visible=false;assert.equal(await ack(event,key),false);visible=true;
   assert.equal(await ack(event,{...key,sessionGeneration:'old'}),false);
@@ -100,7 +102,7 @@ test('R2 forbids countdown and binds a single manual claim to the currently acce
 
 test('a meeting cannot opt back in after fallback and never-persist acknowledgements stay ephemeral',()=>{
   const e=automationEngine();
-  assert.equal(e.ackRealtimeReply({},false),true);
+  assert.equal(e.ackRealtimeReply({sessionGeneration:1},()=>false),true);
   e.beginMeetingAutomation();
   e.setRealtimeReplyEnabled(false);
   e.setRealtimeReplyEnabled(true);
@@ -109,7 +111,7 @@ test('a meeting cannot opt back in after fallback and never-persist acknowledgem
 
 test('dynamic IPC rejects stale manual acceptance before preparation and again before generation',async()=>{
   let prepared=0,started=0,canStart=false;
-  const manager={beginDynamicActionGeneration:()=>canStart?()=>false:null,reserveWhatShouldISayRequest(){},runWhatShouldISay(){started++}};
+  const manager={getSessionGeneration:()=>1,beginDynamicActionGeneration:()=>canStart?()=>false:null,reserveWhatShouldISayRequest(){},runWhatShouldISay(){started++}};
   const generate=ipcHandler('generate-what-to-say',{
     sanitizeGenerateWhatToSayOptions:x=>x,sanitizeModeEvent:x=>x,
     SettingsManager:{getInstance:()=>({get:()=>({})})},crypto:{randomBytes:()=>''},

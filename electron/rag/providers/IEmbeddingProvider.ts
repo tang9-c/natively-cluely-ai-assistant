@@ -1,5 +1,7 @@
 /** Optional hints passed to embed calls. Providers that don't support a hint ignore it. */
 export interface EmbedOptions {
+  /** Recheck the current scope before retrying a request after an await. */
+  assertAllowed?: () => void;
   /** Document title (for asymmetric models that format `title: {title} | text: {content}`). */
   title?: string;
   /** Task hint for query embedding on models that bake the task into the prompt. */

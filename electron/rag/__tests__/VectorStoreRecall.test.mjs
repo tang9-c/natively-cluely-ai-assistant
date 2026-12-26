@@ -111,3 +111,71 @@ test('cosine scores, cutoff and ranking agree for legacy vec0, missing indices a
   db.pragma('reverse_unordered_selects = ON');
   await check();
 });
+
+test('the last chunk and first summary use full cosine precision before truncation', async t => {
+  const { db, store, paths } = setup(t);
+  const query = new Float32Array(384);
+  query[0] = 1;
+  // sqlite-vec rounds both distances to 0.75. Only the larger id clears 0.25.
+  for (let id = 1; id <= 17; id++) {
+    const vector = query.slice();
+    if (id === 1) vector[1] = 3.872983455657959;
+    if (id === 2) vector[1] = 3.87298321723938;
+    const blob = Buffer.from(vector.buffer);
+    db.prepare("INSERT INTO meetings(id,embedding_space) VALUES(?,'active')").run('m'+id);
+    db.prepare('INSERT INTO chunks(id,meeting_id,cleaned_text,embedding) VALUES(?,?,?,?)').run(id,'m'+id,'chunk',blob);
+    if (id <= 2) db.prepare('INSERT INTO chunk_summaries VALUES(?,?,?,?)').run(id,'m'+id,'summary',blob);
+  }
+  for (const native of [true, false]) {
+    store.useNativeVec = native;
+    const chunks = await store.searchSimilar([...query], { spaceKey: 'active', limit: 16 });
+    const summaries = await store.searchSummaries([...query], 1, 'active');
+    assert.deepEqual([chunks.length, chunks.at(-1)?.id, summaries[0]?.meetingId], [16, 2, 'm2']);
+    assert.equal(chunks.at(-1).similarity, summaries[0].similarity);
+  }
+  assert.deepEqual(paths, ['nativeVecSearch','nativeVecSearchSummaries','searchChunks','searchSummaries']);
+});
+
+test('nearly parallel vectors remain ordered even when native float32 distances reverse', async t => {
+  const { db, store } = setup(t);
+  const query = Array(384).fill(1);
+  for (const [id, x] of [[1, 1.00002], [2, 1.00003]]) {
+    const vector = Float32Array.from(query);
+    vector[0] = x;
+    db.prepare("INSERT INTO meetings(id,embedding_space) VALUES(?,'active')").run('m'+id);
+    db.prepare('INSERT INTO chunk_summaries VALUES(?,?,?,?)').run(id,'m'+id,'summary',Buffer.from(vector.buffer));
+  }
+  assert.equal((await store.searchSummaries(query, 1, 'active'))[0].meetingId, 'm1');
+});
+
+test('a zero query breaks all ties by id without scoring the whole corpus', async t => {
+  const { db, store, query } = setup(t);
+  db.exec(`
+    INSERT INTO meetings(id,embedding_space) VALUES('m','active'),('other','foreign');
+    INSERT INTO chunks(id,meeting_id,cleaned_text,embedding) VALUES
+      (1,'other','foreign',zeroblob(3072)), (2,'m','wrong dimensions',zeroblob(1536)),
+      (3,'m','first',zeroblob(3072)), (4,'m','last',zeroblob(3072));
+  `);
+  let comparisons = 0;
+  db.function('vec_distance_cosine', (_a, _b) => { comparisons++; return null; });
+  const options = { spaceKey: 'active', minSimilarity: 0, limit: 1 };
+  const chunks = await store.searchSimilar(query.fill(0), options);
+  assert.deepEqual(chunks.map(row => [row.id, row.similarity]), [[3, 0]]);
+  assert.equal(comparisons, 0);
+});
+
+test('finite non-unit vectors survive float32 norm overflow and underflow', async t => {
+  const { db, store } = setup(t);
+  for (const [id, x, y] of [[1, 1e20, 0], [2, 1, 1], [3, 1e-25, 2e-25]]) {
+    const vector = new Float32Array(384);
+    vector.set([x,y]);
+    db.prepare("INSERT INTO meetings(id,embedding_space) VALUES(?,'active')").run('m'+id);
+    db.prepare('INSERT INTO chunk_summaries VALUES(?,?,?,?)').run(id,'m'+id,'summary',Buffer.from(vector.buffer));
+  }
+  for (const scale of [1, 1e20, 1e-25]) {
+    const query = Array(384).fill(0);
+    query[0] = scale;
+    const [top] = await store.searchSummaries(query, 1, 'active');
+    assert.deepEqual([top.meetingId, top.similarity], ['m1', 1]);
+  }
+});

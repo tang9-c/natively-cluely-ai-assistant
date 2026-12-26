@@ -453,14 +453,15 @@ test('a valid silent decision produces no display or retry',async t=>{
 test('only unambiguous dismissals suppress generation, never a new question or request',async t=>{
   const {engine,requests,tick}=fixture(t);
   t.after(()=>engine.stop());
-  for(const text of ['找到了。','我看到了。','我已经找到了，不用再查了。','撤回刚才的请求。']){
+  for(const text of ['找到了。','我看到了。','我已经找到了，不用再查了。','报告上写着，我们已经找到了。','撤回刚才的请求。']){
     engine.onFinal(turn(text));
     await tick(350);
   }
   assert.equal(requests.length,0);
   for(const text of ['你们找到了几处问题？','你们排查后找到了什么原因？','你们找到了几处问题',
     '撤回刚才的请求后请确认新的交付日期。','撤回上一条并告诉我交货时间。','撤回上一条请确认新时间。',
-    '撤回上一条改为确认新的截止日期。','撤回刚才的请求还需要什么材料']){
+    '撤回上一条改为确认新的截止日期。','撤回刚才的请求还需要什么材料',
+    '请确认本周能否交货，上一题不用回答了。','请报价，上一题跳过。','请确认到货时间。上一个问题不必回应。']){
     const before=requests.length;
     engine.onFinal(turn(text));
     await tick(350);
@@ -523,6 +524,32 @@ test('an invalid vector retries once on another final and restores hybrid search
   assert.equal(requests.length,1);
   assert.deepEqual(paths,['hybrid']);
   assert.equal(calls,11);
+});
+
+test('same-time revisions keep their original position inside and outside the recent six turns',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const record=i=>({...turn('先前说明'+i,'h'+i),time:500,speaker:'me'});
+  for(let i=1;i<=8;i++)engine.onFinal(record(i));
+  for(const i of [1,3])engine.onFinal({...record(i),revision:2,historical:true,text:'订正'+i});
+  engine.onFinal(turn('门票多少钱？'));
+  await tick(350);
+  const data=JSON.parse(requests[0].prompt.split('\n').at(-1));
+  assert.deepEqual(Object.values(data.history).map(t=>t.text),['订正3','先前说明4','先前说明5','先前说明6','先前说明7','先前说明8']);
+});
+
+test('a tail merge after a history repair still includes all six preceding turns',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const record=i=>({...turn('先前说明'+i,'h'+i),time:500,speaker:'me'});
+  for(let i=1;i<=8;i++)engine.onFinal(record(i));
+  const question=turn('门票多少钱？','q');
+  engine.onFinal(question);
+  engine.onFinal({...record(1),revision:2,historical:true,text:'订正1'});
+  engine.onFinal({...question,revision:2,text:'门票多少钱？含餐吗？'});
+  await tick(350);
+  const data=JSON.parse(requests[0].prompt.split('\n').at(-1));
+  assert.deepEqual(Object.values(data.history).map(t=>t.text),[3,4,5,6,7,8].map(i=>'先前说明'+i));
 });
 
 test('consecutive source removals refill the six most recent valid turns',async t=>{

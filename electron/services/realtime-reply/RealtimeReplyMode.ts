@@ -3,7 +3,7 @@ import { readFileSync, watchFile, unwatchFile } from 'node:fs';
 import type { ModesManager } from '../ModesManager';
 import { MaterialRagRetriever } from '../knowledge/MaterialRagRetriever';
 import { chunkReferenceText } from '../knowledge/ReferenceTextChunker';
-import { materialConflict, type Source } from './RealtimeReplyPolicy';
+import { indexMaterial, indexedMaterialConflict, type Source } from './RealtimeReplyPolicy';
 
 // Main-process isolation fixture only. Neither renderer metadata nor document text can grant publication.
 type Grant = {
@@ -87,20 +87,32 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
     },
     materials: async (query: string, signal: AbortSignal): Promise<Source[]> => {
       if (!grant || signal.aborted) return [];
-      const sources = files().map(f => ({id:f.id,title:f.fileName,text:f.content,modeId,scope:'mode' as const}));
+      // Keep derived data scoped to this authorized read, including when the grant changes.
+      const sources = files().map(f => ({id:f.id,title:f.fileName,text:f.content,
+        chunks:chunkReferenceText(f.content),modeId,scope:'mode' as const}));
       if (!sources.length) return [];
       // No embedding pipeline: lexical retrieval cannot fall back to cloud embeddings.
       const {chunks} = await new MaterialRagRetriever(null).retrieve({
-        query, sources, filters:{modeId,scopes:['mode']}, format:'none', tokenBudget:2000,
+        query, sources, signal, filters:{modeId,scopes:['mode']}, format:'none', tokenBudget:2000,
       });
+      if (!chunks.length || signal.aborted) return [];
+      const selected = chunks.map(c => ({...c, material:indexMaterial(c.text)}));
       const results: Source[] = [];
+      let scanned = 0;
       for (const file of sources) {
-        const selected = chunks.filter(c => c.sourceId === file.id);
         // A corrected value need not match a query for the old value.
-        for (const [chunkIndex, text] of chunkReferenceText(file.text).entries()) {
-          const related = selected.some(c => c.chunkIndex === chunkIndex ||
-            (chunkIndex > c.chunkIndex && materialConflict(text, c.text))) ||
-            chunks.some(c => c.sourceId !== file.id && (materialConflict(text,c.text) || materialConflict(c.text,text)));
+        for (const [chunkIndex, text] of file.chunks.entries()) {
+          if (++scanned % 32 === 0) {
+            await new Promise<void>(resolve => setImmediate(resolve));
+            if (signal.aborted) return [];
+          }
+          let parsed: ReturnType<typeof indexMaterial> | undefined;
+          const related = selected.some(c => {
+            if (c.sourceId === file.id && chunkIndex <= c.chunkIndex) return chunkIndex === c.chunkIndex;
+            parsed ??= indexMaterial(text);
+            return indexedMaterialConflict(parsed,c.material) ||
+              (c.sourceId !== file.id && indexedMaterialConflict(c.material,parsed));
+          });
           if (related) results.push({kind:'reference_files',id:file.id,revision:grant.revision,chunkIndex,text});
         }
       }

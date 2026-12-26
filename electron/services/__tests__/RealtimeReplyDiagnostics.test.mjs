@@ -130,7 +130,7 @@ test('an expired ack reaching the main process before its timer is distinct from
 test('hidden overlay IPC attempts are diagnosed without exposing a card or accepting a receipt',async t=>{
   const {engine,rows,ask,respond,tick}=setup(t);
   const overlay={webContents:{},isVisible:()=>false,isMinimized:()=>false,isDestroyed:()=>false};
-  const appState={getWindowHelper:()=>({getOverlayWindow:()=>overlay}),getIntelligenceManager:()=>({
+  const appState={getIsMeetingActive:()=>true,getWindowHelper:()=>({getOverlayWindow:()=>overlay}),getIntelligenceManager:()=>({
     noteHiddenReply:(key,stage)=>engine.noteHiddenReply(key,stage),
     readRealtimeReply:()=>assert.fail('released hidden card'),ackRealtimeReply:()=>assert.fail('accepted hidden ack'),
   })};

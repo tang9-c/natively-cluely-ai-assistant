@@ -540,6 +540,7 @@ export class EmbeddingPipeline {
     }
 
     private assertEmbeddingScope(provider: IEmbeddingProvider): void {
+        if (this.disposed) throw new Error('Embedding pipeline disposed');
         if (!['local', 'ollama'].includes(provider.name)) assertProviderDataScopes('cloud_embeddings', ['embeddings'], this.pendingConfig?.providerDataScopes);
     }
 
@@ -627,33 +628,38 @@ export class EmbeddingPipeline {
     async getEmbedding(text: string): Promise<number[]> {
         await this.ensureInitialized();
         if (this.disposed) throw new Error('Embedding pipeline disposed');
+        this.assertEmbeddingScope(this.provider);
         return this.embedWithTimeout(this.provider, text, 'live-chunk');
     }
 
-    /**
-     * Batch-embed multiple document chunks in a single call. Providers that
-     * support a native batch endpoint (OpenAI, Gemini) will return all
-     * embeddings in one network round-trip; providers without a native batch
-     * implement `embedBatch` as Promise.all(map(embed)) so we still benefit
-     * from concurrency.
-     *
-     * Wraps the whole batch in a single EMBED_TIMEOUT_MS so a partial
-     * provider stall cannot dangle the caller indefinitely — same contract
-     * as getEmbedding().
-     */
     async getEmbeddings(texts: string[]): Promise<number[][]> {
         if (texts.length === 0) return [];
         this.embeddingBatchCalls += 1;
         await this.ensureInitialized();
         if (this.disposed) throw new Error('Embedding pipeline disposed');
         const provider = this.provider;
+        this.assertEmbeddingScope(provider);
+        // The local IPC worker serializes messages. Submit one small batch at a time
+        // so live queries can run between batches and each has its own deadline.
+        if (provider.name !== 'local') return this.embedBatchWithTimeout(provider, texts);
+        const vectors: number[][] = [];
+        const batchSize = 4;
+        for (let start = 0; start < texts.length; start += batchSize) {
+            const batch = await this.embedBatchWithTimeout(provider, texts.slice(start, start + batchSize));
+            if (this.provider !== provider) throw new Error('Embedding provider changed during indexing');
+            vectors.push(...batch);
+        }
+        return vectors;
+    }
+
+    private embedBatchWithTimeout(provider: IEmbeddingProvider, texts: string[]): Promise<number[][]> {
         return new Promise<number[][]>((resolve, reject) => {
             const timer = setTimeout(() => {
                 reject(new Error(
                     `[EmbeddingPipeline] embedBatch() timed out after ${EMBED_TIMEOUT_MS}ms for ${texts.length} chunks via ${provider.name}`
                 ));
             }, EMBED_TIMEOUT_MS);
-            provider.embedBatch(texts).then(
+            provider.embedBatch(texts, { assertAllowed: () => this.assertEmbeddingScope(provider) }).then(
                 (results) => { clearTimeout(timer); resolve(results); },
                 (err)     => { clearTimeout(timer); reject(err); }
             );
@@ -671,15 +677,17 @@ export class EmbeddingPipeline {
     async getEmbeddingForQuery(text: string): Promise<number[]> {
         await this.ensureInitialized();
         if (this.disposed) throw new Error('Embedding pipeline disposed');
+        const provider = this.provider;
+        this.assertEmbeddingScope(provider);
         // embedQuery() uses a query-specific prefix for asymmetric models (e.g. Nomic).
         // Wrap with a manual timeout since embedQuery is not covered by embedWithTimeout directly.
         return new Promise<number[]>((resolve, reject) => {
             const timer = setTimeout(() => {
                 reject(new Error(
-                    `[EmbeddingPipeline] embedQuery() timed out after ${EMBED_TIMEOUT_MS}ms for live-query via ${this.provider!.name}`
+                    `[EmbeddingPipeline] embedQuery() timed out after ${EMBED_TIMEOUT_MS}ms for live-query via ${provider.name}`
                 ));
             }, EMBED_TIMEOUT_MS);
-            this.provider!.embedQuery(text).then(
+            provider.embedQuery(text, { assertAllowed: () => this.assertEmbeddingScope(provider) }).then(
                 (result) => { clearTimeout(timer); resolve(result); },
                 (err)    => { clearTimeout(timer); reject(err); }
             );
@@ -741,7 +749,7 @@ export class EmbeddingPipeline {
                 ));
             }, EMBED_TIMEOUT_MS);
 
-            provider.embed(text).then(
+            provider.embed(text, { assertAllowed: () => this.assertEmbeddingScope(provider) }).then(
                 (result) => { clearTimeout(timer); resolve(result); },
                 (err)    => { clearTimeout(timer); reject(err); }
             );

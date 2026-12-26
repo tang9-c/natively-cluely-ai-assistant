@@ -359,6 +359,27 @@ test('explicit business source passes only the typed question to the shared serv
   assert.equal(calls.screenFactory, 0);
 });
 
+test('cancelled OCR cannot populate the next request’s screenshot cache', async () => {
+  const { prepareWhatToSayContext, WhatToSayContextPreparationService } = await loadHelper();
+  WhatToSayContextPreparationService.getInstance()._resetCachesForTest();
+  const controller = new AbortController();
+  let reads = 0;
+  const { input } = baseInput({
+    imagePaths: [fileURLToPath(import.meta.url)], userDataDir: __dirname, validateImagePath: () => ({ isValid: true }),
+    modeEvent: { productContract: { contextNeedDecision: decision({ screen: 'required' }) } },
+    screenSettings: { getScreenUnderstandingMode: () => 'vision_first', getTechnicalInterviewVisionFirst: () => false },
+    screenCredentials: {},
+    screenUnderstandingServiceFactory: () => ({
+      async understand() {
+        if (++reads === 1) controller.abort();
+        return { status: 'available', ocrText: reads === 1 ? 'old' : 'current' };
+      },
+    }),
+  });
+  await assert.rejects(prepareWhatToSayContext({ ...input, abortSignal: controller.signal }), { name: 'AbortError' });
+  assert.equal((await prepareWhatToSayContext(input)).screenContext?.ocrText, 'current');
+});
+
 test('screen readiness cache detects replacement at the same path', async t => {
   const fs = await import('node:fs/promises');
   const os = await import('node:os');

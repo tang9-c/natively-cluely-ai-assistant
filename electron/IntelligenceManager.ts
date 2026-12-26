@@ -184,8 +184,8 @@ export class IntelligenceManager extends EventEmitter {
         return this.engine.runAssistMode();
     }
 
-    reserveWhatShouldISayRequest(requestId?: string): void {
-        this.engine.reserveWhatShouldISayRequest(requestId);
+    reserveWhatShouldISayRequest(requestId?: string): AbortSignal {
+        return this.engine.reserveWhatShouldISayRequest(requestId);
     }
 
     async runWhatShouldISay(question?: string, confidence?: number, imagePaths?: string[], options?: Parameters<typeof this.engine.runWhatShouldISay>[3]): Promise<string | null> {
@@ -254,7 +254,7 @@ export class IntelligenceManager extends EventEmitter {
     }
 
     ackRealtimeReply(key: import('../shared/realtimeReply').ReplyKey): boolean {
-        return this.engine.ackRealtimeReply(key, this.canPersistMeeting());
+        return this.engine.ackRealtimeReply(key, () => this.canPersistMeeting());
     }
 
     async stopMeeting(): Promise<string | null> {

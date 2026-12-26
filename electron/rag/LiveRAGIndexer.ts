@@ -115,7 +115,9 @@ export class LiveRAGIndexer {
         const changed = applyLiveSpeakerIdentity(this.acceptedSegments, segment);
         applyLiveSpeakerIdentity(this.allSegments, segment);
         if (!changed && !this.identityRebuildPending) return;
-        this.rebuildLiveChunks(this.meetingId);
+        // A speaker correction must also remove previously stored labels immediately.
+        this.rebuildLiveChunks();
+        if (changed && this.processingPromise && this.chunkCounter) this.clearLiveChunks(this.meetingId);
     }
 
     reviseTranscript(id: string, replacement?: RawSegment): void {
@@ -125,26 +127,32 @@ export class LiveRAGIndexer {
             this.allSegments = this.acceptedSegments.slice();
             return;
         }
-        this.rebuildLiveChunks(this.meetingId);
+        this.rebuildLiveChunks();
     }
 
-    private rebuildLiveChunks(meetingId: string): void {
+    private rebuildLiveChunks(): void {
         const revision = ++this.identityRevision;
         this.identityRebuildPending = true;
         this.allSegments = this.acceptedSegments.slice();
-        this.chunkCounter = 0;
         this.indexedChunkCount = 0;
-        // Invalidate synchronously, before a concurrent query can consume stale text or labels.
-        this.vectorStore.deleteChunksForMeeting(meetingId);
-        if (!this.allSegments.length) {
-            this.identityRebuildPending = false;
-            return;
-        }
+        // Invalidate queries immediately. Only the latest revision rebuilds after the old writer exits.
         void (this.processingPromise ?? Promise.resolve()).then(() => {
-            if (revision === this.identityRevision) return this.tick(true);
+            if (revision === this.identityRevision && this.identityRebuildPending) return this.tick(true);
         }).catch(() => {
             // Remain unavailable until a later tick can rebuild; stale evidence must not be reused.
         });
+    }
+
+    private clearLiveChunks(meetingId: string, space?: string): Map<string, number[]> | undefined {
+        try {
+            const dimensions = space ? this.embeddingPipeline.getActiveDimensions() : undefined;
+            const previous = this.vectorStore.resetLiveChunks(meetingId, space, dimensions);
+            this.chunkCounter = 0;
+            return previous;
+        } catch {
+            this.discard();
+            console.warn('[LiveRAGIndexer] Cleanup failed, live indexing disabled for this meeting.');
+        }
     }
 
     getIdentityRevision(): number { return this.identityRevision; }
@@ -183,14 +191,18 @@ export class LiveRAGIndexer {
 
         if (!this.canWrite()) return false;
         const batchEnd = this.allSegments.length;
-        if (batchEnd === 0 || (!force && batchEnd < MIN_NEW_SEGMENTS)) return false;
+        if (!this.identityRebuildPending && (batchEnd === 0 || (!force && batchEnd < MIN_NEW_SEGMENTS))) return false;
 
         const meetingId = this.meetingId;
         const identityRevision = this.identityRevision;
         let batchProcessed = false;
 
         try {
-            if (this.identityRebuildPending) this.vectorStore.deleteChunksForMeeting(meetingId);
+            const rebuilding = this.identityRebuildPending && this.chunkCounter > 0;
+            const space = rebuilding && batchEnd > 0 && this.embeddingPipeline.isReady()
+                ? this.embeddingPipeline.getActiveSpaceKey() : undefined;
+            const previous = rebuilding ? this.clearLiveChunks(meetingId, space) : undefined;
+            if (rebuilding && !previous) return false;
             // 1. Snapshot the current prefix. Segments appended while awaiting
             // embeddings stay beyond batchEnd and are handled by the next tick.
             const newSegments = this.allSegments.slice(0, batchEnd);
@@ -231,7 +243,9 @@ export class LiveRAGIndexer {
                 for (let i = 0; i < chunkIds.length; i++) {
                     try {
                         if (this.disposed || identityRevision !== this.identityRevision || !this.canWrite()) return false;
-                        const embedding = await this.embeddingPipeline.getEmbedding(indexedChunks[i].text);
+                        const text = indexedChunks[i].text;
+                        const reused = space && space === this.embeddingPipeline.getActiveSpaceKey() ? previous?.get(text) : undefined;
+                        const embedding = reused ?? await this.embeddingPipeline.getEmbedding(text);
                         if (this.disposed || identityRevision !== this.identityRevision || !this.canWrite()) return false;
                         this.vectorStore.storeEmbedding(chunkIds[i], embedding);
                         embeddedCount++;

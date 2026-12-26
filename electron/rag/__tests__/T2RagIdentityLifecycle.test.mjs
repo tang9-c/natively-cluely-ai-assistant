@@ -28,6 +28,32 @@ function harness(){
 }
 const collect=async stream=>{const output=[];for await(const text of stream)output.push(text);return output.join('');};
 
+test('a live rebuild reuses unchanged chunks only within the same embedding space', async () => {
+  const h = harness();
+  const calls = [];
+  const a = { segmentId: 'a', speaker: 'user', text: '交付日期为周三。', timestamp: 1, speakerVerification: voice };
+  const b = { segmentId: 'b', speaker: 'interviewer', text: '请安排验收人员。', timestamp: 6000 };
+  h.pipeline.getEmbedding = async text => { calls.push(text); return text === b.text ? [1, 0] : [0, 1]; };
+  await h.indexer.start('fixture');
+  try {
+    h.manager.feedLiveTranscript([a, b]);
+    await h.indexer.tick(true);
+    assert.deepEqual(calls, [a.text, b.text]);
+    calls.length = 0;
+    h.manager.reviseLiveTranscript('a', { ...a, text: '交付日期为周五。' });
+    await tick();
+    assert.deepEqual(calls, ['交付日期为周五。']);
+    const rows = h.db.prepare('SELECT cleaned_text, embedding FROM chunks ORDER BY chunk_index').all();
+    assert.deepEqual(rows.map(row => [row.cleaned_text, row.embedding.readFloatLE(0)]),
+      [['交付日期为周五。', 0], ['请安排验收人员。', 1]]);
+    calls.length = 0;
+    h.pipeline.getActiveSpaceKey = () => 'different:2';
+    h.manager.reviseLiveTranscript('a', { ...a, text: '交付日期为周日。' });
+    await tick();
+    assert.deepEqual(calls, ['交付日期为周日。', b.text]);
+  } finally { await h.indexer.stop(); h.db.close(); }
+});
+
 for(const indexedBefore of [false,true]) test(`live correction ${indexedBefore?'after':'before'} tick replaces canonical and alias evidence`,async()=>{
   const h=harness();const session=new SessionTracker();
   const raw={segmentId:'a',speaker:'user',text:'我会提供虚构测试资料。',timestamp:1000,final:true,speakerVerification:voice};

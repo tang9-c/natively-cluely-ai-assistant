@@ -3,7 +3,7 @@
 //
 // Handles TWO search strategies:
 //   1. nativeVecSearch / nativeSummarySearch: opens its own read-only DB connection
-//      and calls sqlite-vec in the worker (avoids blocking the main thread's event loop).
+//      and ranks eligible rows in SQLite without transferring BLOBs through the main thread.
 //   2. searchChunks / searchSummaries: pure-JS cosine similarity on pre-fetched Float32 blobs.
 //
 // All responses are sent back as { type: 'result' | 'error', requestId, data? }.
@@ -142,32 +142,57 @@ function getDb(dbPath: string, extPath: string): Database.Database {
     } catch (e) {
         // Extension may already be loaded or unavailable; proceed anyway.
     }
+    db.function('query_cosine', { directOnly: true }, (query: Buffer, vector: Buffer) => {
+        const dim = query.byteLength / 4;
+        return cosineSimilarityF32(
+            new Float32Array(query.buffer, query.byteOffset, dim),
+            new Float32Array(vector.buffer, vector.byteOffset, dim), 0, dim,
+        );
+    });
     dbCache.set(dbPath, db);
     return db;
 }
 
-// Legacy vec0 tables rank by L2 and may be incomplete. Score eligible BLOBs with
-// native cosine before LIMIT so non-unit vectors and missing keys match the JS path.
+// sqlite-vec can tie or reverse close matches. Keep the whole cutoff band and
+// use the JS fallback's scorer before LIMIT. Extreme norms skip native scoring.
 function scopedNeighbors(db: Database.Database, message: NativeVecSearchChunksMessage | NativeVecSearchSummariesMessage) {
     const { dim, spaceKey, queryBlob, limit } = message;
     const chunks = message.type === 'nativeVecSearch';
     const table = chunks ? 'chunks' : 'chunk_summaries';
     const meetingId = chunks ? message.meetingId : undefined;
-    const rows = db.prepare(`
-        SELECT r.*, m.start_time AS meeting_start_time_ms, m.created_at AS meeting_created_at
-        FROM ${table} r JOIN meetings m ON m.id = r.meeting_id
-        WHERE m.embedding_space = ? AND length(r.embedding) = ?
-        ${meetingId ? 'AND r.meeting_id = ?' : ''}
-        ORDER BY COALESCE(vec_distance_cosine(r.embedding, ?), 1), r.id LIMIT ?
-    `).all(spaceKey, dim * 4, ...(meetingId ? [meetingId] : []), queryBlob, limit) as any[];
-
-    // sqlite-vec returns a float32 distance. Reuse the JS scorer on the finalists
-    // to avoid rounding an exact threshold match below the cutoff.
+    const source = `FROM ${table} r JOIN meetings m ON m.id = r.meeting_id`;
+    const scope = `WHERE m.embedding_space = @spaceKey AND length(r.embedding) = @bytes
+                   ${meetingId ? 'AND r.meeting_id = @meetingId' : ''}`;
+    const params = { spaceKey, bytes: dim * 4, meetingId, limit };
+    const columns = 'r.*, m.start_time AS meeting_start_time_ms, m.created_at AS meeting_created_at';
     const query = new Float32Array(queryBlob.buffer, queryBlob.byteOffset, dim);
-    return rows.map(row => {
-        const vector = new Float32Array(row.embedding.buffer, row.embedding.byteOffset, dim);
-        return { row, similarity: cosineSimilarityF32(query, vector, 0, dim) };
-    }).sort((a, b) => b.similarity - a.similarity || a.row.id - b.row.id);
+    const norm = Math.sqrt(query.reduce((sum, x) => sum + x * x, 0));
+    if (norm === 0) {
+        return db.prepare(`SELECT ${columns}, 0 AS similarity ${source} ${scope} ORDER BY r.id LIMIT @limit`)
+            .all(params) as any[];
+    }
+
+    // The squared norms must be normal finite float32 values. For both
+    // candidates allow four accumulated rounding errors per dimension.
+    const roundingBand = 2 * 4 * dim * 2 ** -24;
+    return db.prepare(`
+        WITH distances AS MATERIALIZED (
+            SELECT r.id, CASE
+                WHEN @norm BETWEEN @minNorm AND @maxNorm
+                 AND vec_distance_l2(r.embedding, zeroblob(@bytes)) BETWEEN @minNorm AND @maxNorm
+                THEN vec_distance_cosine(r.embedding, @query)
+                ELSE 1 - query_cosine(@query, r.embedding)
+            END AS distance
+            ${source} ${scope}
+        )
+        SELECT ${columns}, query_cosine(@query, r.embedding) AS similarity ${source}
+        WHERE r.id IN (
+            SELECT id FROM distances WHERE distance <= COALESCE(
+                (SELECT distance FROM distances ORDER BY distance LIMIT 1 OFFSET @limit - 1), 2
+            ) + @roundingBand
+        )
+        ORDER BY similarity DESC, r.id LIMIT @limit
+    `).all({ ...params, query: queryBlob, norm, minNorm: 2 ** -63, maxNorm: 2 ** 63, roundingBand }) as any[];
 }
 
 parentPort.on('message', (message: WorkerMessage) => {
@@ -260,7 +285,8 @@ parentPort.on('message', (message: WorkerMessage) => {
                 }
                 const db = getDb(dbPath, extPath);
                 const scored: any[] = [];
-                for (const { row: c, similarity } of scopedNeighbors(db, message)) {
+                for (const c of scopedNeighbors(db, message)) {
+                    const similarity = c.similarity;
                     if (similarity >= minSimilarity) {
                         scored.push({ id: c.id, meetingId: c.meeting_id, chunkIndex: c.chunk_index,
                             speaker: c.speaker, startMs: c.start_timestamp_ms, endMs: c.end_timestamp_ms,
@@ -283,8 +309,8 @@ parentPort.on('message', (message: WorkerMessage) => {
                     break;
                 }
                 const db = getDb(dbPath, extPath);
-                const results = scopedNeighbors(db, message).map(({ row, similarity }) => ({
-                    meetingId: row.meeting_id, summaryText: row.summary_text, similarity
+                const results = scopedNeighbors(db, message).map(row => ({
+                    meetingId: row.meeting_id, summaryText: row.summary_text, similarity: row.similarity
                 }));
                 parentPort!.postMessage({ type: 'result', requestId, data: results });
                 break;

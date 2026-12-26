@@ -379,6 +379,28 @@ export class VectorStore {
         return rows.map(r => this.rowToChunk(r));
     }
 
+    /** Snapshot matching vectors only for the duration of this live rebuild. */
+    resetLiveChunks(meetingId: string, space?: string, dimensions?: number): Map<string, number[]> {
+        return this.db.transaction(() => {
+            const previous = new Map<string, number[]>();
+            if (space && dimensions) {
+                const rows = this.db.prepare(`
+                    SELECT c.cleaned_text, c.embedding FROM chunks c JOIN meetings m ON m.id = c.meeting_id
+                    WHERE c.meeting_id = ? AND m.embedding_space = ? AND length(c.embedding) = ?
+                `).all(meetingId, space, dimensions * 4) as { cleaned_text: string; embedding: Buffer }[];
+                for (const row of rows) {
+                    previous.set(row.cleaned_text, Array.from({ length: dimensions }, (_, i) => row.embedding.readFloatLE(i * 4)));
+                }
+            }
+            this.deleteChunksForMeeting(meetingId);
+            if (this.db.prepare('SELECT 1 FROM chunks WHERE meeting_id = ? LIMIT 1').get(meetingId)) {
+                throw new Error('Live chunk cleanup incomplete');
+            }
+            this.db.prepare('UPDATE meetings SET embedding_provider = NULL, embedding_dimensions = NULL, embedding_space = NULL WHERE id = ?').run(meetingId);
+            return previous;
+        })();
+    }
+
     /**
      * Lexical candidate search used by hybrid retrieval.
      *

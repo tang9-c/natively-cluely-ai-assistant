@@ -505,16 +505,17 @@ ANSWER SHAPE: ${intentResult.answerShape}
             if (temporalContext?.hasRecentResponses && temporalContext.previousResponses.length > 0) packetScopes.push('profile_history');
             const { actionStillCurrent, ...chatOptions } = requestOptions ?? {};
             if (requestOptions?.abortSignal?.aborted || actionStillCurrent?.() === false) return;
+            const dispatchOptions = actionStillCurrent ? { ...chatOptions, canSend: actionStillCurrent } : chatOptions;
             const streamChatOptions = activeSkill
                 ? {
-                    ...chatOptions,
+                    ...dispatchOptions,
                     qcloudModel: QCLOUD_SKILL_CHAT_MODEL,
                     qcloudThinking: { type: 'enabled' as const },
                     qcloudReasoningEffort: 'medium' as const,
                     totalTimeoutMs: QCLOUD_SKILL_CHAT_TIMEOUT_MS,
                 }
                 : {
-                    ...chatOptions,
+                    ...dispatchOptions,
                     qcloudRequestClass: requestOptions?.qcloudRequestClass ?? 'realtime_answer',
                 };
             for await (const token of this.llmHelper.streamChat(

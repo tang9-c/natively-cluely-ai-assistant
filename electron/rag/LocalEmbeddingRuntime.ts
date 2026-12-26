@@ -49,10 +49,22 @@ export class LocalEmbeddingRuntime {
       slot.jobs.clear();
       close();
     };
+    const failJob = (id: number, timedOut = false) => {
+      const job = slot.jobs.get(id);
+      if (!job) return;
+      if (!slot.loaded) return fail(); // Shared warmup failed.
+      clearTimeout(job.timer);
+      slot.jobs.delete(id);
+      job.reject(new Error('Local embedding unavailable'));
+      // Don't tear down an unrelated in-flight job. Retire a stalled worker
+      // once no other request is waiting for it.
+      if (timedOut && !slot.jobs.size) close();
+      else idle();
+    };
     const run = (texts: string[]) => new Promise<number[][]>((resolve, reject) => {
       clearTimeout(slot.idle);
       const id = ++this.serial;
-      slot.jobs.set(id, {resolve, reject, timer: setTimeout(fail, 30000)});
+      slot.jobs.set(id, {resolve, reject, timer: setTimeout(() => failJob(id, true), 30000)});
       try {
         if (!slot.child) {
           const child = slot.child = this.spawn();
@@ -61,7 +73,7 @@ export class LocalEmbeddingRuntime {
           child.on('message', ({id, vectors}: {id: number; vectors?: number[][]}) => {
             const job = slot.jobs.get(id);
             if (!job || slot.child !== child) return;
-            if (!vectors) return fail();
+            if (!vectors) return failJob(id);
             clearTimeout(job.timer);
             slot.jobs.delete(id);
             job.resolve(vectors);

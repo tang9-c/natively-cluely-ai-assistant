@@ -127,7 +127,7 @@ export class RealtimeReplyEngine {
     if (!source) return;
     this.index.remove(id);
     this.missing.delete(id);
-    if (this.recent.includes(source)) this.recent = this.index.recentBefore();
+    if (this.recent.includes(source)) this.recent = this.index.recentBefore(undefined,7);
     if (this.affectsRequest(source)) this.invalidate();
   }
 
@@ -167,9 +167,16 @@ export class RealtimeReplyEngine {
     const late = turn.historical || revisesOlderTurn || !Number.isFinite(deadline) || deadline <= now ||
       finalizedAt < this.expiresAt - RealtimeReplyEngine.lifetimeMs;
     this.index.upsert(turn);
-    const priorTurns = this.recent.filter(t=>t.id!==turn.id);
-    const recent = priorTurns.filter(t=>t.time<=turn.time).slice(-6);
-    this.recent = [...priorTurns,turn].sort((a,b)=>a.time-b.time).slice(-7);
+    // A revision has the original insertion order, including when timestamps tie.
+    const tail = this.recent.at(-1);
+    let recent: Turn[];
+    if ((prior && prior !== tail) || (tail && turn.time < tail.time)) {
+      this.recent = this.index.recentBefore(undefined,7);
+      recent = late ? [] : this.index.recentBefore(turn);
+    } else {
+      recent = (prior ? this.recent.slice(0,-1) : this.recent).slice(-6);
+      this.recent = [...recent,turn];
+    }
     const local = this.deps.local;
     if (local?.name === 'local') {
       this.missing.set(turn.id, turn);
@@ -263,7 +270,18 @@ export class RealtimeReplyEngine {
       if (overflow) return trace?.finish('context_rejected');
       const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
       if (!prepared) return trace?.finish('context_rejected');
-      if (this.deps.valid?.(prepared.sent.values()) === false || !stillAllowed(prepared,this.allowed)) return trace?.finish('access_changed');
+      // The provider may wait in its limiter past a withdrawal or the deadline.
+      const canSend = () => {
+        if (signal.aborted || version !== this.version) return false;
+        if (this.deps.valid?.(prepared.sent.values()) === false || !stillAllowed(prepared,this.allowed)) {
+          trace?.finish('access_changed');
+          return false;
+        }
+        if (this.now() < this.expiresAt) return true;
+        trace?.finish('expired');
+        return false;
+      };
+      if (!canSend()) return;
       if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
       request.prepared = prepared;
       // Bind the observed retrieval to the exact serialized context, without logging raw text.
@@ -278,7 +296,7 @@ export class RealtimeReplyEngine {
       const raw = await llm.generateContentStructured(prepared.prompt, {
         requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
         timingSink:trace?.timingSink,
-        abortSignal:signal,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
+        abortSignal:signal,canSend,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
       });
       if (signal.aborted || version !== this.version) return;
       trace?.mark('returnedMs');
