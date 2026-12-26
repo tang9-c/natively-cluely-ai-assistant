@@ -11,7 +11,7 @@ import { chunkTranscript, formatChunkForContext } from './SemanticChunker';
 import { VectorStore, type ScoredChunk } from './VectorStore';
 import { EmbeddingPipeline } from './EmbeddingPipeline';
 import { RAGRetriever, type QueryIntent } from './RAGRetriever';
-import { LiveRAGIndexer, applyLiveSpeakerIdentity } from './LiveRAGIndexer';
+import { LiveRAGIndexer, applyLiveSpeakerIdentity, reviseLiveSegments } from './LiveRAGIndexer';
 import { buildRAGPrompt, NO_CONTEXT_FALLBACK, NO_GLOBAL_CONTEXT_FALLBACK } from './prompts';
 import type { ProviderDataScopePolicy } from '../llm/ProviderRouter';
 import type { MeetingSearchResult } from '../../shared/meetingSearch';
@@ -22,6 +22,8 @@ import {
     expandMeetingRetrievalQuery,
     type MeetingSummaryEvidence,
 } from './MeetingEvidenceAssembler';
+
+const LIVE_MEETING_ID = 'live-meeting-current';
 
 function readIdentityJson<T>(value?: string | null): T | undefined {
     if (!value) return undefined;
@@ -82,6 +84,11 @@ export class RAGManager {
         this.embeddingPipeline = new EmbeddingPipeline(config.db, this.vectorStore);
         this.retriever = new RAGRetriever(this.vectorStore, this.embeddingPipeline);
         this.liveIndexer = new LiveRAGIndexer(this.vectorStore, this.embeddingPipeline);
+        try {
+            this.purgeStaleLiveMeeting();
+        } catch {
+            console.warn('[RAGManager] Live cleanup incomplete. Will retry before live indexing.');
+        }
         this.embeddingPipeline.onInitialized(() => {
             if (this.disposed) return;
             this._backfillEmbeddingProviderMetadata();
@@ -596,12 +603,27 @@ export class RAGManager {
         this.liveRagStartPromise = null;
         this.pendingLiveSegments = [];
         this.liveIndexer.discard();
-        this.deleteMeetingData('live-meeting-current');
+        this.deleteMeetingData(LIVE_MEETING_ID);
+    }
+
+    private purgeStaleLiveMeeting(): void {
+        // The in-memory cleanup flag is lost on restart. Check orphaned chunks too.
+        const remaining = this.db.prepare(`
+            SELECT 1 FROM meetings WHERE id = @id
+            UNION ALL SELECT 1 FROM chunks WHERE meeting_id = @id
+            UNION ALL SELECT 1 FROM chunk_summaries WHERE meeting_id = @id
+            UNION ALL SELECT 1 FROM embedding_queue WHERE meeting_id = @id
+            LIMIT 1
+        `);
+        if (!remaining.get({ id: LIVE_MEETING_ID })) return;
+        this.deleteMeetingData(LIVE_MEETING_ID);
+        if (remaining.get({ id: LIVE_MEETING_ID })) throw new Error('Live meeting cleanup incomplete');
     }
 
     private async startLiveIndexingInternal(meetingId: string, canWrite: () => boolean): Promise<void> {
         await this.embeddingPipeline.ensureInitialized();
         if (this.disposed || !canWrite()) return;
+        if (meetingId === LIVE_MEETING_ID) this.purgeStaleLiveMeeting();
 
         // Ensure meeting row exists in DB to satisfy foreign key constraints for chunks
         try {
@@ -610,6 +632,7 @@ export class RAGManager {
                 VALUES (?, 'Live Meeting', ?, 0, '{}', ?, 'manual', 0)
             `).run(meetingId, Date.now(), new Date().toISOString());
         } catch (e) {
+            if (meetingId === LIVE_MEETING_ID) throw e;
             console.warn('[RAGManager] Failed to create transient meeting row for live indexing', e);
         }
 
@@ -639,6 +662,15 @@ export class RAGManager {
         if (this.disposed) return;
         applyLiveSpeakerIdentity(this.pendingLiveSegments, segment);
         this.liveIndexer.correctSpeakerIdentity(segment);
+    }
+
+    reviseLiveTranscript(id: string, replacement?: RawSegment): void {
+        if (this.disposed) return;
+        if (this.liveRagStartPromise) {
+            this.pendingLiveSegments = reviseLiveSegments(this.pendingLiveSegments, id, replacement);
+            return;
+        }
+        this.liveIndexer.reviseTranscript(id, replacement);
     }
 
     /**
@@ -695,7 +727,7 @@ export class RAGManager {
         
         // 3. Clean up transient meeting row if it was a live session
         // Propagate failures so the caller cannot reuse a dirty live key.
-        if (meetingId === 'live-meeting-current') {
+        if (meetingId === LIVE_MEETING_ID) {
             this.db.prepare('DELETE FROM meetings WHERE id = ?').run(meetingId);
         }
     }

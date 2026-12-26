@@ -1381,7 +1381,9 @@ export class AppState {
     };
     this.logMeetingEchoDiagnostics(speaker, routedPayload.text, routedPayload.final, receivedAt);
 
-    const result = this.intelligenceManager.handleTranscript(routedPayload);
+    const result = this.intelligenceManager.handleTranscript(routedPayload, id => {
+      if (this.isMeetingActive && this.liveRetention) this.ragManager?.reviseLiveTranscript(id);
+    });
     if (routedPayload.final && result) {
       const canonical = result.segment;
       Object.assign(routedPayload, {
@@ -1390,8 +1392,10 @@ export class AppState {
       });
       if (this.isMeetingActive && this.liveRetention && this.ragManager) {
         if (!this.intelligenceManager.canPersistMeeting()) this.discardLiveTranscript();
-        else {
-          if (result.mergedIntoPrevious || result.historical) this.ragManager.correctLiveSpeakerIdentity(canonical);
+        else if (result.historical && canonical.segmentId) {
+          this.ragManager.reviseLiveTranscript(canonical.segmentId, canonical);
+        } else {
+          if (result.mergedIntoPrevious) this.ragManager.correctLiveSpeakerIdentity(canonical);
           this.ragManager.feedLiveTranscript([{...routedPayload, rawSegmentIds:canonical.rawSegmentIds}]);
         }
       }
@@ -3514,7 +3518,8 @@ export class AppState {
             audioMeetingGeneration === this.intelligenceManager.getSessionGeneration() &&
             this.intelligenceManager.canPersistMeeting();
           void this.ragManager.startLiveIndexing('live-meeting-current', canWrite).catch(error => {
-            console.warn('[Main] Live RAG indexing startup failed (non-fatal):', error);
+            if (canWrite()) this.discardLiveTranscript();
+            console.warn('[Main] Live RAG indexing startup failed (non-fatal):', _redactForLog([error]));
           });
         }
 
@@ -3542,13 +3547,14 @@ export class AppState {
   }
 
   private handleMeetingAudioStartupFailure(err: unknown, onboardingGeneration: number, audioMeetingGeneration: string): void {
-    if (audioMeetingGeneration !== this.intelligenceManager.getSessionGeneration()) return;
+    if (!this.isMeetingActive || audioMeetingGeneration !== this.intelligenceManager.getSessionGeneration()) return;
     console.error('[Main] Error initializing audio pipeline:', _redactForLog([err]));
     // Notify UI so user knows microphone/audio failed to start
     const message = '音频启动失败，请检查权限和设备后重试。';
     this.isMeetingActive = false;
     this.intelligenceManager.freezeMeetingAutomation();
     this.discardLiveTranscript();
+    this.intelligenceManager.reset();
     this.adaptivePreloadManager.notifyMeetingStopped();
     this.broadcastMeetingState();
     this.windowHelper.setWindowMode('launcher');
@@ -3721,6 +3727,9 @@ export class AppState {
         // 3. Tear down STT sockets now that finals have arrived.
         this.googleSTT?.stop();
         this.googleSTT_User?.stop();
+        // Session reset during save rotates the generation. Later cleanup must not
+        // admit more audio or latch a retention change against the next meeting.
+        this._isDraining = false;
 
         // 4. Snapshot transcript + persist placeholder + queue title/summary LLM.
         //    intelligenceManager.stopMeeting itself runs LLM in background.

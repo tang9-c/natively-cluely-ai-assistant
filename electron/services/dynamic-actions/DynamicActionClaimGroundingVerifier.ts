@@ -33,6 +33,7 @@ export class DynamicActionClaimGroundingVerifier {
         maxOutputTokens: number;
         perProviderTimeoutMs: number;
         maxRotations: number;
+        abortSignal?: AbortSignal;
     }) => Promise<string>) {}
 
     async verify(input: {
@@ -40,6 +41,7 @@ export class DynamicActionClaimGroundingVerifier {
         evidence: InjectedGroundingEvidence[];
         claimDomain: 'capability' | 'recruiting_policy';
         providerDataScopes?: ProviderDataScopePolicy;
+        abortSignal?: AbortSignal;
     }): Promise<ClaimGroundingVerdict> {
         const hasPositiveClaim = input.claimDomain === 'recruiting_policy'
             ? requiresRecruitingPolicyVerification(input.answerText)
@@ -64,6 +66,7 @@ export class DynamicActionClaimGroundingVerifier {
                 maxOutputTokens: 192,
                 perProviderTimeoutMs: 1500,
                 maxRotations: 1,
+                abortSignal: input.abortSignal,
             });
             return parseVerifierResult(raw, new Set(input.evidence.map((item) => item.evidenceId)));
         } catch (error) {

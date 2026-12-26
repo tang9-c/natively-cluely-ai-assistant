@@ -5,9 +5,11 @@ let provider: LocalEmbeddingProvider;
 let queue = Promise.resolve();
 process.on('message', ({id, candidates, texts}: {id: number; candidates: EmbeddingModelCandidate[]; texts: string[]}) => {
   queue = queue.then(async () => {
+    // Let the event loop drain native ONNX cleanup when the parent disconnects.
+    if (!process.connected) return;
     provider ??= new LocalEmbeddingProvider(candidates);
     if (!texts.length && !await provider.isAvailable()) throw new Error('Unavailable');
-    process.send?.({id, vectors: await provider.embedBatch(texts)});
-  }).catch(() => { process.send?.({id}); });
+    const vectors = await provider.embedBatch(texts);
+    if (process.connected) process.send?.({id, vectors});
+  }).catch(() => { if (process.connected) process.send?.({id}); });
 });
-process.once('disconnect', () => process.exit());

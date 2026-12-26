@@ -22,15 +22,17 @@ export function replyInstructions(mode: string): string {
 }
 
 export function endsRequest(text: string): boolean {
-  const last = text.split(/[，,。；;！？?!]/u).filter(Boolean).at(-1)?.trim() ?? '';
-  return /不用(?:再)?(?:答|回答|查|回复)|先别答|跳过|不必回应|找到了|我看到了/u.test(last) && !/吗|呢|请问/u.test(last);
+  const last = text.trim().replace(/[。！!.]+$/u,'').split(/[，,。；;！？?!]/u).at(-1)?.trim() ?? '';
+  return /^(?:我(?:们)?(?:已经)?)?(?:找到了|看到了)$/u.test(last) ||
+    /^(?:(?:这|那|上[一个]?)(?:题|个?问题))?(?:不用(?:再)?(?:答|回答|查|回复)|先别答|跳过|不必回应)(?:了|吧)?$/u.test(last);
 }
 
 // Undefined means ordinary speech. An empty suffix cancels without another request.
 export function afterWithdrawal(text: string): string | undefined {
   const [head, ...tail] = text.trim().split(/(?<=[，,。.!！；;])/u);
   const clause = head.replace(/[，,。.!！；;]$/u, '').trim().replace(/^先(?=把|撤回|收回)/u,'');
-  const withdrawing = /^(?:我(?:方|们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|[上前]一[条个句问题]|前面|之前)/u.test(clause) ||
+  // Match the whole instruction. An unpunctuated continuation goes to the model.
+  const withdrawing = /^(?:我(?:方|们|要|想)?|请)?(?:撤回|收回)(?:刚刚|刚才|[上前]一[条个句问题]|前面|之前)(?:(?:的|那[条个句道])?(?:请求|问题|提问|说法|报价|申请|授权|批准))?了?$/u.test(clause) ||
     /^(?:把|请把)?(?:刚刚|刚才|前面|[上前]一[句问条题个]|上个问题|那条).{0,30}(?:撤回|撤销|收回|作废|不算|取消|撤了|不问了|就当(?:我)?没(?:说|问))(?:了)?$/u.test(clause) ||
     /^(?:别管|不用管|忽略)(?:刚才|前面|上一)(?:那|的)?(?:道|个|条)?(?:问题|提问|题|请求)了?$/u.test(clause);
   if (!withdrawing || /[？?]|怎么|如何|能否|可以吗/u.test(clause)) return undefined;

@@ -187,7 +187,7 @@ export class EmbeddingPipeline {
             const next = await EmbeddingProviderResolver.resolve(config, local);
             if (this.disposed) { next.release?.(); local.release?.(); return; }
             if (next.name === 'local') this.fallbackProvider = next;
-            if (this.provider !== next && this.provider !== this.fallbackProvider) this.provider?.release?.();
+            if (this.provider !== next && this.provider !== local) this.provider?.release?.();
             this.provider = next;
             if (this.fallbackProvider !== local) local.release?.();
 
@@ -212,7 +212,7 @@ export class EmbeddingPipeline {
             this.db.prepare("INSERT OR REPLACE INTO app_state (key, value) VALUES ('last_embedding_space', ?)").run(activeSpace);
 
         } catch (err) {
-            if (this.fallbackProvider !== local) local.release?.();
+            if (this.provider !== local && this.fallbackProvider !== local) local.release?.();
             if (this.disposed) return;
             console.error('[EmbeddingPipeline] Failed to initialize primary provider:', err);
             // Don't rethrow — if we have a fallback, the pipeline can still function

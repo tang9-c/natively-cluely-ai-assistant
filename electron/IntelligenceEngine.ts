@@ -736,6 +736,7 @@ export class IntelligenceEngine extends EventEmitter {
 
     freezeMeetingAutomation(): void {
         this.automationFrozen = true;
+        this.session.retainOriginals();
         this.activeWhatToSayAbortController?.abort();
         if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
         this.speculativeTimer = null;
@@ -785,7 +786,10 @@ export class IntelligenceEngine extends EventEmitter {
             modeId: mode.modeId, thirdParties: mode.thirdParties, materials: mode.materials,
             allowed: (source: import('./services/realtime-reply/RealtimeReplyPolicy').Source) =>
                 generation === this.session.getSessionGeneration() && scopes()?.[source.kind] !== false,
-            valid: mode.valid, watch: mode.watch,
+            valid: mode.valid,
+            watch: (invalidate: () => void) => mode.watch(invalidate, () => {
+                this.realtimeReply?.changeMode(generation, this.realtimeMode(generation));
+            }),
         };
     }
 
@@ -815,23 +819,32 @@ export class IntelligenceEngine extends EventEmitter {
     handleTranscript(
         segment: TranscriptSegment,
         skipRefinementCheck: boolean = false,
+        onRemoved?: (id: string) => void,
     ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
-        const result = this.session.handleTranscript(segment, id => this.realtimeReply?.removeSource(id));
+        const result = this.session.handleTranscript(segment, id => {
+            this.realtimeReply?.removeSource(id);
+            onRemoved?.(id);
+        });
         this.lastTranscriptTime = Date.now();
         if (this.automationFrozen) return result;
         this.canStartRealtime = false;
-        if (result) result.segment = this.session.applySpeakerVerificationOverride(result.segment);
-
-        if (this.realtimeReply) {
-            if (segment.final && result) {
+        const realtime = this.realtimeReply;
+        if (result) {
+            result.segment = this.session.applySpeakerVerificationOverride(result.segment);
+            if (realtime && segment.final) {
                 this.routeRealtimeTurn(result.segment, segment.finalizedAt ?? segment.timestamp, result.historical);
-                if (!result.historical) {
-                    if (this.dynamicActionEngine) void this.emitLocalReminders(result.segment)
-                        .catch(() => console.warn('[RealtimeReply] Local assessment failed'));
-                    void this.runSkillWatcher(result.segment).catch(() => console.warn('[Skills] Watcher failed'));
-                }
+            }
+            // Corrections update history, live indexing and in-flight dependencies only.
+            if (result.historical) return result;
+        }
+
+        if (realtime) {
+            if (segment.final && result) {
+                if (this.dynamicActionEngine) void this.emitLocalReminders(result.segment)
+                    .catch(() => console.warn('[RealtimeReply] Local assessment failed'));
+                void this.runSkillWatcher(result.segment).catch(() => console.warn('[Skills] Watcher failed'));
             } else if (!segment.final && resolveSpeakerIdentity(segment).identity === 'me') {
-                this.realtimeReply.onSelfSpeaking(true);
+                realtime.onSelfSpeaking(true);
             }
             return result;
         }
@@ -1738,6 +1751,11 @@ export class IntelligenceEngine extends EventEmitter {
         this.activeWhatToSayAbortController?.abort(new Error('what_to_say request superseded'));
         const requestAbortController = new AbortController();
         this.activeWhatToSayAbortController = requestAbortController;
+        const generationId = ++this.currentGenerationId;
+        const sessionGeneration = this.session.getSessionGeneration();
+        const requestIsCurrent = () => !requestAbortController.signal.aborted &&
+            this.currentGenerationId === generationId && this.session.getSessionGeneration() === sessionGeneration &&
+            options?.actionStillCurrent?.() !== false;
 
         if (this.assistCancellationToken) {
             this.assistCancellationToken.abort();
@@ -1774,7 +1792,9 @@ export class IntelligenceEngine extends EventEmitter {
                     return "Please configure your API Keys in Settings to use this feature.";
                 }
                 const context = this.session.getFormattedContext(180);
+                if (!requestIsCurrent()) return null;
                 const answer = await this.answerLLM.generate(question || '', context);
+                if (!requestIsCurrent()) return null;
                 if (isSpeculative) {
                     this.speculativeText = null;
                     this.speculativeTextExpiry = Infinity;
@@ -1847,7 +1867,7 @@ export class IntelligenceEngine extends EventEmitter {
                 180
             );
 
-            if (requestAbortController.signal.aborted || options?.actionStillCurrent?.() === false) return null;
+            if (!requestIsCurrent()) return null;
             const lastInterviewerTurn = this.session.getLastInterviewerTurn();
             const intentResult = await classifyIntent(
                 lastInterviewerTurn,
@@ -1877,10 +1897,8 @@ export class IntelligenceEngine extends EventEmitter {
                 activeSkillId: resolvedSkill?.id,
             });
 
-            const generationId = ++this.currentGenerationId;
             if (
-                options?.actionStillCurrent?.() === false ||
-                requestAbortController.signal.aborted ||
+                !requestIsCurrent() ||
                 (
                     options?.requestId &&
                     this.reservedWhatToSayRequestId &&
@@ -1915,6 +1933,7 @@ export class IntelligenceEngine extends EventEmitter {
                                 ? 'manual'
                                 : 'automatic',
                     abortSignal: requestAbortController.signal,
+                    actionStillCurrent: requestIsCurrent,
                 },
             );
             const stream = createAnswerStream(options?.promptInstruction);
@@ -1930,7 +1949,7 @@ export class IntelligenceEngine extends EventEmitter {
                 shouldValidateDynamicActionLanguage;
 
             for await (const token of stream) {
-                if (this.currentGenerationId !== generationId) {
+                if (!requestIsCurrent()) {
                     console.log('[IntelligenceEngine] _what_to_say stream aborted by new generation');
                     // RC-03 fix: .return() signals the generator to clean up and stops
                     // the underlying network request (SDK generators honour this).
@@ -1958,7 +1977,7 @@ export class IntelligenceEngine extends EventEmitter {
                 }
             }
 
-            if (streamAborted) {
+            if (streamAborted || !requestIsCurrent()) {
                 // Aborted mid-stream — don't update session or emit final event
                 if (isSpeculative) {
                     this.clearSpeculativeAnswerState();
@@ -1996,14 +2015,14 @@ export class IntelligenceEngine extends EventEmitter {
                 const retryStream = createAnswerStream(correctionInstruction);
                 let retryAnswer = '';
                 for await (const token of retryStream) {
-                    if (this.currentGenerationId !== generationId) {
+                    if (!requestIsCurrent()) {
                         await retryStream.return(undefined);
                         streamAborted = true;
                         break;
                     }
                     retryAnswer += token;
                 }
-                if (streamAborted) {
+                if (streamAborted || !requestIsCurrent()) {
                     if (this.activeWhatToSayAbortController === requestAbortController) {
                         this.setMode('idle');
                     }
@@ -2045,7 +2064,9 @@ export class IntelligenceEngine extends EventEmitter {
                         evidence: options.dynamicActionValidation.grounding.injectedEvidence,
                         claimDomain: runtimeValidationPolicy?.claimDomain ?? 'capability',
                         providerDataScopes: options.dynamicActionValidation.providerDataScopes,
+                        abortSignal: requestAbortController.signal,
                     });
+                if (!requestIsCurrent()) return null;
                 const evaluation = evaluateDynamicActionAcceptedOutput({
                     actionType: options.dynamicActionValidation.actionType,
                     outputType: dynamicActionModeEvent?.productContract?.outputType ?? 'spoken_response',
@@ -2140,8 +2161,10 @@ export class IntelligenceEngine extends EventEmitter {
                 } : {}),
             };
 
+            if (!requestIsCurrent()) return null;
             if (!isSpeculative && !emittedStreamingContent) {
                 this.emit('suggested_answer_token', visibleAnswer, usageQuestion, confidence, requestId);
+                if (!requestIsCurrent()) return null;
             }
 
             if (shouldPersist) {
@@ -2158,7 +2181,7 @@ export class IntelligenceEngine extends EventEmitter {
 
         } catch (error) {
             if (isSpeculative) this.clearSpeculativeAnswerState();
-            if (requestAbortController.signal.aborted) {
+            if (!requestIsCurrent()) {
                 if (this.activeWhatToSayAbortController === requestAbortController) {
                     this.setMode('idle');
                 }
@@ -2174,6 +2197,9 @@ export class IntelligenceEngine extends EventEmitter {
         } finally {
             if (this.activeWhatToSayAbortController === requestAbortController) {
                 this.activeWhatToSayAbortController = null;
+                if (this.currentGenerationId === generationId && this.activeMode === 'what_to_say') {
+                    this.setMode('idle');
+                }
             }
         }
     }

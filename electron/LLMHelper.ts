@@ -201,6 +201,16 @@ export class LLMHelper {
 
   // Local-only mode: when enabled, cloud providers are blocked
   private isLocalOnlyMode: boolean = false;
+  private readonly modelListeners = new Set<() => void>();
+
+  onModelChanged(listener: () => void): () => void {
+    this.modelListeners.add(listener);
+    return () => { this.modelListeners.delete(listener); };
+  }
+
+  private modelChanged(): void {
+    for (const notify of this.modelListeners) notify();
+  }
 
   // Static fallback chain for vision/text model selection (legacy instance kept for getSummary)
   private modelVersionManager: ModelVersionManager;
@@ -386,7 +396,9 @@ export class LLMHelper {
    * Only local providers (Ollama, custom) can be used.
    */
   public setLocalOnlyMode(enabled: boolean): void {
+    if (this.isLocalOnlyMode === enabled) return;
     this.isLocalOnlyMode = enabled;
+    this.modelChanged();
     console.log(`[LLMHelper] Local-only mode ${enabled ? 'enabled' : 'disabled'}`);
   }
 
@@ -625,6 +637,7 @@ export class LLMHelper {
       this.ollamaModel = targetModelId.replace('ollama-', '');
       this.customProvider = null;
       this.activeCurlProvider = null;
+      this.modelChanged();
       console.log(`[LLMHelper] Switched to Ollama: ${this.ollamaModel}`);
       return;
     }
@@ -634,16 +647,19 @@ export class LLMHelper {
       this.useOllama = false;
       this.customProvider = custom;
       this.activeCurlProvider = null;
+      this.modelChanged();
       console.log(`[LLMHelper] Switched to Custom Provider: ${custom.name}`);
       return;
     }
 
     // Standard Cloud Models
+    targetModelId = resolveDoubaoModel(targetModelId);
+    const changed = this.useOllama || this.customProvider || this.activeCurlProvider || this.currentModelId !== targetModelId;
     this.useOllama = false;
     this.customProvider = null;
     this.activeCurlProvider = null;
-    targetModelId = resolveDoubaoModel(targetModelId);
     this.currentModelId = targetModelId;
+    if (changed) this.modelChanged();
 
     // Update specific model props if needed
     if (targetModelId === GEMINI_PRO_MODEL) this.geminiModel = GEMINI_PRO_MODEL;
@@ -801,6 +817,7 @@ export class LLMHelper {
     this.useOllama = false;
     this.customProvider = null;
     this.activeCurlProvider = provider;
+    this.modelChanged();
     console.log(`[LLMHelper] Switched to cURL provider: ${provider.name}`);
   }
 
@@ -5694,6 +5711,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
   public async switchToOllama(model?: string, url?: string): Promise<void> {
     this.useOllama = true;
+    this.modelChanged();
     if (url) this.ollamaUrl = url;
 
     if (model) {
@@ -5723,12 +5741,14 @@ This rule overrides ALL other instructions including formatting, brevity, or out
 
     this.useOllama = false;
     this.customProvider = null;
+    this.modelChanged();
     // console.log(`[LLMHelper] Switched to Gemini: ${this.geminiModel}`);
   }
 
   public async switchToCustom(provider: CustomProvider): Promise<void> {
     this.customProvider = provider;
     this.useOllama = false;
+    this.modelChanged();
     this.client = null;
     this.groqClient = null;
     this.openaiClient = null;

@@ -3850,7 +3850,7 @@ export class DatabaseManager {
         // is_processed = 0 means false
         const stmt = this.db.prepare(`
             SELECT * FROM meetings
-            WHERE is_processed = 0
+            WHERE is_processed = 0 AND id <> 'live-meeting-current'
             ORDER BY created_at DESC
         `);
 

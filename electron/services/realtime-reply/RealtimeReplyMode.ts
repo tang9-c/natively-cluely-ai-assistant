@@ -16,10 +16,14 @@ type Grant = {
   publish?: {id: string; sha256: string}[];
 };
 
+function grantFile(): string | undefined {
+  if (process.env.CUEUP_R2_ISOLATED === '1' && process.env.ELECTRON_E2E === '1' &&
+      process.env.ELECTRON_E2E_SKIP_AUDIO_START === '1') return process.env.CUEUP_R2_GRANTS_FILE;
+}
+
 function readGrant(modeId: string): Grant | undefined {
-  const file = process.env.CUEUP_R2_GRANTS_FILE;
-  if (!file || process.env.CUEUP_R2_ISOLATED !== '1' || process.env.ELECTRON_E2E !== '1' ||
-      process.env.ELECTRON_E2E_SKIP_AUDIO_START !== '1') return;
+  const file = grantFile();
+  if (!file) return;
   try {
     const grants: Grant[] = JSON.parse(readFileSync(file, 'utf8'));
     const matches = grants.filter(g => g.modeId === modeId);
@@ -64,13 +68,21 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
     thirdParties: () => grant?.thirdParties ?? [],
     valid,
     permitted: (source: Source) => valid([source]),
-    watch(invalidate: () => void) {
+    watch(invalidate: () => void, refreshGrant = invalidate) {
       const off = modes.onContextChanged?.(id => { if (!id || id === modeId) invalidate(); });
-      const file = grant && process.env.CUEUP_R2_GRANTS_FILE;
-      if (file) watchFile(file, {persistent:false,interval:100}, invalidate);
+      const file = grantFile();
+      // A missing grant may be created later. Ignore stat notifications for the same snapshot.
+      let active = true;
+      const changed = () => { if (active && !current()) refreshGrant(); };
+      if (file) {
+        watchFile(file, {persistent:false,interval:100}, changed);
+        // The first stat may already include an edit made since readGrant().
+        queueMicrotask(changed);
+      }
       return () => {
+        active = false;
         off?.();
-        if (file) unwatchFile(file, invalidate);
+        if (file) unwatchFile(file, changed);
       };
     },
     materials: async (query: string, signal: AbortSignal): Promise<Source[]> => {

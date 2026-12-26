@@ -498,6 +498,22 @@ test('generateStream() screenContext availability is reflected in trace metadata
   assert.equal(traces[0].sourceStatus.screenContextStatus, 'available');
 });
 
+test('expired dynamic action cannot start streaming after mode retrieval', async () => {
+  const { WhatToAnswerLLM } = require(distPath);
+  const helper = createHelper();
+  let current = true;
+  const modes = createModesManager({ buildRetrievedActiveModeContextBlockHybrid: async () => {
+    current = false;
+    return 'test';
+  } });
+  const answerer = new WhatToAnswerLLM(helper, modes);
+  await Array.fromAsync(answerer.generateStream('Can you send a quote?', undefined, undefined, undefined,
+    undefined, undefined, undefined, undefined, { modeTemplateType: 'sales' }, undefined, undefined, undefined,
+    { requestId: 'test', requestSource: 'dynamic_action', actionStillCurrent: () => current }));
+  assert.equal(current, false);
+  assert.equal(helper.calls.length, 0);
+});
+
 test('revoked dynamic action cannot start streaming after mode retrieval', async () => {
   const {WhatToAnswerLLM}=require(distPath);
   const helper=createHelper();

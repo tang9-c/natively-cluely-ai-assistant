@@ -232,6 +232,7 @@ export class WhatToAnswerLLM {
             requestId: string;
             requestSource: 'automatic' | 'manual' | 'dynamic_action' | 'other';
             abortSignal?: AbortSignal;
+            actionStillCurrent?: () => boolean;
             qcloudRequestClass?: 'realtime_answer' | 'dynamic_action' | 'meeting_summary' | 'post_call';
         },
     ): AsyncGenerator<string> {
@@ -502,19 +503,20 @@ ANSWER SHAPE: ${intentResult.answerShape}
             if (modeContextBlock) packetScopes.push('reference_files');
             if (uploadedMaterialContext) packetScopes.push('reference_files');
             if (temporalContext?.hasRecentResponses && temporalContext.previousResponses.length > 0) packetScopes.push('profile_history');
+            const { actionStillCurrent, ...chatOptions } = requestOptions ?? {};
+            if (requestOptions?.abortSignal?.aborted || actionStillCurrent?.() === false) return;
             const streamChatOptions = activeSkill
                 ? {
-                    ...(requestOptions ?? {}),
+                    ...chatOptions,
                     qcloudModel: QCLOUD_SKILL_CHAT_MODEL,
                     qcloudThinking: { type: 'enabled' as const },
                     qcloudReasoningEffort: 'medium' as const,
                     totalTimeoutMs: QCLOUD_SKILL_CHAT_TIMEOUT_MS,
                 }
                 : {
-                    ...(requestOptions ?? {}),
+                    ...chatOptions,
                     qcloudRequestClass: requestOptions?.qcloudRequestClass ?? 'realtime_answer',
                 };
-            if (requestOptions?.abortSignal?.aborted) return;
             for await (const token of this.llmHelper.streamChat(
                 packet.userMessage,
                 imagePaths,

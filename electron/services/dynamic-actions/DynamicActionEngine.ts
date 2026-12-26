@@ -24,6 +24,8 @@ import type { BusinessSystemTriggerResult } from '../business-system/BusinessSys
 import { redactForLog } from '../../utils/redactForLog';
 import { isVerboseLogging } from '../../verboseLog';
 
+const DEFAULT_ACTION_MAX_AGE_MS = 60_000;
+
 const SALES_PROMPT_INSTRUCTIONS: Record<string, string> = {
     pricing_objection:
         'You are in Sales mode. The prospect raised a pricing or budget objection. Generate 1-3 sentences the seller can say aloud. Start by acknowledging the concern, do not list generic value points, do not invent ROI, discount, price, customer names, or terms, and end with one forward question.',
@@ -460,7 +462,7 @@ export class DynamicActionEngine {
         }
     }
 
-    getTopActions(sessionId: string, maxAgeMs: number = 60000): DynamicAction[] {
+    getTopActions(sessionId: string, maxAgeMs: number = DEFAULT_ACTION_MAX_AGE_MS): DynamicAction[] {
         return this.getTopActionsWithExpired(sessionId, maxAgeMs).actions;
     }
 
@@ -500,7 +502,7 @@ export class DynamicActionEngine {
             evidenceRefs,
             status: 'candidate',
             createdAt,
-            expiresAt: createdAt + 60_000,
+            expiresAt: createdAt + DEFAULT_ACTION_MAX_AGE_MS,
             promptInstruction: derivedActionPromptInstruction(input.type),
             parentActionId: input.parentActionId,
             sourceIntent: input.sourceIntent,
@@ -522,7 +524,7 @@ export class DynamicActionEngine {
 
     getTopActionsWithExpired(
         sessionId: string,
-        maxAgeMs: number = 60000,
+        maxAgeMs: number = DEFAULT_ACTION_MAX_AGE_MS,
         now?: number,
     ): { actions: DynamicAction[]; expired: DynamicAction[] } {
         const expired = this.store.expireStaleActions(sessionId, maxAgeMs, now);
@@ -558,6 +560,9 @@ export class DynamicActionEngine {
     acceptAction(actionId: string, options?: { triggerSource?: DynamicActionAcceptTriggerSource }): DynamicAction | null {
         const action = this.store.getAction(actionId);
         if (!action || !['candidate', 'shown'].includes(action.status) || action.speakerConfirmation) return null;
+        // Acceptance can happen without a list refresh. Keep the original deadline through generation.
+        action.expiresAt ??= action.createdAt + DEFAULT_ACTION_MAX_AGE_MS;
+        if (action.expiresAt <= Date.now()) return null;
         const status = options?.triggerSource === 'auto_countdown' ? 'auto_generated' : 'accepted';
         this.store.updateStatus(actionId, status);
         return this.store.getAction(actionId) ?? action;

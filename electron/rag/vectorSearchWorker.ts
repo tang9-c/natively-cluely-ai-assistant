@@ -146,30 +146,28 @@ function getDb(dbPath: string, extPath: string): Database.Database {
     return db;
 }
 
-// Limit nearest neighbours to the eligible rows. A missing index entry can hide
-// the best match even when the index returns a full page of other results.
+// Legacy vec0 tables rank by L2 and may be incomplete. Score eligible BLOBs with
+// native cosine before LIMIT so non-unit vectors and missing keys match the JS path.
 function scopedNeighbors(db: Database.Database, message: NativeVecSearchChunksMessage | NativeVecSearchSummariesMessage) {
     const { dim, spaceKey, queryBlob, limit } = message;
     const chunks = message.type === 'nativeVecSearch';
     const table = chunks ? 'chunks' : 'chunk_summaries';
-    const key = chunks ? 'chunk_id' : 'summary_id';
-    const index = chunks ? `vec_chunks_${dim}` : `vec_summaries_${dim}`;
     const meetingId = chunks ? message.meetingId : undefined;
-    const eligible = `
-        SELECT r.id FROM ${table} r JOIN meetings m ON m.id = r.meeting_id
+    const rows = db.prepare(`
+        SELECT r.*, m.start_time AS meeting_start_time_ms, m.created_at AS meeting_created_at
+        FROM ${table} r JOIN meetings m ON m.id = r.meeting_id
         WHERE m.embedding_space = ? AND length(r.embedding) = ?
         ${meetingId ? 'AND r.meeting_id = ?' : ''}
-    `;
-    const args = [spaceKey, dim * 4, ...(meetingId ? [meetingId] : [])];
-    const missing = db.prepare(`
-        SELECT 1 FROM (${eligible} EXCEPT SELECT ${key} FROM ${index}) LIMIT 1
-    `).get(...args);
-    if (missing) return null;
-    return db.prepare(`
-        SELECT ${key}, distance FROM ${index}
-        WHERE embedding MATCH ? AND ${key} IN (${eligible})
-        ORDER BY distance LIMIT ?
-    `).all(queryBlob, ...args, limit) as any[];
+        ORDER BY COALESCE(vec_distance_cosine(r.embedding, ?), 1), r.id LIMIT ?
+    `).all(spaceKey, dim * 4, ...(meetingId ? [meetingId] : []), queryBlob, limit) as any[];
+
+    // sqlite-vec returns a float32 distance. Reuse the JS scorer on the finalists
+    // to avoid rounding an exact threshold match below the cutoff.
+    const query = new Float32Array(queryBlob.buffer, queryBlob.byteOffset, dim);
+    return rows.map(row => {
+        const vector = new Float32Array(row.embedding.buffer, row.embedding.byteOffset, dim);
+        return { row, similarity: cosineSimilarityF32(query, vector, 0, dim) };
+    }).sort((a, b) => b.similarity - a.similarity || a.row.id - b.row.id);
 }
 
 parentPort.on('message', (message: WorkerMessage) => {
@@ -213,7 +211,7 @@ parentPort.on('message', (message: WorkerMessage) => {
                     }
                 }
 
-                scored.sort((a, b) => b.similarity - a.similarity);
+                scored.sort((a, b) => b.similarity - a.similarity || a.id - b.id);
                 parentPort!.postMessage({
                     type: 'result',
                     requestId,
@@ -225,6 +223,7 @@ parentPort.on('message', (message: WorkerMessage) => {
             case 'searchSummaries': {
                 const { requestId, queryEmbedding, embeddings, embeddingDim, rowMeta, limit } = message;
                 const scored: Array<{
+                    id: number;
                     meetingId: string;
                     summaryText: string;
                     similarity: number;
@@ -234,24 +233,25 @@ parentPort.on('message', (message: WorkerMessage) => {
                     const similarity = cosineSimilarityF32(queryEmbedding, embeddings, i * embeddingDim, embeddingDim);
                     const meta = rowMeta[i];
                     scored.push({
+                        id: meta.id,
                         meetingId: meta.meeting_id,
                         summaryText: meta.summary_text,
                         similarity
                     });
                 }
 
-                scored.sort((a, b) => b.similarity - a.similarity);
+                scored.sort((a, b) => b.similarity - a.similarity || a.id - b.id);
                 parentPort!.postMessage({
                     type: 'result',
                     requestId,
-                    data: scored.slice(0, limit)
+                    data: scored.slice(0, limit).map(({ id, ...summary }) => summary)
                 });
                 break;
             }
 
             case 'nativeVecSearch': {
-                const { requestId, dbPath, extPath, dim, meetingId, spaceKey, limit, minSimilarity } = message;
-                // P1-4: validate dim is a positive integer before interpolating into the table name.
+                const { requestId, dbPath, extPath, dim, minSimilarity } = message;
+                // P1-4: validate dim before interpreting the query and stored BLOBs.
                 // This worker runs in a separate thread and receives messages from the main process,
                 // so it operates at a trust boundary — the value must be validated here independently.
                 if (!Number.isInteger(dim) || dim <= 0 || dim > 65536) {
@@ -259,37 +259,8 @@ parentPort.on('message', (message: WorkerMessage) => {
                     break;
                 }
                 const db = getDb(dbPath, extPath);
-                const vecRows = scopedNeighbors(db, message);
-                if (!vecRows?.length) { parentPort!.postMessage({ type: 'result', requestId, data: vecRows }); break; }
-
-                const chunkIds = vecRows.map((r: any) => r.chunk_id);
-                const ph = chunkIds.map(() => '?').join(',');
-                let q = `
-                    SELECT
-                        c.*,
-                        m.start_time AS meeting_start_time_ms,
-                        m.created_at AS meeting_created_at
-                    FROM chunks c
-                    JOIN meetings m ON c.meeting_id = m.id
-                    WHERE c.id IN (${ph})
-                `;
-                const params: any[] = [...chunkIds];
-                if (meetingId) { q += ' AND c.meeting_id = ?'; params.push(meetingId); }
-                // Filter by composite embedding SPACE, not provider name. v1 and v2 Gemini
-                // are both provider='gemini' @ 768d, so a provider filter would leak v1
-                // vectors into v2 queries. A NULL space (not yet stamped / mid-reindex) is
-                // intentionally excluded → "empty, not wrong".
-                if (spaceKey) { q += ' AND m.embedding_space = ?'; params.push(spaceKey); }
-
-                const chunkRows = db.prepare(q).all(...params) as any[];
-                const chunkMap = new Map<number, any>();
-                for (const row of chunkRows) chunkMap.set(row.id, row);
-
                 const scored: any[] = [];
-                for (const vecRow of vecRows) {
-                    const c = chunkMap.get(vecRow.chunk_id);
-                    if (!c) continue;
-                    const similarity = 1 - vecRow.distance;
+                for (const { row: c, similarity } of scopedNeighbors(db, message)) {
                     if (similarity >= minSimilarity) {
                         scored.push({ id: c.id, meetingId: c.meeting_id, chunkIndex: c.chunk_index,
                             speaker: c.speaker, startMs: c.start_timestamp_ms, endMs: c.end_timestamp_ms,
@@ -300,39 +271,22 @@ parentPort.on('message', (message: WorkerMessage) => {
                             similarity });
                     }
                 }
-                parentPort!.postMessage({ type: 'result', requestId, data: scored.slice(0, limit) });
+                parentPort!.postMessage({ type: 'result', requestId, data: scored });
                 break;
             }
 
             case 'nativeVecSearchSummaries': {
-                const { requestId, dbPath, extPath, dim, spaceKey, limit } = message;
+                const { requestId, dbPath, extPath, dim } = message;
                 // P1-4: same integer validation as nativeVecSearch — worker trust boundary.
                 if (!Number.isInteger(dim) || dim <= 0 || dim > 65536) {
                     parentPort!.postMessage({ type: 'error', requestId, error: `Invalid embedding dimension: ${dim}` });
                     break;
                 }
                 const db = getDb(dbPath, extPath);
-                const vecRows = scopedNeighbors(db, message);
-                if (!vecRows?.length) { parentPort!.postMessage({ type: 'result', requestId, data: vecRows }); break; }
-
-                const ids = vecRows.map((r: any) => r.summary_id);
-                const ph = ids.map(() => '?').join(',');
-                let sq = `SELECT s.* FROM chunk_summaries s JOIN meetings m ON s.meeting_id = m.id WHERE s.id IN (${ph})`;
-                const params: any[] = [...ids];
-                // Filter by composite embedding SPACE, not provider name (see nativeVecSearch).
-                if (spaceKey) { sq += ' AND m.embedding_space = ?'; params.push(spaceKey); }
-
-                const summaryRows = db.prepare(sq).all(...params) as any[];
-                const summaryMap = new Map<number, any>();
-                for (const row of summaryRows) summaryMap.set(row.id, row);
-
-                const results: any[] = [];
-                for (const vecRow of vecRows) {
-                    const s = summaryMap.get(vecRow.summary_id);
-                    if (!s) continue;
-                    results.push({ meetingId: s.meeting_id, summaryText: s.summary_text, similarity: 1 - vecRow.distance });
-                }
-                parentPort!.postMessage({ type: 'result', requestId, data: results.slice(0, limit) });
+                const results = scopedNeighbors(db, message).map(({ row, similarity }) => ({
+                    meetingId: row.meeting_id, summaryText: row.summary_text, similarity
+                }));
+                parentPort!.postMessage({ type: 'result', requestId, data: results });
                 break;
             }
 

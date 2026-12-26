@@ -30,6 +30,21 @@ export function applyLiveSpeakerIdentity(segments: RawSegment[], target: RawSegm
     return changed;
 }
 
+/** A canonical revision replaces all raw fragments of that turn. A removal has no replacement. */
+export function reviseLiveSegments(segments: RawSegment[], id: string, replacement?: RawSegment): RawSegment[] {
+    let originalIndex: number | undefined;
+    const retained = segments.filter((item, index) => {
+        if (item.segmentId !== id && !item.rawSegmentIds?.includes(id)) return true;
+        originalIndex ??= index;
+        return false;
+    });
+    if (replacement) {
+        const next = originalIndex ?? retained.findIndex(item => item.timestamp > replacement.timestamp);
+        retained.splice(next < 0 ? retained.length : next, 0, { ...replacement });
+    }
+    return retained;
+}
+
 export class LiveRAGIndexer {
     private vectorStore: VectorStore;
     private embeddingPipeline: EmbeddingPipeline;
@@ -96,18 +111,38 @@ export class LiveRAGIndexer {
     }
 
     correctSpeakerIdentity(segment: RawSegment): void {
-        if (!this.isActive || !this.meetingId) return;
+        if (!this.isActive || !this.meetingId || !this.canWrite()) return;
         const changed = applyLiveSpeakerIdentity(this.acceptedSegments, segment);
         applyLiveSpeakerIdentity(this.allSegments, segment);
         if (!changed && !this.identityRebuildPending) return;
-        this.identityRevision++;
+        this.rebuildLiveChunks(this.meetingId);
+    }
+
+    reviseTranscript(id: string, replacement?: RawSegment): void {
+        if (!this.isActive || !this.meetingId || !this.canWrite()) return;
+        this.acceptedSegments = reviseLiveSegments(this.acceptedSegments, id, replacement);
+        if (!this.chunkCounter && !this.identityRebuildPending) {
+            this.allSegments = this.acceptedSegments.slice();
+            return;
+        }
+        this.rebuildLiveChunks(this.meetingId);
+    }
+
+    private rebuildLiveChunks(meetingId: string): void {
+        const revision = ++this.identityRevision;
         this.identityRebuildPending = true;
         this.allSegments = this.acceptedSegments.slice();
         this.chunkCounter = 0;
         this.indexedChunkCount = 0;
-        // Invalidate synchronously, before a concurrent query can consume the previous labels.
-        this.vectorStore.deleteChunksForMeeting(this.meetingId);
-        void (this.processingPromise ?? Promise.resolve()).then(() => this.tick(true)).catch(() => {
+        // Invalidate synchronously, before a concurrent query can consume stale text or labels.
+        this.vectorStore.deleteChunksForMeeting(meetingId);
+        if (!this.allSegments.length) {
+            this.identityRebuildPending = false;
+            return;
+        }
+        void (this.processingPromise ?? Promise.resolve()).then(() => {
+            if (revision === this.identityRevision) return this.tick(true);
+        }).catch(() => {
             // Remain unavailable until a later tick can rebuild; stale evidence must not be reused.
         });
     }

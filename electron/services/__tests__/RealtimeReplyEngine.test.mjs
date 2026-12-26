@@ -450,6 +450,92 @@ test('a valid silent decision produces no display or retry',async t=>{
   engine.stop();
 });
 
+test('only unambiguous dismissals suppress generation, never a new question or request',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  for(const text of ['找到了。','我看到了。','我已经找到了，不用再查了。','撤回刚才的请求。']){
+    engine.onFinal(turn(text));
+    await tick(350);
+  }
+  assert.equal(requests.length,0);
+  for(const text of ['你们找到了几处问题？','你们排查后找到了什么原因？','你们找到了几处问题',
+    '撤回刚才的请求后请确认新的交付日期。','撤回上一条并告诉我交货时间。','撤回上一条请确认新时间。',
+    '撤回上一条改为确认新的截止日期。','撤回刚才的请求还需要什么材料']){
+    const before=requests.length;
+    engine.onFinal(turn(text));
+    await tick(350);
+    assert.equal(requests.length,before+1);
+    assert.equal(JSON.parse(requests.at(-1).prompt.split('\n').at(-1)).q,text);
+    requests.at(-1).resolve(answer);
+    await tick(0);
+  }
+});
+
+test('permission checks that cross expiry cannot dispatch or confirm',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  let delay=0;
+  engine.deps.now=()=>Date.now()+delay;
+  engine.deps.valid=()=>{delay+=2651;return true;};
+  engine.onFinal(turn('几点开门？'));
+  await tick(350);
+  assert.equal(requests.length,0);
+  delay=0;
+  engine.deps.valid=()=>true;
+  engine.onFinal(turn('几点关门？'));
+  await tick(350);
+  requests[0].resolve(answer);
+  await tick(0);
+  const key=events[0].key;
+  assert.ok(engine.read(key));
+  engine.deps.valid=()=>{delay+=2651;return true;};
+  assert.equal(engine.ack(key,()=>assert.fail('late write')),null);
+});
+
+test('record the same acknowledgement time that passed the deadline check',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('开场时间？'));
+  await tick(350);
+  requests[0].resolve(answer);await tick(0);
+  const key=events[0].key;
+  const {expiresAt}=engine.read(key);
+  let now=expiresAt-1;
+  engine.deps.now=()=>now++;
+  assert.equal(engine.ack(key)?.shownAt,expiresAt-1);
+});
+
+test('an invalid vector retries once on another final and restores hybrid search',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const paths=[];
+  let calls=0;
+  engine.deps.local={name:'local',space:'',symmetric:true,isReady:()=>true,
+    embed:async()=>Array(384).fill(++calls===1?0:1)};
+  engine.deps.onRetrieval=x=>paths.push(x.actualPath);
+  const add=i=>engine.onFinal({...turn('讨论事项'+i,'h'+i),time:i,speaker:'me'});
+  add(1);await tick(0);
+  assert.equal(calls,1);
+  for(let i=2;i<=9;i++)add(i);
+  await tick(0);
+  engine.onFinal(turn('会议议题是什么？'));
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.deepEqual(paths,['hybrid']);
+  assert.equal(calls,11);
+});
+
+test('consecutive source removals refill the six most recent valid turns',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  for(let i=1;i<=8;i++)engine.onFinal({...turn('先前说明'+i,'h'+i),time:i,speaker:'me'});
+  engine.removeSource('h7');engine.removeSource('h8');
+  engine.onFinal(turn('门票多少钱？'));
+  await tick(350);
+  const data=JSON.parse(requests[0].prompt.split('\n').at(-1));
+  assert.deepEqual(Object.values(data.history).map(t=>t.text),[1,2,3,4,5,6].map(i=>'先前说明'+i));
+});
+
 test('withdrawal on shared microphones cancels a hidden candidate and preserves other speakers',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal({...turn('库存三箱。'),speaker:'me'});

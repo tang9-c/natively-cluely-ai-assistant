@@ -2356,6 +2356,79 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
     assert.equal(engine.acceptDynamicAction('any'), null);
   });
 
+  test('unrefreshed actions expire at acceptance and across generation preparation', async t => {
+    const { engine } = await makeEngine();
+    const now = Date.now();
+    engine.setDynamicActionContext({ sessionId: 'session-1', modeId: 'sales', modeTemplateType: 'sales' });
+    const store = engine.dynamicActionEngine.getStore();
+    for (const [id, age] of [['stale', 70_000], ['ready', 59_000], ['preparing', 59_000]]) {
+      store.addAction(buildStoredDiscoveryAction({ id, createdAt: now - age }));
+    }
+    t.mock.method(Date, 'now', () => now);
+    assert.equal(engine.acceptDynamicAction('stale'), null);
+    assert.ok(engine.acceptDynamicAction('ready'));
+    assert.ok(engine.acceptDynamicAction('preparing'));
+    const current = engine.beginDynamicActionGeneration('preparing', 'discovery_question');
+    assert.ok(current());
+    Date.now.mock.mockImplementation(() => now + 1_000);
+    assert.equal(engine.beginDynamicActionGeneration('ready', 'discovery_question'), null);
+    assert.equal(current(), false);
+  });
+
+  for (const outcome of ['success', 'failure']) {
+    test(`late grounding ${outcome} cannot publish or persist into the next meeting`, async () => {
+      const { engine, session, helper } = await makeEngine();
+      session.setMeetingMetadata({ doNotPersist: true });
+      engine.setDynamicActionContext({ sessionId: 'session-1', modeId: 'sales', modeTemplateType: 'sales' });
+      const action = buildStoredDiscoveryAction({ type: 'capability_fit_answer' });
+      engine.dynamicActionEngine.getStore().addAction(action);
+      assert.ok(engine.acceptDynamicAction(action.id));
+      const actionStillCurrent = engine.beginDynamicActionGeneration(action.id, action.type);
+      assert.ok(actionStillCurrent());
+      engine._setIntentClassificationOptionsForTest({});
+      engine.whatToAnswerLLM = { async *generateStream() { yield '可以确认支持压降分析。'; } };
+      const pending = Promise.withResolvers();
+      let verification;
+      helper.generateContentStructured = (_prompt, options) => {
+        verification = options;
+        return pending.promise;
+      };
+      const events = [];
+      for (const event of ['suggested_answer_token', 'suggested_answer', 'error']) {
+        engine.on(event, () => events.push(event));
+      }
+      const answer = engine.runWhatShouldISay(action.latestTurn, 0.9, undefined, {
+        source: 'dynamic_action', actionStillCurrent, skipCooldown: true,
+        modeEvent: { actionId: action.id, actionType: action.type, language: 'zh' },
+        dynamicActionValidation: {
+          actionType: action.type, deferUserVisibleEmission: true,
+          grounding: { groundedSources: [], injectedEvidence: [
+            { evidenceId: 'ev-1', type: 'material', label: 'capability.pdf', sourceId: 'm1', excerpt: '支持压降分析。' },
+          ] },
+          providerDataScopes: { transcript: true, reference_files: true },
+        },
+      });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(verification?.taskLabel, 'dynamic-action-grounding-verifier');
+      engine.freezeMeetingAutomation();
+      session.reset();
+      engine.reset();
+      engine.beginMeetingAutomation();
+      assert.ok(session.canPersistMeeting('forever'));
+      if (outcome === 'success') {
+        pending.resolve('{"verdict":"supported","evidenceIds":["ev-1"],"reasonCode":"claims_supported"}');
+      } else {
+        pending.reject(new Error('provider unavailable'));
+      }
+      const result = await answer;
+      assert.deepEqual(events, []);
+      assert.deepEqual(session.getFullTranscript(), []);
+      assert.deepEqual(session.getFullUsage(), []);
+      assert.equal(result, null);
+      assert.equal(verification.abortSignal?.aborted, true);
+    });
+  }
+
   test('continuation registers only after non-empty completed usage exists', async () => {
     const { engine, session } = await makeEngine();
     const { DynamicActionEngine } = await loadDynamicActionEngine();
@@ -2398,6 +2471,44 @@ describe('IntelligenceEngine — dynamic action wiring (Phase 3)', () => {
   });
 });
 
+test('freezing a legacy meeting keeps tail finals and cancels any in-flight transcript compaction', async () => {
+  for (const inFlight of [false, true]) {
+    const { engine, session } = await makeEngine();
+    const recap = Promise.withResolvers();
+    let recaps = 0;
+    session.setRecapLLM({ generate: () => { recaps++; return recap.promise; } });
+    const make = id => ({ speaker: 'interviewer', segmentId: String(id), timestamp: id * 1000, final: true, text: '编号' + id + '。' });
+    const count = inFlight ? 1801 : 1800;
+    for (let i = 1; i <= count; i++) session.handleTranscript(make(i));
+    engine.freezeMeetingAutomation();
+    engine.handleTranscript(make(count + 1));
+    recap.resolve('summary');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(recaps, inFlight ? 1 : 0);
+    assert.equal(session.getFullTranscript().length, count + 1);
+    assert.equal(session.getFullTranscript().at(-1).segmentId, String(count + 1));
+  }
+});
+
+test('historical edits after rollback update the transcript without repeating legacy automation', async () => {
+  const { engine, session } = await makeEngine();
+  const calls = [];
+  engine._setIntentClassificationOptionsForTest({});
+  engine.realtimeReply = { onFinal() {}, stop() {} };
+  engine.runSkillWatcher = async segment => calls.push('skill-' + segment.segmentId);
+  engine.detectConfirmAndEmitDynamicActions = async segment => calls.push('action-' + segment.segmentId);
+  engine.observeDynamicActionContinuation = segment => calls.push('continuation-' + segment.segmentId);
+  const original = { speaker: 'interviewer', segmentId: 'old', timestamp: 1000, final: true, text: '运费是多少？' };
+  engine.handleTranscript(original);
+  engine.setRealtimeReplyEnabled(false);
+  const edit = engine.handleTranscript({ ...original, editRevision: 1, text: '运费含税吗？' });
+  assert.equal(edit.historical, true);
+  assert.equal(session.getFullTranscript()[0].text, '运费含税吗？');
+  engine.handleTranscript({ ...original, segmentId: 'new', timestamp: 8000, text: '谁负责验收？' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, ['skill-old', 'action-new', 'skill-new', 'continuation-new']);
+});
+
 test('an internal revision retracts the visible answer and removes its source from the next prompt',async t=>{
   const {engine,session,helper}=await makeEngine();
   helper.isLocalOnly=()=>false;
@@ -2418,7 +2529,9 @@ test('an internal revision retracts the visible answer and removes its source fr
   deliver(second);
   await wait();
   assert.equal(events[0].type,'show');
-  deliver({...second,editRevision:1,text:'CONTEXT: internal synthetic'});
+  const removed = [];
+  engine.handleTranscript({...second, editRevision:1, text:'CONTEXT: internal synthetic'}, false, id => removed.push(id));
+  assert.deepEqual(removed, [first.segmentId]);
   assert.equal(events.at(-1).type,'retract');
   assert.equal(engine.ackRealtimeReply(events[0].key,true),false);
   assert.equal(session.getFullTranscript().length,0);

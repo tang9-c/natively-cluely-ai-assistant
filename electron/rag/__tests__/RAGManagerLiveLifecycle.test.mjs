@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import Database from 'better-sqlite3';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, '../../..');
@@ -22,7 +23,7 @@ test('stop waits for deferred live start and startup transcript is flushed befor
     ensureInitialized: () => initialization.promise,
   };
   manager.db = {
-    prepare: () => ({ run: () => ({ changes: 1 }) }),
+    prepare: () => ({ get: () => undefined, run: () => ({ changes: 1 }) }),
   };
   manager.liveIndexer = {
     async start() {
@@ -150,3 +151,54 @@ test('transient row cleanup failure blocks key reuse until retry succeeds',()=>{
   locked=false;
   assert.doesNotThrow(()=>manager.discardLiveIndexing());
 });
+
+for (const retryAt of ['startup', 'next meeting']) {
+  test(`a failed live deletion can recover at ${retryAt} without reusing another meeting's chunks`, async t => {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE meetings(id TEXT PRIMARY KEY, title, start_time, duration_ms, summary_json, created_at, source, is_processed);
+      CREATE TABLE chunks(id INTEGER PRIMARY KEY, meeting_id, chunk_index, speaker, start_timestamp_ms, end_timestamp_ms, cleaned_text, token_count);
+      CREATE TABLE chunk_summaries(id INTEGER PRIMARY KEY, meeting_id);
+      CREATE TABLE embedding_queue(meeting_id);
+      INSERT INTO meetings(id) VALUES('saved');
+      INSERT INTO chunks(meeting_id,cleaned_text) VALUES('saved','durable');
+    `);
+    const managers = [];
+    t.after(async () => { for (const manager of managers) await manager.dispose(); db.close(); });
+    const open = () => {
+      const manager = new RAGManager({db, dbPath: ':memory:', extPath: ''});
+      manager.getEmbeddingPipeline().ensureInitialized = async () => {};
+      managers.push(manager);
+      return manager;
+    };
+    const key = 'live-meeting-current';
+    const chunks = () => db.prepare('SELECT cleaned_text FROM chunks WHERE meeting_id = ?').pluck().all(key);
+    const write = async (manager, text) => {
+      await manager.startLiveIndexing(key);
+      manager.feedLiveTranscript([{ speaker: 'user', text, timestamp: 1 }]);
+      await manager.liveIndexer.tick(true);
+    };
+    const a = open();
+    await write(a, '会议甲的原始采购记录。');
+    db.exec("CREATE TRIGGER busy BEFORE DELETE ON chunks BEGIN SELECT RAISE(ABORT,'busy'); END");
+    assert.throws(() => a.discardLiveIndexing(), /busy/);
+    await a.dispose();
+    assert.deepEqual(chunks(), ['会议甲的原始采购记录。']);
+    if (retryAt === 'startup') db.exec('DROP TRIGGER busy');
+    const b = open();
+    if (retryAt === 'startup') {
+      assert.deepEqual(chunks(), []);
+      assert.equal(db.prepare('SELECT id FROM meetings WHERE id = ?').get(key), undefined);
+    } else {
+      await assert.rejects(b.startLiveIndexing(key));
+      assert.equal(b.isLiveIndexingActive(), false);
+      db.exec('DROP TRIGGER busy; CREATE TRIGGER ignore_delete BEFORE DELETE ON chunks BEGIN SELECT RAISE(IGNORE); END');
+      await assert.rejects(b.startLiveIndexing(key));
+      assert.equal(b.isLiveIndexingActive(), false);
+      db.exec('DROP TRIGGER ignore_delete');
+    }
+    await write(b, '会议乙的独立采购记录。');
+    assert.deepEqual(chunks(), ['会议乙的独立采购记录。']);
+    assert.equal(db.prepare("SELECT cleaned_text FROM chunks WHERE meeting_id='saved'").pluck().get(), 'durable');
+  });
+}

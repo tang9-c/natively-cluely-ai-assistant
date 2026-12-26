@@ -59,7 +59,7 @@ test('stop freezes both inference paths while draining tail finals into the sess
   const body=members.filter(n=>['freezeMeetingAutomation','handleTranscript'].includes(n.name?.getText(f))).map(n=>n.getText(f)).join('\n');
   const Engine=new Function(ts.transpileModule('class Engine {'+body+'}',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';return Engine')();
   let drained=0,stopped=0;const controller=new AbortController();
-  const e=Object.assign(new Engine(),{activeWhatToSayAbortController:controller,session:{handleTranscript:x=>{drained++;return {segment:x}}},
+  const e=Object.assign(new Engine(),{activeWhatToSayAbortController:controller,session:{retainOriginals(){},handleTranscript:x=>{drained++;return {segment:x}}},
     clearDynamicActionContext(){stopped++},clearSpeculativeAnswerState(){},speculativeTimer:null});
   e.freezeMeetingAutomation();e.handleTranscript(make(1));
   assert.deepEqual([stopped,drained],[1,1]);assert.ok(controller.signal.aborted);

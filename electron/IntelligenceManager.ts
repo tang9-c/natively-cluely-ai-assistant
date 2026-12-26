@@ -148,8 +148,8 @@ export class IntelligenceManager extends EventEmitter {
     // Transcript Handling (delegates to engine)
     // ============================================
 
-    handleTranscript(segment: import('./SessionTracker').TranscriptSegment) {
-        return this.engine.handleTranscript(segment);
+    handleTranscript(segment: import('./SessionTracker').TranscriptSegment, onRemoved?: (id: string) => void) {
+        return this.engine.handleTranscript(segment, false, onRemoved);
     }
 
     findSpeakerIdentitySegment(input: { segmentId?: string; speaker?: string; timestamp?: number; text?: string }) {

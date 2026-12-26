@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { ipcHandler } from './helpers/onboardingRuntime.mjs';
 import ts from 'typescript';
 import fs from 'node:fs';
+import {loadReplyModule} from './helpers/realtimeReplyRuntime.mjs';
 
 test('ack rejects foreign windows, stale meetings, hidden windows and replay', async()=>{
   let count=0,visible=true;
@@ -123,20 +124,67 @@ test('dynamic IPC rejects stale manual acceptance before preparation and again b
   assert.deepEqual([prepared,started],[1,0]);
 });
 
-test('unreadable settings cannot grant R2 transcript or reference-file access',()=>{
+function modeEngine(settings,modes,replyMode){
   const ast=ts.createSourceFile('engine.ts',fs.readFileSync('electron/IntelligenceEngine.ts','utf8'),ts.ScriptTarget.Latest,true);
   const cls=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='IntelligenceEngine');
   const method=cls.members.find(n=>n.name?.getText(ast)==='realtimeMode').getText(ast);
   const {outputText}=ts.transpileModule('class Engine { '+method+' }',{compilerOptions:{target:ts.ScriptTarget.ES2022}});
-  let failed=true;
-  const settings={getInstance:()=>({get:()=>undefined,hasLoadError:()=>failed})};
   const Engine=new Function('SettingsManager','ModesManager','replyMode',outputText+';return Engine')(
-    settings,{getInstance:()=>({})},(_id,_type,_manager,canRead)=>({materials:canRead}));
+    settings,{getInstance:()=>modes},replyMode);
   const engine=new Engine();
   engine.session={getSessionGeneration:()=>1};
+  return engine;
+}
+
+test('unreadable settings cannot grant R2 transcript or reference-file access',()=>{
+  let failed=true;
+  const settings={getInstance:()=>({get:()=>undefined,hasLoadError:()=>failed})};
+  const engine=modeEngine(settings,{},(_id,_type,_manager,canRead)=>({materials:canRead}));
   const mode=engine.realtimeMode(1);
   assert.equal(mode.allowed({kind:'transcript'}),false);
   assert.equal(mode.materials(),false);
   failed=false;
   assert.equal(mode.allowed({kind:'transcript'}),true);
+});
+
+test('grant creation, replacement, deletion and damage rebind the next question without keeping prior access',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  let file,changed;
+  const {replyMode}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyMode.ts',{
+    'node:fs':{readFileSync:()=>file,watchFile:(_p,_o,fn)=>{changed=fn;},unwatchFile:(_p,fn)=>{if(fn===changed)changed=undefined;}},
+  });
+  const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
+  for(const [key,value] of Object.entries({ELECTRON_E2E:'1',ELECTRON_E2E_SKIP_AUDIO_START:'1',CUEUP_R2_ISOLATED:'1',CUEUP_R2_GRANTS_FILE:'dummy'})){
+    const old=process.env[key];process.env[key]=value;
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+  const owner=modeEngine({getInstance:()=>({get:()=>({}),hasLoadError:()=>false})},
+    {getActiveMode:()=>({id:'a',templateType:'general'})},replyMode);
+  owner.currentDynamicActionModeId='a';
+  const events=[],prompts=[];
+  const engine=owner.realtimeReply=new RealtimeReplyEngine({...owner.realtimeMode(1),sessionGeneration:1,emit:e=>events.push(e),
+    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async prompt=>{
+      prompts.push(prompt);
+      return JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:'待确认。',sourceIds:[]});
+    }}});
+  t.after(()=>engine.stop());
+  const ask=async()=>{
+    engine.onFinal({id:String(Date.now()),revision:1,time:Date.now(),speaker:'other',text:'交期确定了吗？'});
+    t.mock.timers.tick(350);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(events.at(-1)?.type,'show');
+    return events.at(-1).key;
+  };
+  let key=await ask();
+  const grant=revision=>JSON.stringify([{modeId:'a',revision,role:'role-'+revision}]);
+  for(const [next,role] of [[grant(1),'role-1'],[grant(2),'role-2'],[undefined,null],[grant(3),'role-3'],['{',null]]){
+    file=next;
+    assert.equal(typeof changed,'function');
+    changed();
+    assert.equal(events.at(-1).type,'retract');
+    assert.equal(engine.read(key),null);
+    key=await ask();
+    assert.equal(prompts.at(-1).match(/role-\d+/)?.[0]??null,role);
+  }
+  engine.stop();
+  assert.equal(changed,undefined);
 });

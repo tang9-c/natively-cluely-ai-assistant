@@ -1,7 +1,6 @@
 // @huggingface/transformers is ESM-only — must use dynamic import()
 import { localEmbeddingRuntime } from '../LocalEmbeddingRuntime';
 import path from 'path';
-import { app } from 'electron';
 import { IEmbeddingProvider } from './IEmbeddingProvider';
 import {
   EmbeddingModelCandidate,
@@ -29,11 +28,14 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
   private loadFailed = false;
 
   private lease?: ReturnType<typeof localEmbeddingRuntime.acquire>;
+  private readonly app?: import('electron').App;
 
   constructor(private workerCandidates?: EmbeddingModelCandidate[]) {
     this.space = embeddingSpaceKey({ name: this.name, model: this.model, dimensions: this.dimensions });
-    // Worker instances receive candidates and must never spawn another worker.
-    if (!workerCandidates && typeof app?.getAppPath === 'function') {
+    // The packaged Node worker has no Electron module. It receives paths from the parent.
+    if (workerCandidates) return;
+    this.app = require('electron').app;
+    if (typeof this.app?.getAppPath === 'function') {
       this.lease = localEmbeddingRuntime.acquire(this.space + ':int8', this.resolveModelCandidates());
     }
   }
@@ -47,6 +49,8 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
   }
 
   private resolveModelCandidates(): EmbeddingModelCandidate[] {
+    const app = this.app;
+    if (!app) return [];
     const downloadedModelsPath =
       typeof app.getPath === 'function'
         ? path.join(app.getPath('userData'), 'models')
@@ -135,7 +139,7 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
               source: event.source,
               stage: event.stage,
               code: event.code,
-              appVersion: typeof app.getVersion === 'function' ? app.getVersion() : 'unknown',
+              appVersion: this.app?.getVersion?.() ?? 'unknown',
             },
           });
         },

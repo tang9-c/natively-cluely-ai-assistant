@@ -49,6 +49,13 @@ test('only explicitly publishable files in this mode and revision can reach loca
   assert.equal(bound.valid(),false);
   assert.equal(bound.permitted(results[0]),false);
   assert.equal(mode().permitted(results[0]),false);
+  // An update between reading the grant and subscribing need not produce a stat event.
+  let refreshed=0;
+  const stop=bound.watch(()=>refreshed++);
+  bound.watch(()=>assert.fail('detached watcher refreshed'))();
+  await Promise.resolve();
+  stop();
+  assert.equal(refreshed,1);
   writeFileSync(file,'{');
   assert.deepEqual(await query(mode()),[]);
 });

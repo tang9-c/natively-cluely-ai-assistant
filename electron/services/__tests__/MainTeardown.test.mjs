@@ -44,6 +44,7 @@ import ts from 'typescript';
 import vm from 'node:vm';
 import os from 'node:os';
 import { createRequire } from 'node:module';
+import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 function lifecycleHarness() {
   const tree = ts.createSourceFile('main.ts', source, ts.ScriptTarget.Latest, true);
   const cls = tree.statements.find(n => ts.isClassDeclaration(n) && n.name.text === 'AppState');
@@ -70,6 +71,34 @@ function lifecycleHarness() {
   return {state, notices, context};
 }
 function deferred() { let resolve; const promise = new Promise(r => {resolve = r;}); return {promise, resolve}; }
+
+test('retention changes affect STT drain but never lock the next session during screenshot cleanup', async () => {
+  const {state} = lifecycleHarness();
+  const {SessionTracker} = loadReplyModule('electron/SessionTracker.ts', {'./llm': {}});
+  const session = new SessionTracker();
+  const drain = deferred(), cleanupStarted = deferred(), cleanup = deferred();
+  let retention = 'forever', notify, saved;
+  const register = source.slice(source.indexOf('settingsManager.onMeetingRetentionChanged('),
+    source.indexOf('this._verboseLogging = settingsManager'));
+  new Function('settingsManager', register).call(state, { onMeetingRetentionChanged: fn => { notify = fn; } });
+  state.intelligenceManager.canPersistMeeting = () => session.canPersistMeeting(retention);
+  state.drainSttFinalsForMeetingStop = () => drain.promise;
+  state.intelligenceManager.stopMeeting = async () => {
+    saved = session.canPersistMeeting(retention);
+    session.reset();
+    return null;
+  };
+  state.processingHelper.cancelAndDrain = async () => { cleanupStarted.resolve(); await cleanup.promise; return true; };
+  await state.endMeeting();
+  retention = 'never'; notify();
+  retention = 'forever'; notify();
+  drain.resolve(); await cleanupStarted.promise;
+  assert.equal(saved, false);
+  retention = 'never'; notify();
+  cleanup.resolve(); await state._pendingTeardown;
+  retention = 'forever'; notify();
+  assert.equal(session.canPersistMeeting(retention), true);
+});
 
 test('A2-M1 repeated Stop during final drain saves A once', async () => {
   const {state} = lifecycleHarness();

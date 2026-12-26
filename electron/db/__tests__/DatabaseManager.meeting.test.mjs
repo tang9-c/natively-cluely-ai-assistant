@@ -388,11 +388,12 @@ describe('DatabaseManager — getRecentMeetings / getUnprocessedMeetings / delet
     assert.equal(rows.length, 2);
   });
 
-  it('getUnprocessedMeetings returns only is_processed = 0 rows', () => {
+  it('getUnprocessedMeetings recovers pending saves but never the live index placeholder', () => {
     db.exec(`
       INSERT INTO meetings (id, title, start_time, duration_ms, summary_json, created_at, is_processed)
       VALUES
         ('a', 'A', 1, 60000, '{}', '2025-01-01T00:00:00Z', 1),
+        ('live-meeting-current', 'Live Meeting', 2, 0, '{}', '2025-01-02T00:00:00Z', 0),
         ('b', 'B', 2, 60000, '{}', '2025-01-02T00:00:00Z', 0);
     `);
     const rows = manager.getUnprocessedMeetings();

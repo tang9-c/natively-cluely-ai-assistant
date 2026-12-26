@@ -30,7 +30,7 @@ export class RealtimeReplyRetriever {
   }
 
   // Only needed for late insertion, correction or removal. Ordinary appends use the bounded recent window.
-  recentBefore(boundary: Turn) {
+  recentBefore(boundary?: Turn) {
     return [...this.entries.values()].filter(e=>this.before(e,boundary))
       .sort((a,b)=>a.turn.time-b.turn.time || a.order-b.order).slice(-6).map(e=>e.turn);
   }

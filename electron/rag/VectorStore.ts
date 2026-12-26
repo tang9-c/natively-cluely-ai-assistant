@@ -53,7 +53,7 @@ function stableNegativeId(value: string): number {
 /**
  * VectorStore - SQLite-backed vector storage
  * 
- * Uses sqlite-vec for native vector search and JS cosine similarity for missing indexes.
+ * Uses sqlite-vec for native cosine search and JS when the extension is unavailable.
  */
 export class VectorStore {
     private db: Database.Database;
@@ -558,8 +558,7 @@ export class VectorStore {
     }
 
     /**
-     * Native vec0 search — now fully offloaded to the worker thread to avoid
-     * blocking the Electron main event loop during expensive ANN queries.
+     * Score eligible BLOBs with native cosine distance in the worker.
      */
     private async searchSimilarNative(
         queryEmbedding: number[],
@@ -571,7 +570,7 @@ export class VectorStore {
         const queryBlob = this.embeddingToBlob(queryEmbedding);
         const dim = queryEmbedding.length;
         try {
-            const matches = await this.postToWorker<ScoredChunk[] | null>({
+            return await this.postToWorker<ScoredChunk[]>({
                 type: 'nativeVecSearch',
                 dbPath: this.dbPath,
                 extPath: this.extPath,
@@ -582,7 +581,6 @@ export class VectorStore {
                 limit,
                 minSimilarity
             });
-            if (matches) return matches;
         } catch (e) {
             console.error('[VectorStore] Native vec search (worker) failed, falling back to JS:', e);
         }
@@ -879,7 +877,7 @@ export class VectorStore {
     }
 
     /**
-     * Native vec0 summary search — fully offloaded to the worker thread.
+     * Native cosine summary search in the worker.
      */
     private async searchSummariesNative(
         queryEmbedding: number[],
@@ -889,7 +887,7 @@ export class VectorStore {
         const queryBlob = this.embeddingToBlob(queryEmbedding);
         const dim = queryEmbedding.length;
         try {
-            const matches = await this.postToWorker<{ meetingId: string; summaryText: string; similarity: number }[] | null>({
+            return await this.postToWorker<{ meetingId: string; summaryText: string; similarity: number }[]>({
                 type: 'nativeVecSearchSummaries',
                 dbPath: this.dbPath,
                 extPath: this.extPath,
@@ -898,7 +896,6 @@ export class VectorStore {
                 spaceKey,
                 limit
             });
-            if (matches) return matches;
         } catch (e) {
             console.error('[VectorStore] Native summary search (worker) failed, falling back to JS:', e);
         }

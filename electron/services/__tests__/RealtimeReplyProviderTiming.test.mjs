@@ -22,6 +22,49 @@ function fixture(t, fetch, acquire = async () => {}) {
   return { run, events, helper };
 }
 
+test('a runtime model switch cancels queued work, rejects late cloud replies and retracts visible cards',async t=>{
+  const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
+  let resume,finish;
+  const events=[],sent=[];
+  const {helper}=fixture(t,async(_url,init)=>{
+    sent.push(init.signal);
+    return new Promise(resolve=>{finish=()=>resolve(new Response(JSON.stringify({content:JSON.stringify({
+      shouldRespond:true,evidence:'insufficient',reply:'需要确认。',sourceIds:[],
+    })})));});
+  },()=>new Promise(resolve=>{resume=resolve;}));
+  const engine=new RealtimeReplyEngine({
+    llm:helper,modeId:'general',sessionGeneration:'one',allowed:()=>true,
+    materials:async()=>[],thirdParties:()=>[],emit:e=>events.push(e),
+  });
+  t.after(()=>engine.stop());
+  const settle=()=>new Promise(resolve=>setImmediate(resolve));
+  const ask=async id=>{
+    engine.onFinal({id,time:Date.now(),revision:1,speaker:'other',text:'交期能确认吗？'});
+    t.mock.timers.tick(350);
+    await settle();
+  };
+  await ask('queued');
+  helper.setModel('ollama-local');
+  resume();await settle();
+  assert.equal(sent.length,0);
+  helper.setModel('natively');
+  await ask('in-flight');
+  resume();await settle();
+  helper.setModel('gemini');
+  assert.ok(sent[0].aborted);
+  finish();await settle();
+  assert.deepEqual(events,[]);
+  helper.setModel('natively');
+  await ask('card');
+  resume();await settle();finish();await settle();
+  assert.equal(events[0].type,'show');
+  helper.setLocalOnlyMode(true);
+  assert.equal(events[1].type,'retract');
+  assert.equal(engine.read(events[0].key),null);
+  assert.equal(engine.ack(events[0].key),null);
+});
+
 test('R2 avoids synchronous progress logs and still emits the provider timings', async t => {
   const {run,events}=fixture(t,async()=>new Response('{"content":"ok"}'));
   const log=t.mock.method(console,'log',()=>{});
