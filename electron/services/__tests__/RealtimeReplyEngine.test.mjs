@@ -472,6 +472,17 @@ test('only unambiguous dismissals suppress generation, never a new question or r
   }
 });
 
+for (const text of ['明天可以交货吗？上一题我看到了，不用了。','报价多少？运费我找到了，不用了。']) {
+  test('preserve the complete question before a separate self-answer: '+text,async t=>{
+    const {engine,requests,tick}=fixture(t);
+    t.after(()=>engine.stop());
+    engine.onFinal(turn(text));
+    await tick(350);
+    assert.equal(requests.length,1);
+    assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,text);
+  });
+}
+
 test('permission checks that cross expiry cannot dispatch or confirm',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   t.after(()=>engine.stop());
@@ -550,6 +561,21 @@ test('a tail merge after a history repair still includes all six preceding turns
   await tick(350);
   const data=JSON.parse(requests[0].prompt.split('\n').at(-1));
   assert.deepEqual(Object.values(data.history).map(t=>t.text),[3,4,5,6,7,8].map(i=>'先前说明'+i));
+});
+
+test('a higher accepted revision restores a deleted turn without replaying the old version',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const source={...turn('交付周三。','x'),speaker:'me',revision:0};
+  engine.onFinal(source);
+  engine.removeSource('x',1);
+  engine.onFinal({...source,revision:1,historical:true});
+  assert.equal(engine.index.get('x'),undefined);
+  engine.onFinal({...source,revision:2,text:'交付周五。',historical:true});
+  engine.onFinal(turn('能否发货？'));
+  await tick(350);
+  assert.match(requests[0].prompt,/交付周五/);
+  assert.doesNotMatch(requests[0].prompt,/交付周三/);
 });
 
 test('consecutive source removals refill the six most recent valid turns',async t=>{

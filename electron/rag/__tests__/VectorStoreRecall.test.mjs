@@ -148,6 +148,20 @@ test('nearly parallel vectors remain ordered even when native float32 distances 
   assert.equal((await store.searchSummaries(query, 1, 'active'))[0].meetingId, 'm1');
 });
 
+test('identical nonzero vectors do not each require exact JS rescoring', async t => {
+  const {db,store,query}=setup(t);
+  db.prepare("INSERT INTO meetings(id,embedding_space) VALUES('m','active')").run();
+  query.fill(1);
+  const put=db.prepare("INSERT INTO chunks(id,meeting_id,cleaned_text,embedding) VALUES(?,'m','same',?)");
+  for(let id=1;id<=512;id++)put.run(id,Buffer.from(Float32Array.from(query).buffer));
+  let calls=0;
+  const register=db.function.bind(db);
+  db.function=(name,options,fn)=>register(name,options,function(a,b){calls++;return fn(a,b);});
+  const rows=await store.searchSimilar(query,{spaceKey:'active',limit:3});
+  assert.deepEqual(rows.map(r=>r.id),[1,2,3]);
+  assert.ok(calls<=3, 'exact comparisons: '+calls);
+});
+
 test('a zero query breaks all ties by id without scoring the whole corpus', async t => {
   const { db, store, query } = setup(t);
   db.exec(`

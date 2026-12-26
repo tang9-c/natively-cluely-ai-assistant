@@ -68,6 +68,80 @@ function fixture(t) {
   return { session, chunks, index, ragManager, pipeline, send, store, delivered };
 }
 
+test('a premerged turn cannot claim an already accepted standalone segment', async t => {
+  const { session, index, send, delivered } = fixture(t);
+  await index.start('fixture');
+  send('a','交付周三。');
+  send('m','交付周三，验收周六。',0,1100,{ rawSegmentIds:['a','b'] });
+  send('a','交付周五。',1);
+  assert.deepEqual(session.getFullTranscript().map(s=>s.text), ['交付周五。']);
+  assert.deepEqual(index.acceptedSegments.map(s=>s.text), ['交付周五。']);
+  assert.deepEqual(overlayTranscript(delivered), ['交付周五。']);
+});
+
+test('explicit replay with an earlier timestamp does not insert a second owner', async t => {
+  const { session, index, send, delivered } = fixture(t);
+  await index.start('fixture');
+  send('a','交付周三。');
+  send('copy','交付周三。',0,900,{rawSegmentIds:['a']});
+  send('copy','交付周五。',1,900);
+  assert.deepEqual(session.getFullTranscript().map(s=>s.text), ['交付周五。']);
+  assert.deepEqual(index.acceptedSegments.map(s=>s.text), ['交付周五。']);
+  assert.deepEqual(overlayTranscript(delivered), ['交付周五。']);
+});
+
+test('a whole revision introducing new fragments also protects their boundaries', async t => {
+  const { session, index, send } = fixture(t);
+  await index.start('fixture');
+  send('m','交付周三。');
+  send('m','交付周三，验收周六。',1,1000,{rawSegmentIds:['a','b']});
+  send('b','验收周日。',2);
+  assert.deepEqual(session.getFullTranscript().map(s=>s.text), ['交付周三，验收周六。']);
+  assert.deepEqual(index.acceptedSegments.map(s=>s.text), ['交付周三，验收周六。']);
+});
+
+test('a late preview and rejected final cannot reopen a corrected turn', async t => {
+  const { send, delivered } = fixture(t);
+  send('a','项目周三交付。');
+  send('a','项目周五交付。',1);
+  send('a','项目周三交付',0,1000,{final:false});
+  send('a','项目周三交付。');
+  send('b','新预览',0,2000,{final:false});
+  assert.deepEqual(overlayTranscript(delivered.slice(0,-1)), ['项目周五交付。']);
+  assert.deepEqual(overlayTranscript(delivered), ['项目周五交付。','新预览']);
+});
+
+test('space change during re-encoding cannot stamp mixed vectors as current', async t => {
+  const { index, send, store, pipeline, chunks } = fixture(t);
+  const vectors=[], stamps=[];
+  let space='old', change=false;
+  Object.assign(store,{
+    saveChunks(batch){ chunks.push(...batch.map(c=>c.text)); return batch.map((_,i)=>i); },
+    deleteChunksForMeeting(){chunks.length=vectors.length=0;},
+    storeEmbedding(id,v){vectors[id]=v;},
+    stampMeetingSpaceIfUnset(_id,_provider,_dim,key){ stamps.push(key); },
+  });
+  Object.assign(pipeline,{
+    isReady:()=>true,getActiveSpaceKey:()=>space,getActiveProviderName:()=> 'fixture',getActiveDimensions:()=>2,
+    async getEmbedding(){const v=space==='old'?[1,0]:[0,1];if(change)space='new';return v;},
+  });
+  await index.start('fixture');
+  send('a','交付周三。');
+  await index.tick(true);
+  change=true;
+  send('a','交付周五。',1);
+  await new Promise(setImmediate);
+  await index.tick(true);
+  assert.equal(stamps.at(-1),'new');
+  assert.deepEqual(vectors,[[0,1]]);
+  change=false;
+  space='old';
+  send('b','确认验收日期。',0,6000);
+  await index.tick(true);
+  assert.equal(stamps.at(-1),'old');
+  assert.ok(vectors.length && vectors.every(v=>v[0]===1));
+});
+
 test('a provider-merged turn with unknown boundaries only accepts whole replacements', async t => {
   const { session, index, send, delivered } = fixture(t);
   await index.start('fixture');

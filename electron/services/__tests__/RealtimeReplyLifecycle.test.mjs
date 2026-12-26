@@ -40,7 +40,7 @@ test('forbidden retention stays forbidden even if a later setting enables saving
 test('live revocation discards unflushed tail, refuses delayed embedding and permits next meeting',async t=>{
   const task=Promise.withResolvers();let writes=0,embeds=0;
   const index=new LiveRAGIndexer({saveChunks:()=>{writes++;return [1]},storeEmbedding:()=>{embeds++;}},
-    {isReady:()=>true,getEmbedding:()=>task.promise});
+    {isReady:()=>true,getActiveSpaceKey:()=>'fixture:1',getEmbedding:()=>task.promise});
   t.after(()=>index.dispose());
   await index.start('first');
   index.feedSegments([make(1,'原始审批已经完成，可以安排后续的到货验收时间。')]);

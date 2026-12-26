@@ -291,6 +291,44 @@ test('plain text output still classifies visible errors', async () => {
   assert.ok(result.errors.some(line => line.includes('TypeError')));
 });
 
+test('cancellation while optimizing the image prevents provider dispatch', async () => {
+  const { service,optimizer } = await makeService();
+  const controller = new AbortController();
+  const provider = fakeProvider();
+  const optimize = optimizer.optimize.bind(optimizer);
+  optimizer.optimize = async (...args) => {
+    const image = await optimize(...args);
+    controller.abort();
+    return image;
+  };
+  await assert.rejects(service.understand(baseRequest({
+    abortSignal:controller.signal,providerPolicy:{__providersOverride:[provider]},
+  })), {name:'AbortError'});
+  assert.equal(provider.calls.length,0);
+});
+
+test('same image never reuses a cancelled or completed meeting question', async () => {
+  const { service } = await makeService({ hash: 'same-image' });
+  const controller = new AbortController();
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  let calls = 0;
+  const provider = fakeProvider({ invoke: async () => {
+    if (++calls === 1) { started.resolve(); return pending.promise; }
+    return 'Visible result ' + calls;
+  }});
+  const ask = (transcript, abortSignal) => service.understand(baseRequest({
+    transcript, abortSignal, providerPolicy:{__providersOverride:[provider]},
+  }));
+  const old = ask('meeting A',controller.signal);
+  await started.promise;
+  controller.abort();
+  pending.resolve('A only');
+  await assert.rejects(old, {name:'AbortError'});
+  assert.equal(service.getLastResult(),null);
+  assert.equal((await ask('meeting B')).extractedText,'Visible result 2');
+  assert.equal((await ask('meeting C')).extractedText,'Visible result 3');
+});
+
 test('same image hash reuses cached result and avoids a second provider call', async () => {
   const provider = fakeProvider({ id: 'cloud', output: 'Cached visible summary.' });
   const { service } = await makeService({ hash: 'hash-cache' });

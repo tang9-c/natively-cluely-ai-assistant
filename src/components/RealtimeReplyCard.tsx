@@ -22,21 +22,6 @@ export function fullyReadable(node: HTMLElement): boolean {
   return true;
 }
 
-// Sample the actual text lines, not the card padding or the surrounding overlay.
-function textCovered(node: HTMLElement): boolean {
-  const range = document.createRange();
-  range.selectNodeContents(node);
-  const lines = range.getClientRects();
-  if (!lines.length) return true;
-  for (const line of Array.from(lines)) {
-    const y = line.top + line.height / 2;
-    for (const x of [line.left + 1, line.left + line.width / 2, line.right - 1]) {
-      if (!node.contains(document.elementFromPoint(x,y))) return true;
-    }
-  }
-  return false;
-}
-
 export function RealtimeReplyCard() {
   const [card, setCard] = useState<ReplyCard | null>(null);
   const element = useRef<HTMLDivElement>(null);
@@ -69,26 +54,23 @@ export function RealtimeReplyCard() {
     if (!card) return;
     const { sessionGeneration, triggerId, version } = card;
     const discard = () => setCard(current => current === card ? null : current);
-    let observer: MutationObserver | undefined;
-    let frame: number;
-    const check = () => {
-      const node = element.current;
-      if (!node || !fullyReadable(node) || document.hidden || Date.now() >= card.expiresAt) return discard();
-      if (textCovered(node)) {
-        // Only wait while obscured. The main process retracts unconfirmed cards on expiry.
-        observer ??= new MutationObserver(() => {
-          observer?.disconnect();
-          frame = requestAnimationFrame(check);
-        });
-        observer.observe(document.body, {subtree:true, childList:true, attributeFilter:['class','style','hidden']});
-        return;
-      }
+    const node = element.current;
+    if (!node) return;
+    // Chromium checks painted occlusion, including click-through overlays.
+    const options = { trackVisibility: true, delay: 100, threshold: 1 };
+    const observer = new IntersectionObserver(entries => {
+      const entry = entries.at(-1);
+      if (!fullyReadable(node) || document.hidden || Date.now() >= card.expiresAt) return discard();
+      if (!entry || !('isVisible' in entry) || !entry.isVisible || entry.intersectionRatio < 1) return;
+      observer.disconnect();
       void window.electronAPI.ackRealtimeReply({ sessionGeneration, triggerId, version })
         .then(ok => { if (!ok) discard(); }, discard);
-    };
-    frame = requestAnimationFrame(() => { frame = requestAnimationFrame(check); });
+    }, options);
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => observer.observe(node));
+    });
     return () => {
-      observer?.disconnect();
+      observer.disconnect();
       cancelAnimationFrame(frame);
     };
   }, [card]);

@@ -50,7 +50,6 @@ export class RealtimeReplyEngine {
   private displayed?: ReplyKey;
   private candidate?: {card: ReplyCard; question: Turn; prepared: Prepared; ids: string[]; visible: boolean};
 
-  private withdrawn = new Set<string>();
   private readonly sourceRevisions = new Map<string, number>();
   private missing = new Map<string, Turn>();
   private encoding?: {turn: Turn; task: Promise<number[]>};
@@ -118,11 +117,11 @@ export class RealtimeReplyEngine {
 
   // Source revisions identify replayed finals. Index revisions also track merges and identity changes.
   isDuplicate(id: string, revision: number): boolean {
-    return this.withdrawn.has(id) || (this.sourceRevisions.get(id) ?? -1) >= revision;
+    return (this.sourceRevisions.get(id) ?? -1) >= revision;
   }
 
-  removeSource(id: string): void {
-    this.withdrawn.add(id);
+  removeSource(id: string, revision = 0): void {
+    this.sourceRevisions.set(id, Math.max(revision,this.sourceRevisions.get(id) ?? 0));
     const source = this.index.get(id);
     if (!source) return;
     this.index.remove(id);
@@ -147,7 +146,7 @@ export class RealtimeReplyEngine {
   }
 
   onFinal(turn: Turn): void {
-    if (this.stopped || this.withdrawn.has(turn.id) || !turn.text.trim()) return;
+    if (this.stopped || !turn.text.trim()) return;
     if ((this.sourceRevisions.get(turn.id) ?? -1) > turn.revision) return;
     const original = turn;
     const prior = this.index.get(turn.id);
@@ -414,7 +413,6 @@ export class RealtimeReplyEngine {
     this.invalidate();
     this.index.clear();
     this.missing.clear();
-    this.withdrawn.clear();
     this.sourceRevisions.clear();
     this.deps.local?.release?.();
     this.recent = [];

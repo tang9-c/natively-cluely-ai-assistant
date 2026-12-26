@@ -837,7 +837,7 @@ export class IntelligenceEngine extends EventEmitter {
     ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
         const result = this.session.handleTranscript(segment, id => {
             this.invalidateActionSource({ segmentId: id });
-            this.realtimeReply?.removeSource(id);
+            this.realtimeReply?.removeSource(id, segment.editRevision);
             onRemoved?.(id);
         });
         this.lastTranscriptTime = Date.now();

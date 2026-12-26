@@ -346,6 +346,25 @@ export class SessionTracker {
             }
             return null;
         }
+        const tail = this.fullTranscript.at(-1);
+        const lastItem = this.contextItems.at(-1);
+        const wholeCopy = known === undefined && tail?.segmentId && segment.rawSegmentIds?.includes(tail.segmentId) &&
+            tail.speakerId === segment.speakerId && tail.providerSpeakerId === segment.providerSpeakerId &&
+            tail.speaker === segment.speaker && Math.abs(tail.timestamp - segment.timestamp) < 500 &&
+            tail.text.trim() === text;
+        // A raw ID can belong to only one turn. Allow explicitly linked retransmissions.
+        if (segment.rawSegmentIds?.length) {
+            const owner = wholeCopy && tail?.segmentId ? tail.segmentId : this.resolveSpeakerVerificationOverrideKey(incomingSegmentKey);
+            if (segment.rawSegmentIds.some(id => this.finalRevisions.has(id) &&
+                this.resolveSpeakerVerificationOverrideKey(id) !== owner)) return null;
+            for (const id of segment.rawSegmentIds) {
+                if (id === incomingSegmentKey || this.finalRevisions.has(id)) continue;
+                // No fragment boundaries: only the whole turn can be revised.
+                this.finalRevisions.set(id, Infinity);
+                this.speakerVerificationOverrideAliases.set(id, owner);
+            }
+        }
+
         this.speakerVerificationOverrideAliases.set(legacyKey, incomingSegmentKey);
 
         const contextItem: ContextItem = {
@@ -403,13 +422,16 @@ export class SessionTracker {
         }
 
         this.finalRevisions.set(incomingSegmentKey, revision);
-        for (const id of segment.rawSegmentIds ?? []) {
-            // Provider-merged text has no editable boundaries for previously unseen
-            // fragments. Only a new revision of the complete turn may replace it.
-            if (!this.finalRevisions.has(id)) this.finalRevisions.set(id, Infinity);
+        if (wholeCopy && tail?.segmentId) {
+            this.wholeCopies.add(incomingSegmentKey);
+            this.remapSpeakerVerificationOverrideKey(incomingSegmentKey, tail.segmentId);
+            tail.rawSegmentIds = Array.from(new Set([
+                ...(tail.rawSegmentIds ?? []), tail.segmentId,
+                ...(segment.rawSegmentIds ?? []), incomingSegmentKey,
+            ]));
+            return null;
         }
 
-        const tail = this.fullTranscript.at(-1);
         if (tail && segment.timestamp < tail.timestamp) {
             const index = this.fullTranscript.findIndex(item => item.timestamp > segment.timestamp);
             this.fullTranscript.splice(index, 0, segment);
@@ -417,26 +439,6 @@ export class SessionTracker {
             if (near >= 0) this.contextItems.splice(near,0,contextItem);
             this.evictOldEntries();
             return {role, segment, historical:true};
-        }
-
-        // A provider alias must explicitly link the previous turn. Text alone is not an identity.
-        const lastItem = this.contextItems[this.contextItems.length - 1];
-        if (lastItem?.segmentId && tail?.segmentId === lastItem.segmentId &&
-            segment.rawSegmentIds?.includes(lastItem.segmentId) &&
-            tail.speakerId === segment.speakerId && tail.providerSpeakerId === segment.providerSpeakerId &&
-            lastItem.role === role &&
-            Math.abs(lastItem.timestamp - segment.timestamp) < 500 &&
-            lastItem.text === text) {
-            const retained = tail;
-            if (retained?.segmentId) {
-                this.wholeCopies.add(incomingSegmentKey);
-                this.remapSpeakerVerificationOverrideKey(incomingSegmentKey, retained.segmentId);
-                retained.rawSegmentIds = Array.from(new Set([
-                    ...(retained.rawSegmentIds ?? []), retained.segmentId,
-                    ...(segment.rawSegmentIds ?? []), incomingSegmentKey,
-                ]));
-            }
-            return null;
         }
 
         // Only new, non-duplicate finals can extend the previous utterance.
@@ -585,7 +587,8 @@ export class SessionTracker {
                 if (segment.segmentId && (this.finalRevisions.get(segment.segmentId) ?? -1) >= (segment.editRevision ?? 0)) {
                     return null;
                 }
-                if (isInternalTranscriptPrompt(segment.text)) return this.addTranscript(segment, onRemoved);
+                const accepted = this.addTranscript(segment, onRemoved);
+                if (!accepted) return null;
                 // Add segment to rolling buffer and evict old entries
                 this.recentInterviewerBuffer.push({ segmentId: segment.segmentId, text: segment.text, timestamp: segment.timestamp });
                 const bufferCutoff = Date.now() - SessionTracker.INTERVIEWER_BUFFER_WINDOW_MS;
@@ -601,6 +604,7 @@ export class SessionTracker {
                         this.setCodingQuestion(combinedText, 'transcript');
                     }
                 }
+                return accepted;
             }
         }
 

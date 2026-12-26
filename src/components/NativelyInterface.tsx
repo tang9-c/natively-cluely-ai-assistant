@@ -2065,6 +2065,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           setRollingSegments(previous => rollingItems.reduce((items, transcript) => {
             const id = transcript.canonicalSegmentId ?? transcript.segmentId;
             if (transcript.removed) return items.filter(item => item.segmentId !== id);
+            if (id && !transcript.final && items.some(item => item.final &&
+              (item.segmentId === id || item.rawSegmentIds?.includes(id)))) return items;
             const normalized = { ...transcript, segmentId: id,
               text: transcript.canonicalText ?? transcript.text,
               rawSegmentIds: transcript.canonicalRawSegmentIds ?? transcript.rawSegmentIds };

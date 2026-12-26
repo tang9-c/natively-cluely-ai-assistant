@@ -65,6 +65,7 @@ export type ScreenType =
   | 'unknown';
 
 export interface ScreenUnderstandingRequest {
+  abortSignal?: AbortSignal;
   modeId: string;
   modeTemplateType?: string;
   transcript?: string;
@@ -131,6 +132,7 @@ export class ScreenUnderstandingService {
   }
 
   async understand(request: ScreenUnderstandingRequest): Promise<ScreenUnderstandingResult> {
+    request.abortSignal?.throwIfAborted();
     const started = Date.now();
     const warnings: string[] = [];
     const mode: ScreenUnderstandingMode = (request.screenUnderstandingMode || 'vision_first') as ScreenUnderstandingMode;
@@ -191,7 +193,9 @@ export class ScreenUnderstandingService {
     // If the file cannot be hashed, bypass both caches rather than guessing.
     const latestPath = validPaths[validPaths.length - 1];
     const imageHash = await this.imageHashService.computeHash(latestPath);
-    if (imageHash) {
+    request.abortSignal?.throwIfAborted();
+    const reusable = !request.transcript?.trim();
+    if (imageHash && reusable) {
       const cached = this.cacheLookup(imageHash);
       if (cached) return { ...cached, imagePaths: validPaths, imagePath: latestPath };
     }
@@ -226,6 +230,7 @@ export class ScreenUnderstandingService {
 
     // Run the chain.
     const result = await runVisionFallback({
+      abortSignal: request.abortSignal,
       imagePath: latestPath,
       cacheKey: imageHash,
       mode,
@@ -236,6 +241,7 @@ export class ScreenUnderstandingService {
       optimizationProfile: profile,
     });
 
+    request.abortSignal?.throwIfAborted();
     const out = this.assembleResult(result, {
       request,
       warnings,
@@ -244,7 +250,7 @@ export class ScreenUnderstandingService {
       imageHash,
       isTechnical,
     });
-    this.lastResult = out;
+    if (reusable) this.lastResult = out;
     return out;
   }
 

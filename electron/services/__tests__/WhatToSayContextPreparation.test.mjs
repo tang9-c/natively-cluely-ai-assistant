@@ -398,7 +398,7 @@ test('screen readiness cache detects replacement at the same path', async t => {
       anyVisionProviderConfigured: () => true,
       anyLocalVisionProviderConfigured: () => false,
     },
-    imagePaths: [file], userDataDir: dir, validateImagePath: () => ({ isValid: true }),
+    question: '', imagePaths: [file], userDataDir: dir, validateImagePath: () => ({ isValid: true }),
     modeEvent: { productContract: { outputType: 'spoken_response', contextNeedDecision: decision({ screen: 'required' }) } },
     screenUnderstandingServiceFactory: () => ({
       async understand({ providerPolicy }) {
@@ -419,4 +419,6 @@ test('screen readiness cache detects replacement at the same path', async t => {
   assert.equal(blocked.screenContext, undefined);
   assert.equal((await prepareWhatToSayContext(input)).screenContext?.extractedText, 'other');
   assert.equal(reads, 2);
+  for (const question of ['Meeting A', 'Meeting B']) await prepareWhatToSayContext({...input,question});
+  assert.equal(reads, 4);
 });

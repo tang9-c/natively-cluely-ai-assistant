@@ -162,6 +162,9 @@ async function run(){
   assert.equal(await js('document.elementFromPoint(20,15)?.id'),'cover');
   await sleep(80);
   assert.equal(history().length,0,'covered text must not be acknowledged');
+  await js('document.getElementById("cover").style.pointerEvents="none"');
+  await sleep(250);
+  assert.equal(history().length,0,'a click-through cover still hides the text');
   await js('document.getElementById("cover").remove()');
   await until(()=>history().length===1,'first painted ack');
   await expectCard('acknowledged');

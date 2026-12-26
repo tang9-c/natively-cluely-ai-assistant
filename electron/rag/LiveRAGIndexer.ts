@@ -60,6 +60,7 @@ export class LiveRAGIndexer {
     private processingPromise: Promise<boolean> | null = null;
     private stoppingPromise: Promise<void> | null = null;
     private isActive = false;
+    private indexedSpace?: string;
     private disposed = false;
     private canWrite = () => true;
 
@@ -84,6 +85,7 @@ export class LiveRAGIndexer {
         this.acceptedSegments = [];
         this.identityRevision++;
         this.identityRebuildPending = false;
+        this.indexedSpace = undefined;
         this.chunkCounter = 0;
         this.indexedChunkCount = 0;
         this.processingPromise = null;
@@ -130,11 +132,16 @@ export class LiveRAGIndexer {
         this.rebuildLiveChunks();
     }
 
-    private rebuildLiveChunks(): void {
-        const revision = ++this.identityRevision;
+    private invalidateChunks(): void {
+        this.identityRevision++;
         this.identityRebuildPending = true;
         this.allSegments = this.acceptedSegments.slice();
         this.indexedChunkCount = 0;
+    }
+
+    private rebuildLiveChunks(): void {
+        this.invalidateChunks();
+        const revision = this.identityRevision;
         // Invalidate queries immediately. Only the latest revision rebuilds after the old writer exits.
         void (this.processingPromise ?? Promise.resolve()).then(() => {
             if (revision === this.identityRevision && this.identityRebuildPending) return this.tick(true);
@@ -190,6 +197,10 @@ export class LiveRAGIndexer {
         if (!this.isActive || !this.meetingId) return false;
 
         if (!this.canWrite()) return false;
+        const space = this.embeddingPipeline.isReady() ? this.embeddingPipeline.getActiveSpaceKey() : undefined;
+        if (this.indexedSpace && this.indexedSpace !== space && !this.identityRebuildPending) {
+            this.invalidateChunks();
+        }
         const batchEnd = this.allSegments.length;
         if (!this.identityRebuildPending && (batchEnd === 0 || (!force && batchEnd < MIN_NEW_SEGMENTS))) return false;
 
@@ -199,10 +210,9 @@ export class LiveRAGIndexer {
 
         try {
             const rebuilding = this.identityRebuildPending && this.chunkCounter > 0;
-            const space = rebuilding && batchEnd > 0 && this.embeddingPipeline.isReady()
-                ? this.embeddingPipeline.getActiveSpaceKey() : undefined;
-            const previous = rebuilding ? this.clearLiveChunks(meetingId, space) : undefined;
+            const previous = rebuilding ? this.clearLiveChunks(meetingId, batchEnd ? space : undefined) : undefined;
             if (rebuilding && !previous) return false;
+            this.indexedSpace = space;
             // 1. Snapshot the current prefix. Segments appended while awaiting
             // embeddings stay beyond batchEnd and are handled by the next tick.
             const newSegments = this.allSegments.slice(0, batchEnd);
@@ -238,15 +248,18 @@ export class LiveRAGIndexer {
             console.log(`[LiveRAGIndexer] Saved ${indexedChunks.length} chunks (${this.chunkCounter} total) for meeting ${meetingId}`);
 
             // 5. Embed each chunk (fire-and-forget per chunk, but sequential to avoid rate limits)
-            if (this.embeddingPipeline.isReady()) {
+            if (space) {
                 let embeddedCount = 0;
                 for (let i = 0; i < chunkIds.length; i++) {
                     try {
                         if (this.disposed || identityRevision !== this.identityRevision || !this.canWrite()) return false;
                         const text = indexedChunks[i].text;
-                        const reused = space && space === this.embeddingPipeline.getActiveSpaceKey() ? previous?.get(text) : undefined;
-                        const embedding = reused ?? await this.embeddingPipeline.getEmbedding(text);
+                        const embedding = previous?.get(text) ?? await this.embeddingPipeline.getEmbedding(text);
                         if (this.disposed || identityRevision !== this.identityRevision || !this.canWrite()) return false;
+                        if (space !== this.embeddingPipeline.getActiveSpaceKey()) {
+                            this.rebuildLiveChunks();
+                            return false;
+                        }
                         this.vectorStore.storeEmbedding(chunkIds[i], embedding);
                         embeddedCount++;
                     } catch (err) {
@@ -254,6 +267,10 @@ export class LiveRAGIndexer {
                         console.warn(`[LiveRAGIndexer] Failed to embed chunk ${chunkIds[i]}:`, err);
                         // Continue with remaining chunks — partial indexing is better than none
                     }
+                }
+                if (space !== this.embeddingPipeline.getActiveSpaceKey()) {
+                    this.rebuildLiveChunks();
+                    return false;
                 }
                 this.indexedChunkCount += embeddedCount;
                 console.log(`[LiveRAGIndexer] Embedded ${embeddedCount}/${chunkIds.length} chunks (${this.indexedChunkCount} total with embeddings)`);
@@ -263,9 +280,8 @@ export class LiveRAGIndexer {
                 // "unknown-space" re-index. Only stamps if currently NULL.
                 if (embeddedCount > 0) {
                     const providerName = this.embeddingPipeline.getActiveProviderName();
-                    const space = this.embeddingPipeline.getActiveSpaceKey();
                     const dims = this.embeddingPipeline.getActiveDimensions();
-                    if (providerName && space && dims) {
+                    if (providerName && dims) {
                         this.vectorStore.stampMeetingSpaceIfUnset(meetingId, providerName, dims, space);
                     }
                 }

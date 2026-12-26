@@ -107,6 +107,7 @@ export interface VisionInvocationParams {
 }
 
 export interface RunFallbackParams {
+  abortSignal?: AbortSignal;
   imagePath: string;
   cacheKey?: string;                              // full image content hash for optimizer cache
   mode: VisionMode;
@@ -173,6 +174,7 @@ export async function runVisionFallback(params: RunFallbackParams): Promise<Visi
   let sawAtLeastOneAttempt = false;
 
   for (let i = 0; i < params.providers.length; i++) {
+    params.abortSignal?.throwIfAborted();
     const provider = params.providers[i];
 
     // 1. configured check
@@ -285,12 +287,11 @@ export async function runVisionFallback(params: RunFallbackParams): Promise<Visi
       controller.abort(error);
       rejectTimeout?.(error);
     }, timeoutMs);
-    const invocationPromise = Promise.resolve().then(() => provider.invoke({
-      optimized,
-      systemPrompt: params.systemPrompt,
-      userPrompt: params.userPrompt,
-      signal: controller.signal,
-    }));
+    const signal = params.abortSignal ? AbortSignal.any([params.abortSignal, controller.signal]) : controller.signal;
+    const invocationPromise = Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return provider.invoke({ optimized, systemPrompt: params.systemPrompt, userPrompt: params.userPrompt, signal });
+    });
 
     try {
       const output = await Promise.race([invocationPromise, timeoutPromise]);

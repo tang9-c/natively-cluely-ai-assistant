@@ -506,7 +506,9 @@ async function prepareScreenContext(input: {
     }
 
     // Never reuse an earlier screenshot summary after screenshot access is revoked.
-    const cacheKey = input.providerScopes?.screenshots === false ? undefined : await getScreenCacheKey(paths);
+    // Vision answers can incorporate the question. Only image-only results are reusable.
+    const cacheKey = input.providerScopes?.screenshots === false || input.request.question?.trim()
+        ? undefined : await getScreenCacheKey(paths);
     input.request.abortSignal?.throwIfAborted();
     const cached = cacheKey && input.service.readScreenResult(cacheKey, input.now());
     if (cached) {
@@ -539,6 +541,7 @@ async function prepareScreenContext(input: {
             addUniqueReason(input.degradedReasons, localVisionAvailable ? 'screen_context_scope_blocked' : 'screen_context_no_vision_provider');
         }
         const sur = await sus.understand({
+            abortSignal: input.request.abortSignal,
             modeId: 'what-to-say',
             transcript: input.request.question,
             userAction: 'what_to_say',
