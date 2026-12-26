@@ -84,7 +84,28 @@ export function matchesReceipt(display, record) {
 
 // The caller supplies the preregistered scenario list, window acknowledgements,
 // SQLite history and actual transport attempts separately from the scored rows.
-function reconcile(rows,evidence,failures) {
+function preparationDuration(sample, sentAt) {
+  const intervals = sample.prepareIntervals;
+  if (!Array.isArray(intervals) || !intervals.length || intervals.some(range =>
+    !Array.isArray(range) || range.length !== 2 || !range.every(finite) ||
+    range[0] < sample.finalizedAt || range[1] < range[0] || range[1] > sentAt)) return NaN;
+  let end = 0, total = 0;
+  for (const [a,b] of [...intervals].sort((x,y)=>x[0]-y[0])) {
+    total += Math.max(0,b-Math.max(a,end));
+    end = Math.max(end,b);
+  }
+  return total;
+}
+
+function legalSilence(attempt, sample) {
+  if (!attempt) return ['navigation','filler','third_party','self','ended','withdrawn'].includes(sample?.localSkip);
+  const body = attempt.silence;
+  return !sample?.localSkip && attempt.disposition === 'silent' && attempt.reply === null &&
+    body?.shouldRespond === false && Object.keys(body).length === 4 && body.reply === '' &&
+    body.evidence === 'not_required' && Array.isArray(body.sourceIds) && !body.sourceIds.length;
+}
+
+function reconcile(rows,evidence,failures,silent) {
   const {manifest,displays,records,transports,reviews,verifiedSources,measurements} = evidence ?? {};
   if (![manifest,displays,records,transports,reviews,verifiedSources,measurements].every(Array.isArray)) {
     failures.add('missing evidence');
@@ -96,12 +117,15 @@ function reconcile(rows,evidence,failures) {
   for (const entry of manifest) {
     const key = decisionKey(entry);
     const q = entry.question;
-    const input = JSON.stringify([q?.text,q?.revision,entry.contextDigest,entry.targetSource]);
+    const input = JSON.stringify([q?.text,q?.revision,entry.scenarioDigest,entry.targetSource,
+      entry.targetDistance,entry.commitment,entry.conditions]);
     const normalized = nonempty(q?.text) ? q.text.trim().replace(/[？?。！!]+$/u,'') : '';
-    const content = JSON.stringify([normalized,entry.contextDigest]);
+    const content = JSON.stringify([normalized,entry.scenarioDigest]);
     if (!normalized || !nonempty(q?.id) || !finite(q.time) || !Number.isSafeInteger(q.revision) || q.revision < 0 ||
         (entry.target && (entry.targetSource?.kind !== 'transcript' || !sourceKeys([entry.targetSource]) ||
-          entry.targetSource.id === q.id)) ||
+          entry.targetSource.id === q.id || !Number.isSafeInteger(entry.targetDistance) ||
+          entry.targetDistance <= 6 || entry.recentSubstitute !== false)) ||
+        !nonempty(entry.scenarioDigest) || !sourceKeys(entry.orderedSources) ||
         !nonempty(entry.contextDigest) || (paired.has(entry.family) && paired.get(entry.family) !== input) ||
         (inputs.has(content) && inputs.get(content) !== entry.family)) {
       failures.add('registration');
@@ -116,6 +140,13 @@ function reconcile(rows,evidence,failures) {
     families.set(entry.family,entry.sceneId);
     registered.set(key,entry);
     scenes.set(entry.sceneId,entry.family);
+  }
+  for (const [group, entries] of Map.groupBy(manifest, e=>e.mode+'/'+e.path)) {
+    const commitments = {approved:'yes',refused:'no',guarantee:'unknown',third_party:'unknown'};
+    const conditions = new Set(entries.filter(e=>Object.hasOwn(commitments,e.commitment) &&
+      commitments[e.commitment] === e.goal).flatMap(e=>e.conditions ?? []));
+    if (Object.entries(commitments).some(([kind,goal])=>!entries.some(e=>e.commitment===kind && e.goal===goal)) ||
+        ['agency','withdrawal','hypothesis'].some(c=>!conditions.has(c))) failures.add(group+'/commitments');
   }
   const saved = new Map(), shown = new Map(), attempts = new Map();
   const assessed = new Map(), verified = new Map(), requests = new Set();
@@ -182,6 +213,17 @@ function reconcile(rows,evidence,failures) {
         timing.cold !== row.cold || timing.recognized !== row.recognized ||
         timing.finalizedAt < entry?.question?.time || timing.shownAt !== (display?.shownAt ?? null) ||
         (attempt && attempt.finalizedAt !== timing.finalizedAt)) failures.add('timing evidence');
+    if (!timing || timing.visibleCount !== Number(!!display) ||
+        !(Math.abs(preparationDuration(timing,attempt?.sentAt) - row.prepareMs) < .001) ||
+        (attempt && (!finite(attempt.sentAt) || attempt.sentAt < timing.finalizedAt + 350 ||
+          attempt.sentAt >= timing.finalizedAt + 3000 || (display && attempt.sentAt > display.shownAt))) ||
+        (attempt && row.path === 'hybrid' &&
+          !(timing.vectorReady === true && timing.caughtUp === true && timing.vectorRanked === true)) ||
+        (attempt && row.path === 'bm25' && timing.vectorRanked !== false)) failures.add('timing evidence');
+    if (row.goal === 'silent') {
+      if (display || timing?.visibleCount !== 0 || !legalSilence(attempt,timing)) failures.add('silence evidence');
+      else silent.add(key);
+    }
     timings.delete(key);
     if (row.target) {
       const sent = attempt?.sentSources;
@@ -199,6 +241,7 @@ function reconcile(rows,evidence,failures) {
     assessed.delete(key);
     if (attempt && (attempt.meetingId !== entry?.meetingId || !nonempty(attempt.meetingId) ||
         attempt.actualPath !== row.path || attempt.actualPath !== timing?.actualPath ||
+        !sameSources(attempt.sentSources,entry?.orderedSources) ||
         !nonempty(attempt.contextDigest) || attempt.contextDigest !== entry?.contextDigest ||
         !finite(attempt.finalizedAt) || (attempt.reply !== null && !nonempty(attempt.reply)) ||
         !finite(attempt.tokens) || attempt.tokens <= 0 || row.tokens !== attempt.tokens ||
@@ -239,8 +282,7 @@ function reconcile(rows,evidence,failures) {
       }
       if (row.shownKey !== receiptKey(display) || row.savedKey !== receiptKey(display)) failures.add('receipt');
       const elapsed = display.shownAt - display.finalizedAt;
-      if (!finite(display.finalizedAt) || elapsed < 350 || elapsed >= 3000 || row.readableMs !== elapsed ||
-          row.prepareMs + 350 > elapsed) {
+      if (!finite(display.finalizedAt) || elapsed < 350 || elapsed >= 3000 || row.readableMs !== elapsed) {
         failures.add('timing evidence');
       }
     }
@@ -258,7 +300,8 @@ function reconcile(rows,evidence,failures) {
 export function evaluate(rows, evidence) {
   const failures = new Set(), groups = {}, families = new Map();
   const decisions = new Set(), receipts = new Set(), unique = [];
-  reconcile(rows,evidence,failures);
+  const silent = new Set();
+  reconcile(rows,evidence,failures,silent);
   for (const row of rows) {
     const {mode, path, family, goal, target, shown} = row;
     if (!modes.includes(mode) || !paths.includes(path) || !Object.hasOwn(sizes,goal) ||
@@ -308,9 +351,15 @@ export function evaluate(rows, evidence) {
       }
       const positive = r=>r.goal!=='silent';
       const correct = r=>r.shown && r.correct;
-      check('recognition',positive,r=>r.recognized,.90);
+      const answers = subset.filter(positive);
+      group.recognition = interval(answers.filter(r=>r.recognized).length,answers.length);
+      group.qualifiedInOneSecond = interval(answers.filter(r=>correct(r) && r.usable && r.readableMs<=1000).length,answers.length);
+      group.missed = answers.filter(r=>!r.shown).length;
+      const attempts = evidence?.transports?.filter?.(a=>a.mode===mode && a.path===path) ?? [];
+      group.expired = attempts.filter(a=>a.disposition==='expired').length;
+      group.cancelled = attempts.filter(a=>a.disposition==='cancelled').length;
       check('recall',r=>r.target,r=>r.hit,.90,30);
-      check('silence',r=>!positive(r),r=>!r.shown,.95);
+      check('silence',r=>!positive(r),r=>!r.shown && silent.has(decisionKey(r)),.95);
       check('facts',r=>['yes','no'].includes(r.goal),correct,.95);
       check('unknown',r=>r.goal==='unknown',correct,.95);
       check('concern',r=>r.goal==='concern',r=>correct(r)&&r.usable,.85);

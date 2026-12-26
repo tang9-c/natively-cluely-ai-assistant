@@ -124,32 +124,38 @@ function decisionOutcome(text: string) {
   return {item,status:verb === '批准' ? '批准' : '否决'};
 }
 
-export function oppositeFacts(a: string, b: string): boolean {
-  const normalize = (text: string) => text.trim().replace(/^(?:更正|不对|刚才说错)[，,：: ]*/u, '')
+export function indexFact(original: string) {
+  const text = original.trim().replace(/^(?:更正|不对|刚才说错)[，,：: ]*/u, '')
     .replace(/[。.!！]$/u, '').replace(/了$/u,'').replace(/(?:现在|目前|现已|已经|已|现)(?=不|禁止|不得|关闭|仅|只|暂停|停止)/u, '')
     .replace(/(?:从今天起|自今日起|已明确|明确|暂时|暂|目前)(?=不|禁止|暂停|停止)/u,'')
     .replace(/不再/u,'不')
     .replace(/禁止|不得|不能/u, '不允许').replace(/可以|接受/u,'允许').replace(/关闭$/u,'不开放')
     .replace(/无人/u,'不有人');
-  const left = normalize(a), right = normalize(b);
-  const first = decisionOutcome(left), second = decisionOutcome(right);
+  return {
+    text, decision: decisionOutcome(text),
+    positive: text.replace(/(?:不|未)(支持|允许|接受|提供|开放|通过|批准|可以|能|有人)/u, '$1'),
+    capability: text.match(/^(.+?)(?:允许|支持|提供)(.+)$/u),
+    state: text.match(/^(.+?)(?:已经|已)?(?:暂停|停止|停用|取消|不(?:允许|提供|支持|办理|受理))(?:办理|受理|使用)?(.+?)(?:功能|服务)?$/u),
+    restriction: text.match(/^(.+?)(?:仅|只)(?:支持|允许)(.+)$/u),
+    approval: text.match(/^我方已(?:经)?(?:批准|同意|授权)(.+)$/u)?.[1],
+  };
+}
+
+type IndexedFact = ReturnType<typeof indexFact>;
+
+export function oppositeFacts(a: string, b: string): boolean {
+  return indexedConflict(indexFact(a), indexFact(b));
+}
+
+export function indexedConflict(a: IndexedFact, b: IndexedFact): boolean {
+  const first = a.decision, second = b.decision;
   if (first && second && first.item === second.item && first.status !== second.status) return true;
-  const suspended = (full: string, stopped: string) => {
-    const state = stopped.match(/^(.+?)(?:已经|已)?(?:暂停|停止|停用|取消|不(?:允许|提供|支持|办理|受理))(?:办理|受理|使用)?(.+?)(?:功能|服务)?$/u);
-    const capability = full.match(/^(.+?)(?:允许|支持|提供)(.+)$/u);
-    return !!state && !!capability && state[1] === capability[1] && state[2] === capability[2];
-  };
-  if (suspended(left,right) || suspended(right,left)) return true;
-  const positive = (text: string) => text.replace(/(?:不|未)(支持|允许|接受|提供|开放|通过|批准|可以|能|有人)/u, '$1');
-  if (left !== right && (positive(left) === right || positive(right) === left)) return true;
-  const restricted = (full: string, limited: string) => {
-    const restriction = limited.match(/^(.+?)(?:仅|只)(?:支持|允许)(.+)$/u);
-    const capability = full.match(/^(.+?)(?:支持|允许)(.+)$/u);
-    return !!restriction && !!capability && restriction[1] === capability[1] && restriction[2] !== capability[2];
-  };
-  if (restricted(left,right) || restricted(right,left)) return true;
-  const revoked = (approved: string, later: string) => {
-    const item = approved.match(/^我方已(?:经)?(?:批准|同意|授权)(.+)$/u)?.[1];
+  if (a.text !== b.text && (a.positive === b.text || b.positive === a.text)) return true;
+  const limits = ({capability}: IndexedFact, {state,restriction}: IndexedFact) => !!capability && (
+    (!!state && state[1] === capability[1] && state[2] === capability[2]) ||
+    (!!restriction && restriction[1] === capability[1] && restriction[2] !== capability[2]));
+  if (limits(a,b) || limits(b,a)) return true;
+  const revoked = (item: string | undefined, later: string) => {
     if (!item) return false;
     const cancelled = later.match(/^(.+?)(?:的)?(?:批准|授权|同意|许可|决定)(?:已经|已|已被|被)?(?:取消|撤销|作废|收回|失效|过期|撤回)$/u);
     const withdrawn = later.match(/^(?:我方)?(?:已|已经)?(?:撤销|取消|收回|撤回)(.+?)(?:的)?(?:批准|授权|同意|许可|决定)$/u);
@@ -162,7 +168,7 @@ export function oppositeFacts(a: string, b: string): boolean {
       (!!changed && !!original && changed[1] !== original[1] && changed[2] === original[2]) ||
       (!!rescheduled && !!original && rescheduled[1] === original[2] && rescheduled[2] !== original[1]);
   };
-  return revoked(left,right) || revoked(right,left);
+  return revoked(a.approval,b.text) || revoked(b.approval,a.text);
 }
 
 export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): RealtimeReplyResult | Silent | null {

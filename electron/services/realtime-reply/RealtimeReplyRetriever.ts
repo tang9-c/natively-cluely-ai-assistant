@@ -1,7 +1,7 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
-import { correction, correctsEarlier, explicitField, oppositeFacts, type Turn } from './RealtimeReplyPolicy';
+import { correction, correctsEarlier, explicitField, indexFact, indexedConflict, type Turn } from './RealtimeReplyPolicy';
 
-type Entry = { order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
+type Entry = { fact: ReturnType<typeof indexFact>; order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
 
 function normalize(vector: number[]) {
@@ -41,7 +41,7 @@ export class RealtimeReplyRetriever {
     const tokens = tokenizeForLexicalSearch(turn.text);
     const terms = new Map<string, number>();
     for (const token of tokens) terms.set(token, (terms.get(token) ?? 0) + 1);
-    this.entries.set(turn.id, {order,turn,terms,length:tokens.length});
+    this.entries.set(turn.id, {fact:indexFact(turn.text),order,turn,terms,length:tokens.length});
   }
 
   remove(id: string) { this.entries.delete(id); }
@@ -101,8 +101,9 @@ export class RealtimeReplyRetriever {
       if (field && fields.delete(field)) chosen.add(ordered[i]);
     }
     for (const [turn] of top) {
-      for (const other of ordered) {
-        if (other !== turn && oppositeFacts(turn.text,other.text)) chosen.add(other);
+      const fact = this.entries.get(turn.id)!.fact;
+      for (const other of docs) {
+        if (other.turn !== turn && indexedConflict(fact,other.fact)) chosen.add(other.turn);
       }
     }
     for (let i=1; i<ordered.length; i++) {

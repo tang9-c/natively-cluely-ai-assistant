@@ -47,3 +47,20 @@ test('query by old amount also retrieves latest amount on the same order',()=>{
   index.upsert(turn('new','甲单报价五万。'));
   assert.deepEqual(index.search('三万',new Set()).turns.map(t=>t.id),['old','new']);
 });
+
+test('parse each indexed version once, including corrections, with no re-parsing on search',()=>{
+  const policy=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+  let parsed=0;
+  const {RealtimeReplyRetriever: Index}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyRetriever.ts',{
+    './RealtimeReplyPolicy':{...policy,indexFact:text=>{parsed++;return policy.indexFact(text)}},
+  });
+  const index=new Index('local');
+  index.upsert(turn('a','我方已批准派车。'));
+  index.upsert(turn('b','派车的批准已撤销。'));
+  index.upsert(turn('b','派车的批准已撤销。'));
+  assert.equal(parsed,2);
+  for(let i=0;i<3;i++) assert.deepEqual(index.search('批准派车',new Set()).turns.map(t=>t.id),['a','b']);
+  index.upsert(turn('b','另开会议。',2));
+  assert.deepEqual(index.search('批准派车',new Set()).turns.map(t=>t.id),['a']);
+  assert.equal(parsed,3);
+});

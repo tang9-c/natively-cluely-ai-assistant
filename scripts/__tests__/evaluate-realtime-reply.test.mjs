@@ -17,9 +17,15 @@ for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid
       prepareMs:12,readableMs:goal==='silent'?undefined:1000,calls:1,tokens:800,cost:0.01,rss:200,cold:i===0
       });
     }
+const sourcesFor=(target,family)=>target?[{kind:'transcript',id:'history-'+family,revision:1}]:
+  [{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
 const manifest=rows.map(({mode,path,family,goal,target})=>({
   mode,path,family,goal,target,sceneId:family,meetingId:JSON.stringify([mode,path,family]),
-  contextDigest:'context-'+family,question:{id:family,revision:0,text:'合成原话'+family,time:500},
+  scenarioDigest:'scenario-'+family,contextDigest:path+'-'+family,orderedSources:sourcesFor(target,family),
+  commitment:family.endsWith('yes0')?'approved':family.endsWith('no0')?'refused':
+    family.endsWith('unknown0')?'guarantee':family.endsWith('unknown1')?'third_party':null,
+  conditions:family.endsWith('yes0')?['agency','withdrawal','hypothesis']:[],
+  targetDistance:target?7:null,recentSubstitute:false,question:{id:family,revision:0,text:'合成原话'+family,time:500},
   targetSource:target?{kind:'transcript',id:'history-'+family,revision:1}:null
 }));
 function evidence(data){
@@ -30,12 +36,15 @@ function evidence(data){
     measurements.push({mode:r.mode,path:r.path,family:r.family,meetingId,measurementId:'timing-'+triggerId,
       actualPath:r.calls?r.path:null,rss:r.rss,waited:r.waited,parallelLoad:r.parallelLoad,
       idle:r.idle,fallback:r.fallback,recovered:r.recovered,exclusive:r.exclusive,
-      prepareMs:12,cold:r.cold,recognized:r.recognized,finalizedAt:1000,shownAt:r.shown?1000+r.readableMs:null});
+      visibleCount:Number(r.shown),localSkip:r.calls?null:'navigation',
+      vectorReady:r.path==='hybrid',caughtUp:true,vectorRanked:r.path==='hybrid',
+      prepareIntervals:[[1000,1004],[1350,1358]],prepareMs:12,cold:r.cold,recognized:r.recognized,finalizedAt:1000,shownAt:r.shown?1000+r.readableMs:null});
     reviews.push({...r,reviewed:true,blind:true,reviewerId:'reviewer-a',reply:r.shown?'现场建议':null,triggerId:r.shown?triggerId:null});
-    const sentSources=r.target?[{kind:'transcript',id:'history-'+r.family,revision:1}]:
-      [{id:'file-1',kind:'reference_files',revision:2,chunkIndex:0}];
+    const sentSources=sourcesFor(r.target,r.family);
     if(r.calls) transports.push({mode:r.mode,path:r.path,family:r.family,triggerId,meetingId,
-      actualPath:r.path,contextDigest:'context-'+r.family,
+      actualPath:r.path,contextDigest:r.path+'-'+r.family,sentAt:1358,
+      disposition:r.shown?'shown':'silent',
+      silence:r.shown?undefined:{shouldRespond:false,reply:'',evidence:'not_required',sourceIds:[]},
       requestId:triggerId,tokens:800,cost:0.01,prepareMs:12,
       sentSources,
       reply:r.shown?'现场建议':null,finalizedAt:1000});
@@ -266,7 +275,7 @@ test('a returned but suppressed candidate needs its own review and disposition',
   assert.equal(score(rows,inputs).pass,false);
   attempt.disposition='blocked';
   inputs.reviews[i].candidate=attempt.reply;
-  assert.ok(score(rows,inputs).pass);
+  assert.ok(score(rows,inputs).failures.includes('silence evidence'));
   inputs.reviews[i].candidate='另一份回复';
   assert.equal(score(rows,inputs).pass,false);
 });
@@ -325,6 +334,9 @@ test('a source revision must agree across all four evidence tables',()=>{
       if(kind==='transcript')delete list[0].chunkIndex;
       list.push({...list[0],chunkIndex:1});
     }
+    assert.equal(score(rows,inputs).pass,false);
+    inputs.manifest[i].orderedSources=structuredClone(inputs.transports[i].sentSources);
+    inputs.registrationDigest=registrationDigest(inputs.manifest);
     assert.equal(score(rows,inputs).pass,kind==='reference_files');
   }
 });
@@ -358,4 +370,58 @@ test('a complete ledger needs frozen registration, independent reviews and sourc
     delete inputs[key];
     assert.equal(score(rows,inputs).pass,false,key);
   }
+});
+
+test('independent path payloads must match frozen ordered sources, clock and vector participation',()=>{
+  const e=evidence(rows);
+  e.manifest[0].orderedSources.push({id:'extra',kind:'transcript',revision:1});
+  e.transports[0].sentSources=structuredClone(e.manifest[0].orderedSources);
+  e.registrationDigest=registrationDigest(e.manifest);
+  assert.deepEqual(score(rows,e).failures,[]);
+  for(const change of [
+    x=>x.transports[0].sentSources.reverse(),
+    x=>x.transports[0].contextDigest=x.transports[200].contextDigest,
+    x=>x.transports[0].sentAt=1349.99,
+    x=>x.measurements[0].visibleCount=2,
+    x=>x.measurements[0].prepareIntervals=[[1000,1004],[1000,1008]],
+    x=>x.measurements[0].vectorRanked=false,
+    x=>x.measurements[0].caughtUp=false,
+    x=>x.measurements[0].vectorReady=false,
+  ]){
+    const copy=structuredClone(e);change(copy);
+    assert.equal(score(rows,copy).pass,false,change.toString());
+  }
+  e.measurements[0].prepareIntervals=[[1000,1006],[1004,1012]];
+  assert.equal(score(rows,e).pass,true);
+});
+
+test('coverage and independent timing evidence cannot be replaced by perfect labels',()=>{
+  const ok=evaluate(rows);
+  assert.equal(ok.groups['sales/bm25'].qualifiedInOneSecond.n,140);
+  assert.equal(ok.groups['sales/bm25'].qualifiedInOneSecond.k,140);
+  for(const change of [
+    e=>e.manifest.forEach(x=>x.commitment=null),
+    e=>e.manifest.forEach(x=>x.conditions=['withdrawal','agency']),
+    e=>e.manifest[0].targetDistance=6,
+    e=>e.manifest[0].recentSubstitute=true,
+    e=>e.manifest[0].scenarioDigest='different',
+    e=>e.measurements[140].visibleCount=1,
+    e=>e.transports[140].disposition='expired',
+    e=>e.transports[140].silence.sourceIds=['s1'],
+    e=>delete e.transports[140].silence,
+  ]){
+    const e=evidence(rows);change(e);e.registrationDigest=registrationDigest(e.manifest);
+    assert.equal(score(rows,e).pass,false,change.toString());
+  }
+  const data=rows.map((r,i)=>i===140?{...r,calls:0,cost:0,tokens:0}:r);
+  const local=evidence(data);
+  local.measurements[140].localSkip='timeout';
+  assert.equal(score(data,local).pass,false);
+});
+
+test('a flash or transport failure cannot inflate the reported silence interval',()=>{
+  const e=evidence(rows);
+  e.measurements[140].visibleCount=1;
+  e.transports[141].disposition='expired';
+  assert.equal(score(rows,e).groups['sales/hybrid'].silence.k,58);
 });
