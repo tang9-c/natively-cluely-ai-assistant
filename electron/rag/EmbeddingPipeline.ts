@@ -59,6 +59,8 @@ export class EmbeddingPipeline {
     /** Invalidate asynchronous continuations without waiting for remote embeddings. */
     dispose(): void {
         this.disposed = true;
+        for (const owner of new Set([this.provider, this.fallbackProvider])) owner?.release?.();
+        this.provider = this.fallbackProvider = null;
         if (this.postInitTimer) clearTimeout(this.postInitTimer);
         this.postInitTimer = null;
         this.cancelRetryDelay?.();
@@ -171,32 +173,23 @@ export class EmbeddingPipeline {
         // ── Step 1: Initialize the local fallback FIRST on the first real embedding request.
         // This guarantees fallbackProvider is set even if the primary throws,
         // so activateMeetingFallback() is always safe to call.
+        const local = this.fallbackProvider ?? new LocalEmbeddingProvider();
         try {
-            const local = new LocalEmbeddingProvider();
             const available = await local.isAvailable();
-            if (this.disposed) return;
-            if (available) {
-                this.fallbackProvider = local;
-                console.log(`[EmbeddingPipeline] Local fallback provider ready (${local.dimensions}d)`);
-            } else {
-                console.warn('[EmbeddingPipeline] Local fallback provider unavailable — bundled model may be missing');
-            }
-        } catch (e) {
-            console.warn('[EmbeddingPipeline] Could not initialize local fallback provider:', e);
+            if (this.disposed) { local.release?.(); return; }
+            this.fallbackProvider = available ? local : null;
+        } catch {
+            this.fallbackProvider = null;
         }
 
-        if (this.disposed) return;
-        // ── Step 2: Resolve primary provider.
+        if (this.disposed) { local.release?.(); return; }
         try {
-            this.provider = await EmbeddingProviderResolver.resolve(config, this.fallbackProvider ?? undefined);
-            if (this.disposed) return;
-            console.log(`[EmbeddingPipeline] Ready with provider: ${this.provider.name} (${this.provider.dimensions}d)`);
-
-            // If the primary IS local, point fallbackProvider at the same instance to avoid
-            // loading the model twice.
-            if (this.provider instanceof LocalEmbeddingProvider) {
-                this.fallbackProvider = this.provider;
-            }
+            const next = await EmbeddingProviderResolver.resolve(config, local);
+            if (this.disposed) { next.release?.(); local.release?.(); return; }
+            if (next.name === 'local') this.fallbackProvider = next;
+            if (this.provider !== next && this.provider !== this.fallbackProvider) this.provider?.release?.();
+            this.provider = next;
+            if (this.fallbackProvider !== local) local.release?.();
 
             // Check for previous embedding-SPACE mismatches.
             // Trigger off the count of incompatible meetings (not just lastSpace !=
@@ -219,6 +212,7 @@ export class EmbeddingPipeline {
             this.db.prepare("INSERT OR REPLACE INTO app_state (key, value) VALUES ('last_embedding_space', ?)").run(activeSpace);
 
         } catch (err) {
+            if (this.fallbackProvider !== local) local.release?.();
             if (this.disposed) return;
             console.error('[EmbeddingPipeline] Failed to initialize primary provider:', err);
             // Don't rethrow — if we have a fallback, the pipeline can still function

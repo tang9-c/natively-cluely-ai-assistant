@@ -76,3 +76,47 @@ test('last release cancels loading, ignored late errors cannot stop a replacemen
   workers[1].finish();await ready;
   assert.equal(next.isReady(),true);next.release();
 });
+
+test('packaged local provider shares one load with RAG, never recursively leases in a worker',async()=>{
+  let loads=0,stops=0;
+  const runtime=new LocalEmbeddingRuntime(()=>{
+    loads++;
+    const worker=new EventEmitter();
+    worker.send=({id})=>queueMicrotask(()=>worker.emit('message',{id,vectors:[[1]]}));
+    worker.kill=()=>stops++;
+    return worker;
+  });
+  const {LocalEmbeddingProvider}=loadReplyModule('electron/rag/providers/LocalEmbeddingProvider.ts',{
+    electron:{app:{getPath:()=>'/tmp',getAppPath:()=>'/fixtures',isPackaged:true}},
+    '../LocalEmbeddingRuntime':{localEmbeddingRuntime:runtime},
+    '../../services/telemetry/TelemetryService':{},
+  });
+  const original=process.resourcesPath;
+  process.resourcesPath='/fixtures';
+  try {
+    const a=new LocalEmbeddingProvider(), b=new LocalEmbeddingProvider();
+    assert.ok(a.lease && b.lease);
+    assert.equal(new LocalEmbeddingProvider([]).lease,undefined);
+    await Promise.all([a.isAvailable(),b.isAvailable()]);
+    assert.equal(loads,1);
+    a.release();
+    assert.deepEqual(await b.embed('合成文档'),[1]);
+    assert.equal(stops,0);
+    b.release();assert.equal(stops,1);
+  } finally {process.resourcesPath=original}
+});
+
+test('pipeline returns shared owner exactly once on dispose',()=>{
+  const {EmbeddingPipeline}=loadReplyModule('electron/rag/EmbeddingPipeline.ts',{
+    './EmbeddingProviderResolver':{},'./providers/LocalEmbeddingProvider':{},
+  });
+  const p=new EmbeddingPipeline({},{});let n=0;
+  p.provider=p.fallbackProvider={name:'local',release(){n++}};
+  p.dispose();p.dispose();assert.equal(n,1);
+});
+
+test('packaged main and standalone RAG module resolve the same unpacked worker',()=>{
+  const {localWorkerPath}=loadReplyModule('electron/rag/LocalEmbeddingRuntime.ts');
+  const target='/bundle/app.asar.unpacked/dist-electron/electron/rag/localEmbeddingWorker.js';
+  for(const suffix of ['','/rag']) assert.equal(localWorkerPath('/bundle/app.asar/dist-electron/electron'+suffix).replaceAll('\\','/').replace(/^[A-Z]:/,''),target);
+});

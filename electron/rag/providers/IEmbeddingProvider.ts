@@ -14,6 +14,7 @@ export interface IEmbeddingProvider {
   /** Canonical embedding-space identity: `${name}:${normalizedModel}:${dimensions}`. */
   readonly space: string;
   isAvailable(): Promise<boolean>;
+  release?(): void;
   /** Embed a document chunk (for storage) */
   embed(text: string, opts?: EmbedOptions): Promise<number[]>;
   /** Embed a search query (asymmetric models may prepend a search prefix) */

@@ -32,8 +32,8 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
 
   constructor(private workerCandidates?: EmbeddingModelCandidate[]) {
     this.space = embeddingSpaceKey({ name: this.name, model: this.model, dimensions: this.dimensions });
-    if (!workerCandidates && app && !app.isPackaged && process.env.CUEUP_R2_ISOLATED === '1' &&
-        process.env.ELECTRON_E2E === '1' && process.env.ELECTRON_E2E_SKIP_AUDIO_START === '1') {
+    // Worker instances receive candidates and must never spawn another worker.
+    if (!workerCandidates && typeof app?.getAppPath === 'function') {
       this.lease = localEmbeddingRuntime.acquire(this.space + ':int8', this.resolveModelCandidates());
     }
   }

@@ -8,11 +8,17 @@ type Slot = {
   idle?: NodeJS.Timeout; retryAt: number;
 };
 
+// The main bundle is emitted one level above the RAG worker.
+export function localWorkerPath(dir: string) {
+  const folder = path.basename(dir) === 'rag' ? dir : path.join(dir,'rag');
+  return path.join(folder, 'localEmbeddingWorker.js').replace(/app\.asar([\\/])/, 'app.asar.unpacked$1');
+}
+
 export class LocalEmbeddingRuntime {
   private slots = new Map<string, Slot>();
   private serial = 0;
-  constructor(private spawn = () => fork(path.join(__dirname, 'localEmbeddingWorker.js'), [], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, silent: true,
+  constructor(private spawn = () => fork(localWorkerPath(__dirname), [], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: ['ignore','ignore','ignore','ipc'],
   }), private idleMs = 180000) {}
 
   acquire(space: string, candidates: EmbeddingModelCandidate[]) {

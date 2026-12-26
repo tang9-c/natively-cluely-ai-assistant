@@ -152,6 +152,7 @@ test('production electron build only emits runtime process entrypoints', () => {
     'electron/llm/intentClassifierWorkerProcess.ts',
     'electron/main.ts',
     'electron/preload.ts',
+    'electron/rag/localEmbeddingWorker.ts',
     'electron/rag/vectorSearchWorker.ts',
     'electron/services/knowledge/pptx/createPptxFontMapping.ts',
     'electron/services/speaker/SpeakerEmbeddingExtractorWorker.ts',
