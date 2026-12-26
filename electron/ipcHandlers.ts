@@ -4359,17 +4359,25 @@ export function initializeIpcHandlers(appState: AppState): void {
   // renderer); these handlers are the renderer → main control plane.
   safeHandle('read-realtime-reply', (event, key: import('../shared/realtimeReply').ReplyKey) => {
     const overlay = appState.getWindowHelper().getOverlayWindow();
-    if (!overlay || overlay.isDestroyed() || !overlay.isVisible() || overlay.isMinimized()
+    if (!overlay || overlay.isDestroyed()
         || event.sender !== overlay.webContents || !key || typeof key.triggerId !== 'string'
         || typeof key.sessionGeneration !== 'string' || !Number.isSafeInteger(key.version)) return null;
+    if (!overlay.isVisible() || overlay.isMinimized()) {
+      appState.getIntelligenceManager().noteHiddenReply?.(key, 'read');
+      return null;
+    }
     return appState.getIntelligenceManager().readRealtimeReply(key);
   });
 
   safeHandle('ack-realtime-reply', (event, key: import('../shared/realtimeReply').ReplyKey) => {
     const overlay = appState.getWindowHelper().getOverlayWindow();
-    if (!overlay || overlay.isDestroyed() || !overlay.isVisible() || overlay.isMinimized()
+    if (!overlay || overlay.isDestroyed()
         || event.sender !== overlay.webContents || !key || typeof key.triggerId !== 'string'
         || typeof key.sessionGeneration !== 'string' || !Number.isSafeInteger(key.version)) return false;
+    if (!overlay.isVisible() || overlay.isMinimized()) {
+      appState.getIntelligenceManager().noteHiddenReply?.(key, 'ack');
+      return false;
+    }
     return appState.getIntelligenceManager().ackRealtimeReply(key);
   });
 

@@ -17,6 +17,28 @@
 
 达到两次失败即停的条件，19/20 已不可达。未用余下额度，未计算正式 P95。复筛需要新的独立题及授权。
 
+## 首筛后补充的诊断
+
+本轮仅离线验证。首筛的原始模型输出无法恢复，第二题仍无法追溯到唯一原因。
+
+隔离主进程按候选输出一条 `[R2Diagnostic]`。独立筛查器可通过 `RealtimeReplyEngine` 的 `onDiagnostic` 或 `manager.setRealtimeReplyEnabled(true, onDiagnostic)` 在内存收集。用 `requestId` 关联检索、提供商和卡片。不要记录问题、回答、完整响应头或异常文本。未订阅时不创建诊断记录。
+
+除 `upstreamMs` 为服务端报告的时长，其余毫秒字段均为相对定稿的主进程单调时刻。缺失字段表示未观测到。筛查使用 `sentMs` 作为调用 HTTP 传输的边界，旧报告的发送列对应 `generationStartMs`。
+
+| 区间 | 计算 |
+| --- | --- |
+| 完整生成接口、其中本地限流 | `returnedMs − generationStartMs`、`dequeuedMs − queueMs` |
+| 等待响应头 | `headersMs − sentMs`，若提供 `upstreamMs`，它已包含在等待中 |
+| 响应头至首个非空正文块、后续读取 | `firstChunkMs − headersMs`、`bodyEndMs − firstChunkMs` |
+| 外层解析、内层协议校验 | `parsedMs − bodyEndMs`、`validatedMs − returnedMs` |
+| 发卡、读取、尝试确认、有效确认 | `showMs`、`readMs`、`ackAttemptMs`、`ackMs` |
+
+`silent` 为合法静默。`protocol_rejected` 用 `rejection` 区分 JSON、字段、静默格式、空正文和引用错误。`show_without_read` 与 `read_without_ack` 在有效期结束时判定。窗口隐藏或最小化拦截对应 `show_hidden`、`read_hidden`、`ack_hidden`。撤权、取消、过期和确认被拒另计。只有 `acknowledged` 有有效回执，仍须检查一秒门槛。
+
+上游耗时包含上游传输、排队和推理。首个响应体块无法代表模型首 token。缺少渲染端进一步信号时，已读未确认无法细分滚动、裁切或渲染中断。未新增 IPC 往返。
+
+本轮回归通过 481 项源码测试和 9 项本机回环传输测试。资料授权监听用例并发运行时曾在 750 ms 超时，单独复跑及四并发整组复跑通过。隔离 Electron 窗口验证滚动卡片已读未确认、隐藏窗口拦截发卡、3 张正常卡片各确认一次且与 SQLite 逐条匹配。以上均未调用真实云模型。
+
 ## 本地检索
 
 每 2 秒一条合成定稿，按 900、1800、1800、900 条交替，每轮各查询 40 次。对照同一进程加载方式下，逐次解析历史和按片段修订预计算冲突特征的差别。

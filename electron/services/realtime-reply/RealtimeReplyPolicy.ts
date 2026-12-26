@@ -171,17 +171,26 @@ export function indexedConflict(a: IndexedFact, b: IndexedFact): boolean {
   return revoked(a.approval,b.text) || revoked(b.approval,a.text);
 }
 
-export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): RealtimeReplyResult | Silent | null {
+export type ReplyRejection = 'invalid_json' | 'invalid_shape' | 'invalid_sources' | 'invalid_silence' | 'empty_reply';
+
+export function decodeReply(raw: string, sent: ReadonlyMap<string, Source>): RealtimeReplyResult | Silent | ReplyRejection {
   let value;
-  try { value = JSON.parse(raw); } catch { return null; }
-  if (!value || Object.keys(value).length !== 4) return null;
+  try { value = JSON.parse(raw); } catch { return 'invalid_json'; }
+  if (!value || Object.keys(value).length !== 4) return 'invalid_shape';
   const {shouldRespond, evidence, reply, sourceIds} = value;
   if (typeof shouldRespond !== 'boolean' || typeof reply !== 'string' ||
       !['confirmed','insufficient','not_required'].includes(evidence) ||
-      !Array.isArray(sourceIds) || new Set(sourceIds).size !== sourceIds.length ||
-      sourceIds.some(id => typeof id !== 'string' || id === 'q' || !sent.has(id))) return null;
-  if (!shouldRespond) return reply === '' && !sourceIds.length && evidence === 'not_required' ? value : null;
-  if (!reply.trim() || (evidence === 'confirmed' && !sourceIds.length) ||
-      (evidence === 'not_required' && sourceIds.length)) return null;
+      !Array.isArray(sourceIds)) return 'invalid_shape';
+  if (new Set(sourceIds).size !== sourceIds.length ||
+      sourceIds.some(id => typeof id !== 'string' || id === 'q' || !sent.has(id))) return 'invalid_sources';
+  if (!shouldRespond) return reply === '' && !sourceIds.length && evidence === 'not_required' ? value : 'invalid_silence';
+  if (!reply.trim()) return 'empty_reply';
+  if ((evidence === 'confirmed' && !sourceIds.length) ||
+      (evidence === 'not_required' && sourceIds.length)) return 'invalid_sources';
   return value;
+}
+
+export function parseReply(raw: string, sent: ReadonlyMap<string, Source>): RealtimeReplyResult | Silent | null {
+  const result = decodeReply(raw, sent);
+  return typeof result === 'string' ? null : result;
 }

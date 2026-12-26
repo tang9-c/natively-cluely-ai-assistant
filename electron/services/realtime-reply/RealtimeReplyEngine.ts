@@ -1,7 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { afterWithdrawal, endsRequest, isFiller, materialConflict, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { afterWithdrawal, endsRequest, isFiller, materialConflict, decodeReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { ReplyTrace, type ReplyDiagnosticSink, type ReplyWindowStage } from './RealtimeReplyDiagnostics';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
@@ -21,6 +22,7 @@ type ReplyDeps = {
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
   thirdParties: () => readonly string[];
   emit: (event: ReplyEvent) => void;
+  onDiagnostic?: ReplyDiagnosticSink;
   onRetrieval?: (sample: {requestId: string; actualPath: 'bm25' | 'hybrid'; contextDigest: string}) => void;
   now?: () => number;
   local?: IEmbeddingProvider & {symmetric?: boolean; release?(): void; isReady?(): boolean};
@@ -30,9 +32,10 @@ export class RealtimeReplyEngine {
   private static readonly lifetimeMs = 3000;
   private readonly index: RealtimeReplyRetriever;
   private recent: Turn[] = [];
-  private now = () => this.deps.now?.() ?? Date.now();
+  private now = () => this.deps.now?.() ?? (this.deps.onDiagnostic ? performance.timeOrigin + performance.now() : Date.now());
   private version = 0;
   private active?: AbortController;
+  private trace?: ReplyTrace;
   private request?: { turn: Turn; recent: Turn[]; prepared?: Prepared };
   private ready = false;
   private stopped = false;
@@ -90,7 +93,7 @@ export class RealtimeReplyEngine {
 
   constructor(private readonly deps: ReplyDeps) {
     if (deps.local?.name === 'local') void deps.local.isAvailable().catch(() => false);
-    this.unwatch = deps.watch?.(() => this.invalidate());
+    this.unwatch = deps.watch?.(() => this.invalidate('access_changed'));
     this.index = new RealtimeReplyRetriever(deps.local?.space ?? '');
   }
 
@@ -99,7 +102,7 @@ export class RealtimeReplyEngine {
     this.invalidate();
     this.unwatch?.();
     Object.assign(this.deps, mode);
-    this.unwatch = mode.watch?.(() => this.invalidate());
+    this.unwatch = mode.watch?.(() => this.invalidate('access_changed'));
     return true;
   }
 
@@ -194,8 +197,9 @@ export class RealtimeReplyEngine {
     }
     this.invalidate();
     this.request = {turn:original, recent};
+    if (this.deps.onDiagnostic) this.trace = new ReplyTrace(finalizedAt, this.now, this.deps.onDiagnostic);
     this.expiresAt = deadline;
-    this.expiry = setTimeout(() => this.invalidate(),deadline - now);
+    this.expiry = setTimeout(() => this.invalidate('expired'),deadline - now);
     // Timers may round fractional delays down. Recheck the original monotonic boundary.
     const request = this.request;
     const readyAt = finalizedAt + 350;
@@ -235,9 +239,11 @@ export class RealtimeReplyEngine {
     const {signal} = controller;
     const {modeId,sessionGeneration,llm} = this.deps;
     const version = this.version;
-    const triggerId = randomUUID();
+    const trace = this.trace;
+    const triggerId = trace?.requestId ?? randomUUID();
+    let failure: 'preparation_error' | 'generation_error' | 'show_error' = 'preparation_error';
     try {
-      if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
+      if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
       const query = /^(这个|那个|还有呢)/u.test(question.text)
         ? [...recent.slice(-2).map(t=>t.text),question.text].join(' ') : question.text;
       const exclude = new Set([question.id,...recent.map(t=>t.id)]);
@@ -247,29 +253,39 @@ export class RealtimeReplyEngine {
       ]);
       if (signal.aborted) return;
       const {turns:history,path:actualPath,overflow} = this.index.search(query,exclude,vector,question);
-      if (overflow) return;
+      if (overflow) return trace?.finish('context_rejected');
       const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
       const remaining = this.expiresAt - this.now();
-      if (!prepared || remaining <= 0 || this.deps.valid?.(prepared.sent.values()) === false || !stillAllowed(prepared,this.allowed) ||
-          llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
+      if (!prepared) return trace?.finish('context_rejected');
+      if (remaining <= 0) return trace?.finish('expired');
+      if (this.deps.valid?.(prepared.sent.values()) === false || !stillAllowed(prepared,this.allowed)) return trace?.finish('access_changed');
+      if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
       request.prepared = prepared;
       // Bind the observed retrieval to the exact serialized context, without logging raw text.
       this.deps.onRetrieval?.({
         requestId:triggerId, actualPath,
         contextDigest:createHash('sha256').update(prepared.prompt.slice(prepared.prompt.lastIndexOf('\n')+1)).digest('hex'),
       });
+      failure = 'generation_error';
+      trace?.mark('generationStartMs');
       const raw = await llm.generateContentStructured(prepared.prompt, {
         requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
+        timingSink:trace?.timingSink,
         abortSignal:signal,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
       });
       if (signal.aborted || version !== this.version) return;
-      const reply = parseReply(raw,prepared.sent);
-      if (!reply?.shouldRespond) return;
+      trace?.mark('returnedMs');
+      const reply = decodeReply(raw,prepared.sent);
+      trace?.mark('validatedMs');
+      if (typeof reply === 'string') return trace?.finish('protocol_rejected',reply);
+      if (!reply.shouldRespond) return trace?.finish('silent');
+      failure = 'show_error';
       const card = {triggerId,sessionGeneration,version,reply:reply.reply,expiresAt:this.expiresAt};
       this.candidate = {card,question:original,prepared,ids:reply.sourceIds,visible:false};
       this.show();
     } catch {
       // No retries or fallback providers for automatic replies.
+      trace?.finish(failure);
     } finally {
       this.active = undefined;
       if (this.ready && this.request) void this.drain();
@@ -278,22 +294,47 @@ export class RealtimeReplyEngine {
 
   private show(): void {
     const c = this.candidate;
-    if (!c || c.visible || this.speaking || this.now() >= c.card.expiresAt || this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) return;
+    if (!c || c.visible || this.speaking) return;
+    if (this.now() >= c.card.expiresAt) return this.trace?.finish('expired');
+    if (this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) return this.trace?.finish('access_changed');
     c.visible = true;
     const {sessionGeneration,triggerId,version} = c.card;
+    this.trace?.mark('showMs');
     this.deps.emit({type:'show',key:{sessionGeneration,triggerId,version}});
   }
 
-  read(key: ReplyKey): ReplyCard | null {
+  private matchesCard(key: ReplyKey): boolean {
     const c = this.candidate;
-    if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
-        key.triggerId !== c.card.triggerId || this.now() >= c.card.expiresAt || this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) return null;
+    return !!c?.visible && key.sessionGeneration === c.card.sessionGeneration && key.version === this.version &&
+      key.triggerId === c.card.triggerId;
+  }
+
+  noteHiddenReply(key: ReplyKey, stage: ReplyWindowStage): void {
+    if (this.trace && this.matchesCard(key)) this.trace.noteHidden(stage);
+  }
+
+  private checkCard(key: ReplyKey, stage: 'readMs' | 'ackAttemptMs'): ReplyCard | null {
+    const c = this.candidate;
+    if (!c || !this.matchesCard(key)) return null;
+    this.trace?.mark(stage);
+    if (this.now() >= c.card.expiresAt) {
+      this.trace?.finish('expired');
+      return null;
+    }
+    if (this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) {
+      this.trace?.finish('access_changed');
+      return null;
+    }
     return c.card;
   }
 
-  ack(key: ReplyKey): ShownReply | null {
+  read(key: ReplyKey): ReplyCard | null {
+    return this.checkCard(key,'readMs');
+  }
+
+  ack(key: ReplyKey, accept?: (item: ShownReply) => boolean): ShownReply | null {
     const c = this.candidate;
-    if (!c || !this.read(key)) return null;
+    if (!c || !this.checkCard(key,'ackAttemptMs')) return null;
     clearTimeout(this.expiry);
     this.displayed = key;
     this.candidate = undefined;
@@ -302,10 +343,21 @@ export class RealtimeReplyEngine {
       const sourceRevision = kind === 'transcript' ? this.sourceRevisions.get(sourceId) ?? revision : revision;
       return {id:sourceId,revision:sourceRevision,kind,...(chunkIndex === undefined ? {} : {chunkIndex})};
     });
-    return {...c.card,question:c.question,shownAt:this.now(),sources};
+    const item = {...c.card,question:c.question,shownAt:this.now(),sources};
+    const trace = this.trace;
+    let accepted = false;
+    try {
+      accepted = !accept || accept(item);
+      return accepted ? item : null;
+    } finally {
+      if (accepted) trace?.mark('ackMs');
+      trace?.finish(accepted ? 'acknowledged' : 'ack_rejected');
+    }
   }
 
-  invalidate(): void {
+  invalidate(reason: 'cancelled' | 'expired' | 'access_changed' = 'cancelled'): void {
+    const trace = this.trace;
+    this.trace = undefined;
     this.version++;
     this.expiresAt = 0;
     this.active?.abort();
@@ -315,6 +367,9 @@ export class RealtimeReplyEngine {
     this.ready = false;
     const c = this.candidate;
     this.candidate = undefined;
+    if (reason !== 'expired') trace?.finish(reason);
+    else if (c && !c.visible && this.speaking) trace?.finish('speaking');
+    else trace?.expire();
     const key = this.displayed ?? (c?.visible ? c.card : undefined);
     this.displayed = undefined;
     if (key) {

@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
+
+const { LLMHelper } = loadReplyModule('electron/LLMHelper.ts', {
+  electron: {},
+  './services/telemetry/TelemetryService': { telemetryService: { track() {} } },
+});
+
+function fixture(t, fetch, acquire = async () => {}) {
+  t.mock.method(globalThis, 'fetch', fetch);
+  const helper = new LLMHelper();
+  helper.currentModelId = 'natively';
+  helper.nativelyKey = 'private-key';
+  helper.getProviderScopePolicy = () => ({ transcript: true });
+  helper.rateLimiters.qcloud.acquire = acquire;
+  const events = [];
+  const run = options => helper.generateContentStructured('private-prompt', {
+    providerStrategy: 'selected_model_only', dataScopes: ['transcript'], requestId: 'test', totalTimeoutMs: 100,
+    qcloudRequestClass: 'realtime_reply', timingSink: e => events.push(e), ...options,
+  });
+  return { run, events, helper };
+}
+
+test('one R2 trial correlates real structured routing and a rejected inner answer without persisting content', async t => {
+  const { RealtimeReplyEngine } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  const rows = [];
+  const { helper } = fixture(t, async () => {
+    now += 497;
+    return new Response(JSON.stringify({
+      choices: [{ finish_reason:'stop', message:{ content:JSON.stringify({
+        shouldRespond:true, reply:'', sourceIds:[], evidence:'insufficient',
+      }) } }],
+    }), {headers:{'x-envoy-upstream-service-time':'465'}});
+  }, async () => { now += 7; });
+  const engine = new RealtimeReplyEngine({
+    sessionGeneration:'test', modeId:'sales', llm:helper,
+    allowed:()=>true, thirdParties:()=>[], materials:async()=>[],
+    onDiagnostic:row=>rows.push(row), emit:()=>assert.fail('no empty card'),
+  });
+  t.after(()=>engine.stop());
+  engine.onFinal({id:'test', time:performance.timeOrigin+now, revision:1, speaker:'other', text:'私有合同何时到期？'});
+  now += 350;
+  t.mock.timers.tick(350);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(rows.length,1);
+  const [row]=rows;
+  assert.deepEqual([row.outcome,row.rejection,row.finishReason],['protocol_rejected','empty_reply','stop']);
+  assert.deepEqual([row.generationStartMs,row.queueMs,row.dequeuedMs,row.sentMs,row.headersMs,row.upstreamMs,
+    row.firstChunkMs,row.bodyEndMs,row.parsedMs,row.returnedMs,row.validatedMs],[350,350,357,357,854,465,854,854,854,854,854]);
+  assert.doesNotMatch(JSON.stringify(row),/私有|private/);
+});
+
+test('R2 splits limiter, fetch, headers, first nonempty chunk, body tail and successful outer parse', async t => {
+  let now = 10;
+  t.mock.method(performance, 'now', () => now);
+  const model = 'doubao-seed-2-0-mini-260428';
+  const bytes = new TextEncoder().encode(JSON.stringify({
+    model, choices: [{ finish_reason: 'stop', message: { content: 'private-answer' } }],
+  }));
+  const { run, events } = fixture(t, async () => {
+    now = 101;
+    const chunks = [new Uint8Array(), bytes.slice(0, 5), bytes.slice(5)];
+    return {
+      status: 200, ok: true, headers: new Headers({ 'x-envoy-upstream-service-time': '64' }),
+      body: { getReader: () => ({ read: async () => {
+        now += 5;
+        const value = chunks.shift();
+        return { done: !value, value };
+      } }) },
+    };
+  }, async () => { now = 21; });
+  assert.equal(await run(), 'private-answer');
+  assert.deepEqual(events[0].r2, {
+    queueAt: 10, dequeuedAt: 21, fetchAt: 21, headersAt: 101, firstChunkAt: 111,
+    bodyEndAt: 121, parsedAt: 121, status: 200, upstreamMs: 64, finishReason: 'stop', backend: model,
+  });
+  assert.deepEqual(events.slice(1).map(e => e.durationMs), [11, 90, 10]);
+  assert.ok(events.every(e => e.requestId === 'test'));
+  assert.doesNotMatch(JSON.stringify(events), /private-/);
+});
+
+test('R2 drops untrusted header, model, finish and body values and never invents a buffered first chunk', async t => {
+  const { run, events } = fixture(t, async () => ({
+    ok: true, status: 200, headers: new Headers({ 'x-envoy-upstream-service-time': '123private' }),
+    text: async () => JSON.stringify({
+      model: 'doubao-seed-2-0-mini-260428-private', choices: [{ finish_reason: 'private', message: { content: 'ok' } }],
+    }),
+  }));
+  assert.equal(await run(), 'ok');
+  const row = events[0].r2;
+  assert.ok(row?.parsedAt >= row?.bodyEndAt);
+  for (const key of ['firstChunkAt', 'upstreamMs', 'backend', 'finishReason']) assert.equal(row[key], undefined);
+  assert.doesNotMatch(JSON.stringify(events), /private/);
+});
+
+test('R2 keeps only reached boundaries on limiter, transport, HTTP or JSON failure', async t => {
+  const reject = async () => { throw new Error('private-failure'); };
+  for (const [acquire, fetch, reached] of [
+    [reject, reject, ['queueAt']],
+    [undefined, reject, ['queueAt', 'dequeuedAt', 'fetchAt']],
+    [undefined, async () => ({ status: 200, ok: true, body: { getReader: () => ({ read: reject }) } }),
+      ['queueAt', 'dequeuedAt', 'fetchAt', 'headersAt', 'status']],
+    [undefined, async () => new Response('private-error', { status: 502 }),
+      ['queueAt', 'dequeuedAt', 'fetchAt', 'headersAt', 'status', 'firstChunkAt', 'bodyEndAt']],
+    [undefined, async () => new Response('private-invalid-json'),
+      ['queueAt', 'dequeuedAt', 'fetchAt', 'headersAt', 'status', 'firstChunkAt', 'bodyEndAt']],
+  ]) {
+    const { run, events } = fixture(t, fetch, acquire);
+    await assert.rejects(run());
+    assert.deepEqual(Object.keys(events[0]?.r2 ?? {}).sort(), reached.sort());
+    assert.doesNotMatch(JSON.stringify(events), /private/);
+    t.mock.restoreAll();
+  }
+});
+
+test('an unavailable optional timing header cannot block a valid R2 answer', async t => {
+  const { run, events } = fixture(t, async () => ({
+    ok: true, status: 200, headers: { get() { throw new Error('private-header'); } },
+    text: async () => '{"content":"ok"}',
+  }));
+  assert.equal(await run(), 'ok');
+  assert.equal(events[0].r2.upstreamMs, undefined);
+});
+
+test('a failed timing sink cannot break generation, and non-R2 events retain their original contract', async t => {
+  const { run, events } = fixture(t, async () => new Response('{"content":"ok"}'));
+  assert.equal(await run({ timingSink: () => { throw new Error('observer failed'); } }), 'ok');
+  assert.equal(await run({ qcloudRequestClass: undefined }), 'ok');
+  assert.deepEqual(events.map(e => e.stage), ['provider_queue_complete', 'provider_first_byte', 'provider_response_complete']);
+  assert.ok(events.every(e => !('r2' in e)));
+});

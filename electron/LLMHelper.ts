@@ -93,6 +93,7 @@ interface StructuredGenerationOptions {
 }
 
 export type StructuredGenerationTimingStage =
+  | 'provider_queue_start'
   | 'provider_queue_complete'
   | 'provider_first_byte'
   | 'provider_response_complete';
@@ -103,6 +104,26 @@ export interface StructuredGenerationTimingEvent {
   provider: string;
   durationMs: number;
   measurement?: 'network_body_chunk' | 'buffered_response';
+  // R2 only. Keep this live reference until termination, including interrupted requests.
+  r2?: Readonly<R2ProviderTiming>;
+}
+
+const R2_FINISH_REASONS = ['stop', 'length', 'content_filter', 'tool_calls'] as const;
+const R2_BACKENDS = ['doubao-seed-2-0-mini-260428', DOUBAO_CHAT_MODEL, 'doubao-seed-2-1-lite-260915'] as const;
+
+// Absolute performance.now() boundaries. Missing measurements stay absent.
+export interface R2ProviderTiming {
+  queueAt?: number;
+  dequeuedAt?: number;
+  fetchAt?: number;
+  headersAt?: number;
+  firstChunkAt?: number;
+  bodyEndAt?: number;
+  parsedAt?: number;
+  status?: number;
+  upstreamMs?: number;
+  finishReason?: typeof R2_FINISH_REASONS[number];
+  backend?: typeof R2_BACKENDS[number];
 }
 
 interface ProviderRequestOptions {
@@ -2683,9 +2704,16 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     );
 
     try {
+      const r2: R2ProviderTiming | undefined =
+        _options.qcloudRequestClass === 'realtime_reply' && _options.timingSink ? {} : undefined;
+      if (r2) this.reportStructuredGenerationTiming(_options, {
+        stage: 'provider_queue_start', provider: 'qcloud', durationMs: 0, r2,
+      });
       const queueStartedAt = performance.now();
+      if (r2) r2.queueAt = queueStartedAt;
       await this.rateLimiters.qcloud.acquire(qcloudAbortController.signal);
       const providerStartedAt = performance.now();
+      if (r2) r2.dequeuedAt = providerStartedAt;
       limiterWaitMs = Math.max(0, providerStartedAt - queueStartedAt);
       this.reportStructuredGenerationTiming(_options, {
         stage: 'provider_queue_complete',
@@ -2696,13 +2724,23 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         throw qcloudAbortController.signal.reason || new Error(`QCLOUD API request timed out after ${timeoutMs}ms`);
       }
 
+      const requestBody = JSON.stringify(body);
+      if (r2) r2.fetchAt = performance.now();
       const response = await llmFetch(endpointUrl, {
         method: 'POST',
         headers,
-        body: JSON.stringify(body),
+        body: requestBody,
         signal: qcloudAbortController.signal,
       });
       let firstByteAt = performance.now();
+      if (r2) {
+        r2.headersAt = firstByteAt;
+        if (Number.isInteger(response.status)) r2.status = response.status;
+        try {
+          const upstream = response.headers?.get('x-envoy-upstream-service-time');
+          if (upstream && /^\d{1,9}$/.test(upstream)) r2.upstreamMs = Number(upstream);
+        } catch { /* Optional timing metadata must not affect the request. */ }
+      }
       let firstByteReported = false;
       let responseText = '';
       if (response.body) {
@@ -2714,6 +2752,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
           if (!firstByteReported && value.byteLength > 0) {
             firstByteAt = performance.now();
             firstByteReported = true;
+            if (r2) r2.firstChunkAt = firstByteAt;
             this.reportStructuredGenerationTiming(_options, {
               stage: 'provider_first_byte',
               provider: 'qcloud',
@@ -2731,6 +2770,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
         responseText = await response.text();
       }
       const responseCompleteAt = performance.now();
+      if (r2) r2.bodyEndAt = responseCompleteAt;
       if (!firstByteReported) {
         firstByteAt = responseCompleteAt;
         this.reportStructuredGenerationTiming(_options, {
@@ -2760,6 +2800,13 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
 
       const data = JSON.parse(responseText);
+      if (r2) {
+        r2.parsedAt = performance.now();
+        const reason = data?.choices?.[0]?.finish_reason;
+        if (R2_FINISH_REASONS.includes(reason)) r2.finishReason = reason;
+        const model = data?.model;
+        if (R2_BACKENDS.includes(model)) r2.backend = model;
+      }
       trackQCloudTiming('llm_completed', 'completed', Date.now() - requestStartedAt, {
         completionMs: Date.now() - requestStartedAt,
         ...readQCloudUsage(data),

@@ -1,6 +1,7 @@
 import { LocalEmbeddingProvider } from './rag/providers/LocalEmbeddingProvider';
 import { replyMode } from './services/realtime-reply/RealtimeReplyMode';
 import { RealtimeReplyEngine } from './services/realtime-reply/RealtimeReplyEngine';
+import type { ReplyDiagnosticSink, ReplyWindowStage } from './services/realtime-reply/RealtimeReplyDiagnostics';
 import type { ReplyEvent, ReplyKey } from '../shared/realtimeReply';
 import { resolveSpeakerIdentity } from '../shared/speakerIdentity';
 // IntelligenceEngine.ts
@@ -742,7 +743,7 @@ export class IntelligenceEngine extends EventEmitter {
         this.clearDynamicActionContext();
     }
 
-    setRealtimeReplyEnabled(enabled: boolean): void {
+    setRealtimeReplyEnabled(enabled: boolean, onDiagnostic?: ReplyDiagnosticSink): void {
         if (enabled && !this.canStartRealtime) return;
         this.canStartRealtime = false;
         this.realtimeReply?.stop();
@@ -760,6 +761,7 @@ export class IntelligenceEngine extends EventEmitter {
         const settings = SettingsManager.getInstance();
         const engine = new RealtimeReplyEngine({
             sessionGeneration: generation,
+            onDiagnostic,
             now: () => performance.timeOrigin + performance.now(),
             local: new LocalEmbeddingProvider(),
             llm: this.llmHelper,
@@ -791,9 +793,12 @@ export class IntelligenceEngine extends EventEmitter {
         return this.realtimeReply?.read(key) ?? null;
     }
 
+    noteHiddenReply(key: ReplyKey, stage: ReplyWindowStage): void {
+        this.realtimeReply?.noteHiddenReply(key, stage);
+    }
+
     ackRealtimeReply(key: ReplyKey, canPersist: boolean): boolean {
-        const item = this.realtimeReply?.ack(key);
-        return !!item && (!canPersist || this.session.recordShownReply(item));
+        return !!this.realtimeReply?.ack(key, canPersist ? item => this.session.recordShownReply(item) : undefined);
     }
 
     private routeRealtimeTurn(segment: TranscriptSegment, finalizedAt: number, historical = false): void {

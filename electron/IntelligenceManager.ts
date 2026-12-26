@@ -15,6 +15,7 @@ import { MeetingPersistence } from './MeetingPersistence';
 import { ScreenContext } from './services/screen/types';
 import type { ModeEventContext } from './llm';
 import type { WhatToAnswerTraceSink } from './llm/WhatToAnswerLLM';
+import type { ReplyDiagnosticSink, ReplyWindowStage } from './services/realtime-reply/RealtimeReplyDiagnostics';
 
 // Re-export types for backward compatibility
 export type { TranscriptSegment, SuggestionTrigger, ContextItem } from './SessionTracker';
@@ -240,12 +241,16 @@ export class IntelligenceManager extends EventEmitter {
     // Meeting Lifecycle (delegates to persistence)
     // ============================================
 
-    setRealtimeReplyEnabled(enabled: boolean): void {
-        this.engine.setRealtimeReplyEnabled(enabled);
+    setRealtimeReplyEnabled(enabled: boolean, onDiagnostic?: ReplyDiagnosticSink): void {
+        this.engine.setRealtimeReplyEnabled(enabled, onDiagnostic);
     }
 
     readRealtimeReply(key: import('../shared/realtimeReply').ReplyKey) {
         return this.engine.readRealtimeReply(key);
+    }
+
+    noteHiddenReply(key: import('../shared/realtimeReply').ReplyKey, stage: ReplyWindowStage): void {
+        this.engine.noteHiddenReply(key, stage);
     }
 
     ackRealtimeReply(key: import('../shared/realtimeReply').ReplyKey): boolean {

@@ -14,6 +14,7 @@ describe('QCloudRequestPolicy', () => {
     const { QCLOUD_INPUT_TOKEN_BUDGETS, QCLOUD_MEETING_SUMMARY_SAFE_CHUNK_CHARS } = await loadPolicy();
 
     assert.deepEqual(QCLOUD_INPUT_TOKEN_BUDGETS, {
+      realtime_reply: 8_000,
       realtime_answer: 3_000,
       dynamic_action: 2_000,
       meeting_summary: 12_000,

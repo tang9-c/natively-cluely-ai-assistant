@@ -29,15 +29,17 @@ async function run(){
   await app.whenReady();
   session.defaultSession.webRequest.onBeforeRequest((d,next)=>next({cancel:!d.url.startsWith('file:')}));
   const {ipcHandler}=await import('../../electron/services/__tests__/helpers/onboardingRuntime.mjs');
+  fromMain('./services/telemetry/TelemetryService').telemetryService.configure({enabled:false});
   const {IntelligenceManager}=fromMain('./IntelligenceManager');
   const {DatabaseManager}=fromMain('./db/DatabaseManager');
   const {LocalEmbeddingProvider}=fromMain('./rag/providers/LocalEmbeddingProvider');
   LocalEmbeddingProvider.prototype.isAvailable=async()=>false;
   LocalEmbeddingProvider.prototype.embed=async()=>{throw Error('lexical fixture')};
   let legacy=0,calls=0;
-  const actions=[];
+  const actions=[],diagnostics=[];
   let pendingIntent,pendingMaterial;
-  const reply='现场可容忍的停机时间'.repeat(16)+'是多少？';
+  const reply='现场可容忍的停机时间是多少？';
+  let body=reply;
   const manager=new IntelligenceManager({
     setNegotiationCoachingHandler(){},isLocalOnly:()=>false,getCurrentModelExecutionKind:()=> 'cloud',
     generateMeetingSummary:async()=>null,
@@ -55,7 +57,7 @@ async function run(){
       if(opts.dataScopes.includes('reference_files')){
         return new Promise(resolve=>{pendingMaterial={prompt,resolve};});
       }
-      return JSON.stringify({shouldRespond:true,evidence:'not_required',reply,sourceIds:[]});
+      return JSON.stringify({shouldRespond:true,evidence:'not_required',reply:body,sourceIds:[]});
     },
   });
   manager.on('dynamic_action_emitted',action=>actions.push(action));
@@ -106,7 +108,10 @@ async function run(){
   };
   let key;
   manager.on('realtime_reply',evt=>{
-    if(evt.type==='show'){key=evt.key;if(!win.isVisible()||win.isMinimized())return;}
+    if(evt.type==='show'){
+      key=evt.key;
+      if(!win.isVisible()||win.isMinimized())return manager.noteHiddenReply(key,'show');
+    }
     win.webContents.send('realtime-reply',evt);
   });
   const history=()=>manager.session.getFullUsage('history');
@@ -127,7 +132,8 @@ async function run(){
   manager.setDynamicActionContext({sessionId:'general',modeId,modeTemplateType});
   turn('这个项目下一步怎么做？');
   await until(()=>pendingIntent,'legacy intent');
-  manager.setRealtimeReplyEnabled(true);
+  manager.beginMeetingAutomation();
+  manager.setRealtimeReplyEnabled(true,sample=>diagnostics.push(sample));
   pendingIntent.resolve('{"intent":"general","confidence":0.9}');
   assert.ok(pendingIntent.signal?.aborted,'old classification must be cancelled on switching to R2');
   turn('小周，请确认库存。');await sleep(420);assert.equal(calls,0);
@@ -139,37 +145,52 @@ async function run(){
   modes.deleteReferenceFile(approved.id);
   pendingMaterial.resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:content,sourceIds:['m1']}));
   await sleep(170);assert.equal(history().length,0);assert.equal(key,undefined);
+  const expectCard=async outcome=>{
+    await until(()=>key && diagnostics.some(d=>d.requestId===key.triggerId),outcome);
+    assert.deepEqual(diagnostics.filter(d=>d.requestId===key.triggerId).map(d=>d.outcome),[outcome]);
+  };
+  body=reply.repeat(30);
+  turn('担心重启耗时。');
+  await expectCard('read_without_ack');
+  assert.equal(history().length,0);
+  assert.equal(await js('document.querySelector("[role=status]")===null'),true);
+  body=reply;
   turn('担心重启影响营业。');
   await until(()=>history().length===1,'first painted ack');
+  await expectCard('acknowledged');
   assert.equal(await js('document.querySelector("[role=status]").textContent'),reply);
-  assert.ok(await js('(()=>{const e=document.querySelector("[role=status]");e.scrollTop=e.scrollHeight;return e.scrollTop>0})()'));
   assert.equal(await js('window.electronAPI.ackRealtimeReply('+JSON.stringify(key)+')'),false);
   win.hide();await sleep(180);
-  turn('担心隐藏时误报。');await sleep(550);
+  key=undefined;
+  turn('担心隐藏时误报。');
+  await expectCard('show_hidden');
   assert.equal(history().length,1);
   win.showInactive();await sleep(200);
   assert.equal(await js('document.querySelector("[role=status]")===null'),true);
-  manager.setDynamicActionContext({sessionId:'rotated',modeId:'b',modeTemplateType:'sales'});
+  manager.setDynamicActionContext({sessionId:'rotated',modeId,modeTemplateType});
   const original={speaker:'interviewer',segmentId:'r2-replay',editRevision:0,
     text:'现场停机风险太大。',final:true,timestamp:time+=5000,finalizedAt:Date.now()};
   manager.handleTranscript({...original});
   await until(()=>history().length===2,'second painted ack');
   assert.equal(legacy,1);
-  manager.setRealtimeReplyEnabled(false);
-  manager.setRealtimeReplyEnabled(true);
   turn('嗯。');
   manager.handleTranscript({...original});
   await sleep(450);
-  assert.equal(calls,4);
+  assert.equal(calls,5);
   assert.equal(history().length,2);
   const revised={...original,editRevision:1,finalizedAt:Date.now(),text:'现场停机风险太大，夜间可以操作吗？'};
   manager.handleTranscript({...revised});
-  await until(()=>history().length===3,'revised painted ack');
+  await sleep(450);
+  assert.equal(calls,5,'historical edits must not generate a second answer');
+  turn('夜间允许停机多久？');
+  await until(()=>history().length===3,'next live question painted ack');
   turn('回退前尚未发送。');
   manager.setRealtimeReplyEnabled(false);
+  manager.setRealtimeReplyEnabled(true); // A fallback cannot opt back in during this meeting.
+  manager.setDynamicActionContext({sessionId:'rotated',modeId:'b',modeTemplateType:'sales'});
   turn('采购预算不够，你们报价太高了。');await sleep(450);
   assert.ok(actions.some(a=>a.sessionId==='rotated'&&a.type==='pricing_objection'));
-  assert.equal(legacy,2);assert.equal(calls,5);
+  assert.equal(legacy,2);assert.equal(calls,6);
   assert.equal(await js('document.querySelector("[role=status]")===null'),true);
   const id=await manager.stopMeeting(),db=DatabaseManager.getInstance();
   await until(()=>db.getMeetingDetails(id)?.isProcessed,'committed');
@@ -178,7 +199,7 @@ async function run(){
   assert.deepEqual(saved.transcript.filter(s=>s.segmentId===original.segmentId).map(s=>[s.editRevision,s.text]),
     [[1,revised.text]]);
   assert.deepEqual(saved.usage.filter(u=>u.metadata.segmentId===original.segmentId).map(u=>[u.metadata.revision,u.question]),
-    [[0,original.text],[1,revised.text]]);
+    [[0,original.text]]);
   assert.ok(saved.usage.every(u=>u.answer===reply&&u.metadata.source==='realtime_reply'));
   assert.ok(saved.transcript.every(s=>s.text!==reply));
   const reopened=new (require('better-sqlite3'))(db.getDb().name,{readonly:true,fileMustExist:true});
@@ -193,7 +214,9 @@ async function run(){
     }
     assert.equal(new Set(records.map(r=>r.metadata.triggerId)).size,3);
   } finally {reopened.close();}
-  console.log('R2_OFFLINE_PASS legacy=2 automatic=5 revoked=1 acknowledged=3 sqlite=3 matched=3');
+  assert.equal(diagnostics.filter(d=>d.outcome==='acknowledged').length,receipts.length);
+  assert.equal(new Set(diagnostics.map(d=>d.requestId)).size,diagnostics.length);
+  console.log('R2_OFFLINE_PASS legacy=2 automatic=6 revoked=1 acknowledged=3 sqlite=3 matched=3');
 }
 const timeout=setTimeout(()=>app.exit(2),30000);
 run().then(()=>app.exit(0),err=>{console.error(err);app.exit(1)}).finally(()=>clearTimeout(timeout));

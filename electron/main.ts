@@ -3437,7 +3437,9 @@ export class AppState {
         });
         if (!app.isPackaged && process.env.ELECTRON_E2E === "1" &&
             process.env.ELECTRON_E2E_SKIP_AUDIO_START === "1" && process.env.CUEUP_R2_ISOLATED === "1") {
-          this.intelligenceManager.setRealtimeReplyEnabled(true);
+          this.intelligenceManager.setRealtimeReplyEnabled(true, row => {
+            setImmediate(() => console.info('[R2Diagnostic]', redactArgsForLog([row])));
+          });
         }
       }
     } catch (err) {
@@ -3892,7 +3894,10 @@ export class AppState {
     this.intelligenceManager.on('realtime_reply', (event: import('../shared/realtimeReply').ReplyEvent) => {
       const overlay = this.getWindowHelper().getOverlayWindow();
       if (!overlay || overlay.isDestroyed()) return;
-      if (event.type === 'show' && (!overlay.isVisible() || overlay.isMinimized())) return;
+      if (event.type === 'show' && (!overlay.isVisible() || overlay.isMinimized())) {
+        this.intelligenceManager.noteHiddenReply(event.key, 'show');
+        return;
+      }
       overlay.webContents.send('realtime-reply', event);
     });
 
