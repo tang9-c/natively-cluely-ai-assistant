@@ -21,16 +21,18 @@ type ReplyDeps = {
   thirdParties: () => readonly string[];
   emit: (event: ReplyEvent) => void;
   onRetrieval?: (sample: {requestId: string; actualPath: 'bm25' | 'hybrid'; contextDigest: string}) => void;
-  local?: IEmbeddingProvider & {release?(): void; isReady?(): boolean};
+  now?: () => number;
+  local?: IEmbeddingProvider & {symmetric?: boolean; release?(): void; isReady?(): boolean};
 };
 
 export class RealtimeReplyEngine {
   private static readonly lifetimeMs = 3000;
   private readonly index: RealtimeReplyRetriever;
   private recent: Turn[] = [];
+  private now = () => this.deps.now?.() ?? Date.now();
   private version = 0;
   private active?: AbortController;
-  private request?: { turn: Turn; focus: string; prepared?: Prepared };
+  private request?: { turn: Turn; recent: Turn[]; prepared?: Prepared };
   private ready = false;
   private stopped = false;
   private speaking = false;
@@ -44,23 +46,44 @@ export class RealtimeReplyEngine {
   private withdrawn = new Set<string>();
   private readonly sourceRevisions = new Map<string, number>();
   private missing = new Map<string, Turn>();
-  private indexing = false;
+  private encoding?: {turn: Turn; task: Promise<number[]>};
 
   private async catchUp() {
     const local = this.deps.local;
-    if (!local || this.indexing || this.stopped) return;
-    this.indexing = true;
-    try {
-      for (const [id, turn] of this.missing) {
-        const vector = await local.embed(turn.text);
-        if (this.stopped) return;
-        if (this.index.acceptVector(id, turn.revision, local.space, vector)) this.missing.delete(id);
+    if (!local || this.encoding || this.stopped) return;
+    while (!this.stopped && this.missing.size) {
+      const turn = this.missing.values().next().value!;
+      this.missing.delete(turn.id);
+      try {
+        const task = local.embed(turn.text);
+        this.encoding = {turn,task};
+        const vector = await task;
+        if (!this.stopped) this.index.acceptVector(turn.id,turn.revision,local.space,vector);
+      } catch {
+        if (!this.stopped && this.index.get(turn.id) === turn) this.missing.set(turn.id,turn);
+        return; // Retry on another final only.
+      } finally {
+        this.encoding = undefined;
       }
-    } catch {
-      // Retain missing revisions until the next turn, serving lexical matches immediately.
-    } finally {
-      this.indexing = false;
     }
+  }
+
+  private async queryVector(question: Turn, text: string, exclude: Set<string>) {
+    const local = this.deps.local;
+    if (local?.name !== 'local' || local.isReady?.() === false || !this.index.caughtUp(exclude,question)) return;
+    const same = local.symmetric && question.text === text;
+    const cached = same && this.index.vector(question);
+    if (cached) return cached;
+    // Reserve the end of the shared preparation budget for ranking, authorization and serialization.
+    const wait = this.expiresAt - RealtimeReplyEngine.lifetimeMs + 365 - this.now();
+    if (wait <= 0) return;
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const task = same ? this.encoding?.turn === question ? this.encoding.task : undefined : local.embedQuery(text);
+      if (!task) return;
+      return await Promise.race([task,new Promise<undefined>(resolve=>{ timer=setTimeout(resolve,wait); })]);
+    } catch { return; }
+    finally { clearTimeout(timer); }
   }
 
   constructor(private readonly deps: ReplyDeps) {
@@ -98,6 +121,11 @@ export class RealtimeReplyEngine {
     const request = this.request;
     if (!request) return false;
     if (request.turn.id === turn.id || request.turn.rawSegmentIds?.includes(turn.id)) return true;
+    if (turn.time <= request.turn.time) {
+      const recent = this.index.recentBefore(request.turn);
+      if (!this.active && !request.prepared) request.recent = recent;
+      else if (request.recent.length !== recent.length || recent.some((t,i)=>t !== request.recent[i])) return true;
+    }
     if (!request.prepared) return false;
     return !stillAllowed(request.prepared, this.allowed) ||
       [...request.prepared.sent.values()].some(source => materialConflict(turn.text, source.text));
@@ -116,15 +144,17 @@ export class RealtimeReplyEngine {
       if (!this.sourceRevisions.has(id)) this.sourceRevisions.set(id, 0);
     }
     if (prior) turn = {...turn, revision:Math.max(turn.revision,prior.revision+1)};
-    const now = Date.now();
+    const now = this.now();
     const finalizedAt = Math.min(now, turn.finalizedAt ?? turn.time);
     const deadline = finalizedAt + RealtimeReplyEngine.lifetimeMs;
     const revisesOlderTurn = prior && turn.time === prior.time && (prior.finalizedAt ?? prior.time) <
       this.expiresAt - RealtimeReplyEngine.lifetimeMs;
-    const late = revisesOlderTurn || !Number.isFinite(deadline) || deadline <= now ||
+    const late = turn.historical || revisesOlderTurn || !Number.isFinite(deadline) || deadline <= now ||
       finalizedAt < this.expiresAt - RealtimeReplyEngine.lifetimeMs;
     this.index.upsert(turn);
-    this.recent = [...this.recent.filter(t => t.id !== turn.id),turn].slice(-7);
+    const priorTurns = this.recent.filter(t=>t.id!==turn.id);
+    const recent = priorTurns.filter(t=>t.time<=turn.time).slice(-6);
+    this.recent = [...priorTurns,turn].sort((a,b)=>a.time-b.time).slice(-7);
     const local = this.deps.local;
     if (local?.name === 'local') {
       this.missing.set(turn.id, turn);
@@ -158,10 +188,10 @@ export class RealtimeReplyEngine {
       return;
     }
     this.invalidate();
-    this.request = {turn:original, focus:q};
+    this.request = {turn:original, recent};
     this.expiresAt = deadline;
     this.expiry = setTimeout(() => this.invalidate(),deadline - now);
-    this.debounce = setTimeout(() => { this.ready = true; void this.drain(); },350);
+    this.debounce = setTimeout(() => { this.ready = true; void this.drain(); },Math.max(0,finalizedAt + 350 - this.now()));
   }
 
   onSelfSpeaking(active: boolean): void {
@@ -178,33 +208,31 @@ export class RealtimeReplyEngine {
   private async drain(): Promise<void> {
     const request = this.request;
     if (this.active || !request || !this.ready || this.stopped) return;
-    const {turn: original, focus} = request;
+    const {turn: original, recent} = request;
     const indexed = this.index.get(original.id);
     if (!indexed) return;
-    const question = {...indexed, text:focus};
+    const question = indexed;
     this.ready = false;
     const controller = new AbortController();
     this.active = controller;
     const {signal} = controller;
-    const {modeId,sessionGeneration,llm,local} = this.deps;
+    const {modeId,sessionGeneration,llm} = this.deps;
     const version = this.version;
     const triggerId = randomUUID();
     try {
       if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
-      const recent = this.recent.filter(t=>t.id !== question.id).slice(-6);
       const query = /^(这个|那个|还有呢)/u.test(question.text)
         ? [...recent.slice(-2).map(t=>t.text),question.text].join(' ') : question.text;
       const exclude = new Set([question.id,...recent.map(t=>t.id)]);
       const [materials,vector] = await Promise.all([
         this.deps.materials(query,signal),
-        local?.name === 'local' && local.isReady?.() !== false && this.index.caughtUp(exclude)
-          ? Promise.race([local.embedQuery(query).catch((): undefined => undefined),
-              new Promise<undefined>(resolve=>setTimeout(resolve,35))]) : undefined,
+        this.queryVector(question,query,exclude),
       ]);
       if (signal.aborted) return;
-      const {turns:history,path:actualPath} = this.index.search(query,exclude,vector);
+      const {turns:history,path:actualPath,overflow} = this.index.search(query,exclude,vector,question);
+      if (overflow) return;
       const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
-      const remaining = this.expiresAt - Date.now();
+      const remaining = this.expiresAt - this.now();
       if (this.deps.valid?.() === false || !prepared || remaining <= 0 || !stillAllowed(prepared,this.allowed) ||
           llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return;
       request.prepared = prepared;
@@ -233,7 +261,7 @@ export class RealtimeReplyEngine {
 
   private show(): void {
     const c = this.candidate;
-    if (!c || c.visible || this.speaking || Date.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return;
+    if (!c || c.visible || this.speaking || this.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return;
     c.visible = true;
     const {sessionGeneration,triggerId,version} = c.card;
     this.deps.emit({type:'show',key:{sessionGeneration,triggerId,version}});
@@ -242,7 +270,7 @@ export class RealtimeReplyEngine {
   read(key: ReplyKey): ReplyCard | null {
     const c = this.candidate;
     if (!c?.visible || key.sessionGeneration !== c.card.sessionGeneration || key.version !== this.version ||
-        key.triggerId !== c.card.triggerId || Date.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return null;
+        key.triggerId !== c.card.triggerId || this.now() >= c.card.expiresAt || this.deps.valid?.() === false || !stillAllowed(c.prepared,this.allowed)) return null;
     return c.card;
   }
 
@@ -257,7 +285,7 @@ export class RealtimeReplyEngine {
       const sourceRevision = kind === 'transcript' ? this.sourceRevisions.get(sourceId) ?? revision : revision;
       return {id:sourceId,revision:sourceRevision,kind,...(chunkIndex === undefined ? {} : {chunkIndex})};
     });
-    return {...c.card,question:c.question,shownAt:Date.now(),sources};
+    return {...c.card,question:c.question,shownAt:this.now(),sources};
   }
 
   invalidate(): void {

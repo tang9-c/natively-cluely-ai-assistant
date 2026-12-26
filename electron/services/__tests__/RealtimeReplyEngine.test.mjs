@@ -106,6 +106,8 @@ test('presentation instructions cannot replace the active request',async t=>{
 
 test('meeting navigation and late self speech preserve the current question',async t=>{
   const {engine,requests,events,tick}=fixture(t);
+  // A genuinely unrelated backfill falls outside the six-turn input window.
+  for(let i=0;i<6;i++)engine.onFinal({...turn('先前说明'+i),speaker:'me',time:500+i});
   const q=turn('上车时间确定了吗？');
   engine.onFinal(q);
   await tick(150);
@@ -151,6 +153,8 @@ test('late self identity revisions still invalidate the original question',async
 
 test('an old final is indexed but cannot replace a live request or renew its deadline',async t=>{
   const {engine,requests,events,tick}=fixture(t);
+  // A genuinely unrelated backfill falls outside the six-turn input window.
+  for(let i=0;i<6;i++)engine.onFinal({...turn('先前说明'+i),speaker:'me',time:500+i});
   engine.onFinal(turn('库存够吗？'));
   await tick(350);
   engine.onFinal({...turn('仓储价格是多少？'),time:Date.now()-5100});
@@ -308,7 +312,7 @@ test('actual tracker compaction retains original corrections in the meeting inde
     const {segment}=tracker.handleTranscript({speaker:i%2?'interviewer':'user',timestamp:i*10000,text,final:true});
     engine.onFinal({id:segment.segmentId,text:segment.text,revision:1,time:segment.timestamp,speaker:'me'});
   }
-  await tick(0);
+  await tick(18010000);
   assert.equal(tracker.getFullTranscript().length,1301);
   engine.onFinal(turn('南区班车几点？'));await tick(350);
   assert.match(requests[0].prompt,/南区班车改到十点/);
@@ -624,5 +628,52 @@ test('withdrawing a fee schedule invalidates the price across intervening unrela
   engine.onFinal(turn('西馆年费怎么收？'));await tick(350);
   assert.match(requests[0].prompt,/四万元.*撤回/);
   assert.match(requests[0].prompt,/平面图/);
+  engine.stop();
+});
+
+test('one symmetric encoding per revision, absolute deadline, no post-question leakage',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  const calls=[], paths=[], vector=Array(384).fill(1);
+  engine.deps.onRetrieval=x=>paths.push(x.actualPath);
+  engine.deps.local={name:'local',space:'',symmetric:true,isReady:()=>true,
+    embed(text){ calls.push(text);return text.includes('下一页')?new Promise(()=>{}):Promise.resolve(vector); },
+    embedQuery:async text=>{calls.push(text);return vector}};
+  const q=turn('本页的费率是多少？');
+  engine.onFinal({...q,finalizedAt:Date.now()-25});
+  await tick(200);
+  engine.onFinal(turn('请看下一页。'));
+  await tick(124);assert.equal(requests.length,0);
+  await tick(1);assert.equal(requests.length,1);
+  assert.doesNotMatch(requests[0].prompt,/请看下一页/);
+  assert.deepEqual(paths,['hybrid']);
+  assert.equal(calls.filter(x=>x===q.text).length,1);
+  engine.stop();
+});
+
+test('a pending shared vector never extends the 370ms cutoff and can still populate the index',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  const work=Promise.withResolvers();let calls=0;
+  engine.deps.local={name:'local',space:'',symmetric:true,isReady:()=>true,
+    embed:()=>{calls++;return work.promise},embedQuery:()=>{calls++;return work.promise}};
+  engine.onFinal(turn('问一个问题？','q'));
+  await tick(350);await tick(20);
+  assert.equal(requests.length,1);assert.equal(calls,1);
+  work.resolve(Array(384).fill(1));await tick(10);
+  assert.equal(engine.index.caughtUp(new Set()),true);
+  assert.equal(requests.length,1);engine.stop();
+});
+
+test('historical identity edits never occupy the latest six, late relevant correction cancels before transport',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  engine.onFinal({...turn('天气晴朗','old'),speaker:'me',time:1});
+  for(let i=0;i<6;i++) engine.onFinal({...turn('编号'+i),speaker:'me',time:200+i});
+  engine.onFinal(turn('运费多少？','q'));
+  await tick(100);
+  engine.onFinal({...turn('天气晴朗','old'),time:1,finalizedAt:Date.now(),speaker:'other',revision:2});
+  await tick(250);assert.equal(requests.length,1);
+  assert.doesNotMatch(requests[0].prompt,/天气晴朗/);
+  assert.match(requests[0].prompt,/编号0/);
+  engine.onFinal({...turn('先前的批准撤销了。'),time:900,finalizedAt:Date.now()});
+  assert.ok(requests[0].opts.abortSignal.aborted);
   engine.stop();
 });

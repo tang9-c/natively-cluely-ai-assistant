@@ -1,7 +1,7 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
 import { correction, correctsEarlier, explicitField, oppositeFacts, type Turn } from './RealtimeReplyPolicy';
 
-type Entry = { turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
+type Entry = { order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
 
 function normalize(vector: number[]) {
@@ -12,49 +12,41 @@ function normalize(vector: number[]) {
 
 export class RealtimeReplyRetriever {
   private entries = new Map<string, Entry>();
-  private frequency = new Map<string, number>();
-  private length = 0;
+  private nextOrder = 0;
 
   constructor(private readonly space: string) {}
 
   get(id: string) { return this.entries.get(id)?.turn; }
 
-  latest(matches: (turn: Turn) => boolean): Turn | undefined {
-    let latest: Turn | undefined;
-    for (const {turn} of this.entries.values()) {
-      if (matches(turn) && (!latest || turn.time >= latest.time)) latest = turn;
-    }
-    return latest;
+  vector(turn: Turn) {
+    const entry = this.entries.get(turn.id);
+    return entry?.turn === turn ? entry.vector : undefined;
+  }
+
+  private before(entry: Entry, boundary?: Turn) {
+    if (!boundary) return true;
+    return entry.turn.time < boundary.time || (entry.turn.time === boundary.time &&
+      entry.order < (this.entries.get(boundary.id)?.order ?? 0));
+  }
+
+  // Only needed for late insertion, correction or removal. Ordinary appends use the bounded recent window.
+  recentBefore(boundary: Turn) {
+    return [...this.entries.values()].filter(e=>this.before(e,boundary))
+      .sort((a,b)=>a.turn.time-b.turn.time || a.order-b.order).slice(-6).map(e=>e.turn);
   }
 
   upsert(turn: Turn): void {
     if ((this.get(turn.id)?.revision ?? -1) >= turn.revision) return;
-    this.remove(turn.id);
+    const order = this.entries.get(turn.id)?.order ?? this.nextOrder++;
     const tokens = tokenizeForLexicalSearch(turn.text);
     const terms = new Map<string, number>();
     for (const token of tokens) terms.set(token, (terms.get(token) ?? 0) + 1);
-    for (const token of terms.keys()) this.frequency.set(token, (this.frequency.get(token) ?? 0) + 1);
-    this.length += tokens.length;
-    this.entries.set(turn.id, {turn, terms, length: tokens.length});
+    this.entries.set(turn.id, {order,turn,terms,length:tokens.length});
   }
 
-  remove(id: string): void {
-    const entry = this.entries.get(id);
-    if (!entry) return;
-    this.length -= entry.length;
-    for (const token of entry.terms.keys()) {
-      const count = this.frequency.get(token)! - 1;
-      if (count) this.frequency.set(token, count);
-      else this.frequency.delete(token);
-    }
-    this.entries.delete(id);
-  }
+  remove(id: string) { this.entries.delete(id); }
 
-  clear(): void {
-    this.entries.clear();
-    this.frequency.clear();
-    this.length = 0;
-  }
+  clear() { this.entries.clear(); }
 
   acceptVector(id: string, revision: number, space: string, vector: number[]): boolean {
     const entry = this.entries.get(id);
@@ -65,19 +57,24 @@ export class RealtimeReplyRetriever {
     return true;
   }
 
-  caughtUp(exclude: ReadonlySet<string>): boolean {
-    for (const {turn,vector} of this.entries.values()) {
-      if (!exclude.has(turn.id) && !vector) return false;
+  caughtUp(exclude: ReadonlySet<string>, boundary?: Turn): boolean {
+    for (const entry of this.entries.values()) {
+      if (!entry.vector && !exclude.has(entry.turn.id) && this.before(entry,boundary)) return false;
     }
     return true;
   }
 
-  search(query: string, exclude: ReadonlySet<string>, queryVector?: number[]) {
-    const docs = [...this.entries.values()].filter(e => !exclude.has(e.turn.id));
+  search(query: string, exclude: ReadonlySet<string>, queryVector?: number[], boundary?: Turn) {
+    const docs = [...this.entries.values()].filter(e => !exclude.has(e.turn.id) && this.before(e,boundary));
     const vector = queryVector && docs.every(e => e.vector) ? normalize(queryVector) : undefined;
     const terms = new Set(tokenizeForLexicalSearch(query));
-    const n = this.entries.size;
-    const avg = this.length / n || 1;
+    const n = docs.length;
+    const avg = docs.reduce((sum,e)=>sum+e.length,0) / n || 1;
+    const idf = new Map<string, number>();
+    for (const term of terms) {
+      const count = docs.reduce((k,e)=>k+Number(e.terms.has(term)),0);
+      idf.set(term,Math.log((n+1)/(count+0.5)));
+    }
     const ranks = new Map<Turn, number[]>();
     function rank(score: (entry: Entry) => number) {
       docs.map(e => ({turn:e.turn, score:score(e)})).filter(x => x.score > 0)
@@ -89,8 +86,7 @@ export class RealtimeReplyRetriever {
       for (const term of terms) {
         const tf = doc.terms.get(term);
         if (!tf) continue;
-        const idf = Math.log((n + 1) / (this.frequency.get(term)! + 0.5));
-        score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * doc.length / avg));
+        score += idf.get(term)! * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * doc.length / avg));
       }
       return score;
     });
@@ -118,6 +114,6 @@ export class RealtimeReplyRetriever {
         chosen.add(current);
       }
     }
-    return {path: vector ? 'hybrid' as const : 'bm25' as const, turns: ordered.filter(t=>chosen.has(t))};
+    return {overflow: chosen.size > 6, path: vector ? 'hybrid' as const : 'bm25' as const, turns: chosen.size > 6 ? [] : ordered.filter(t=>chosen.has(t))};
   }
 }

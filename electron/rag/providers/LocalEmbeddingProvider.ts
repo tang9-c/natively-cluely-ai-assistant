@@ -163,6 +163,8 @@ export class LocalEmbeddingProvider implements IEmbeddingProvider {
     return Array.from(output.data as Float32Array);
   }
 
+  readonly symmetric = true;
+
   async embedQuery(text: string): Promise<number[]> {
     return this.embed(text); // paraphrase-multilingual-MiniLM-L12-v2 is symmetric
   }
