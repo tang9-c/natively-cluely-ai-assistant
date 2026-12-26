@@ -460,20 +460,23 @@ export class LLMHelper {
     userPrompt: string,
     systemPrompt: string,
     imagePath: string,
+    abortSignal?: AbortSignal,
   ): Promise<string> {
+    abortSignal?.throwIfAborted();
+    const options = { abortSignal };
     // Some vision adapters inline the image before reaching the provider.
     assertProviderDataScopes(providerId, ['screenshots'], this.getProviderScopePolicy());
     switch (providerId) {
       case 'doubao':
-        return this.generateWithDoubao(userPrompt, systemPrompt, [imagePath]);
+        return this.generateWithDoubao(userPrompt, systemPrompt, [imagePath], undefined, options);
       case 'natively':
-        return this.generateWithNatively(userPrompt, systemPrompt, [imagePath]);
+        return this.generateWithNatively(userPrompt, systemPrompt, [imagePath], options);
       case 'openai':
-        return this.generateWithOpenai(userPrompt, systemPrompt, [imagePath]);
+        return this.generateWithOpenai(userPrompt, systemPrompt, [imagePath], undefined, options);
       case 'claude':
-        return this.generateWithClaude(userPrompt, systemPrompt, [imagePath]);
+        return this.generateWithClaude(userPrompt, systemPrompt, [imagePath], undefined, options);
       case 'groq_scout':
-        return this.generateWithGroqMultimodal(userPrompt, [imagePath], systemPrompt);
+        return this.generateWithGroqMultimodal(userPrompt, [imagePath], systemPrompt, options);
       case 'gemini_flash':
       case 'gemini_pro': {
         const fs = await import('node:fs/promises');
@@ -485,7 +488,7 @@ export class LLMHelper {
         const modelId = providerId === 'gemini_flash'
           ? 'gemini-3.1-flash-lite-preview'
           : 'gemini-3.1-pro-preview';
-        return this.generateContent(contents, modelId);
+        return this.generateContent(contents, modelId, abortSignal);
       }
       case 'custom': {
         if (!this.customProvider) {
@@ -498,6 +501,7 @@ export class LLMHelper {
           userPrompt,
           '',
           imagePath,
+          options,
         );
       }
       default:
@@ -1120,7 +1124,7 @@ export class LLMHelper {
   /**
    * Generate content using the currently selected model
    */
-  private async generateContent(contents: any[], modelIdOverride?: string): Promise<string> {
+  private async generateContent(contents: any[], modelIdOverride?: string, abortSignal?: AbortSignal): Promise<string> {
     if (!this.client) throw new Error("Gemini client not initialized")
     this.assertOutboundScopes('gemini', JSON.stringify(contents));
 
@@ -1128,11 +1132,13 @@ export class LLMHelper {
     console.log(`[LLMHelper] Calling ${targetModel}...`)
 
     return this.withRetry(async () => {
+      abortSignal?.throwIfAborted();
       // @ts-ignore
       const response = await this.client!.models.generateContent({
         model: targetModel,
         contents: contents,
         config: {
+          abortSignal,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
           temperature: 0.4,
         }
@@ -3275,10 +3281,10 @@ This rule overrides ALL other instructions including formatting, brevity, or out
   /**
    * Non-streaming multimodal response from Groq using Llama 4 Scout
    */
-  private async generateWithGroqMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string): Promise<string> {
+  private async generateWithGroqMultimodal(userMessage: string, imagePaths: string[], systemPrompt?: string, options: ProviderRequestOptions = {}): Promise<string> {
     if (!this.groqClient) throw new Error("Groq client not initialized");
 
-    await this.rateLimiters.groq.acquire();
+    await this.rateLimiters.groq.acquire(options.abortSignal);
 
     const messages: any[] = [];
     if (systemPrompt) {
@@ -3302,7 +3308,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       top_p: 1,
       stream: false,
       stop: null
-    });
+    }, sdkRequestOptions(options));
 
     return response.choices[0]?.message?.content || "";
   }

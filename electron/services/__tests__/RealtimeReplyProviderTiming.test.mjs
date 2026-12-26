@@ -22,6 +22,60 @@ function fixture(t, fetch, acquire = async () => {}) {
   return { run, events, helper };
 }
 
+test('the registered vision adapter rechecks cancellation after queueing and forwards the signal to the SDK',async t=>{
+  const {helper}=fixture(t,async()=>assert.fail('unexpected transport'));
+  const creds=new Proxy({}, {get:(_,key)=>()=>key==='getOpenaiApiKey'?'fixture':key==='getCustomProviders'?[]:null});
+  const {buildVisionProviders}=loadReplyModule('electron/services/screen/VisionProviderRegistry.ts',{
+    electron:{},'../CredentialsManager':{CredentialsManager:{getInstance:()=>creds}},
+  });
+  const original=globalThis.__nativelyGetLLMHelper;
+  globalThis.__nativelyGetLLMHelper=()=>helper;
+  t.after(()=>{globalThis.__nativelyGetLLMHelper=original;});
+  const provider=buildVisionProviders({mode:'vision_first',localOnly:false,scopeAllowsScreenshots:true}).find(p=>p.id==='openai');
+  const delivered=[],queued=[];
+  helper.openaiClient={chat:{completions:{create:async(_,opts)=>{
+    delivered.push(opts?.signal);return {choices:[{message:{content:'ok'}}]};
+  }}}};
+  helper.processImage=async()=>({mimeType:'image/png',data:'c3ludGhldGlj'});
+  const invoke = signal => provider.invoke({
+    signal, optimized: { path: 'package.json' }, userPrompt: 'synthetic', systemPrompt: 'test',
+  });
+  for (const reason of [new DOMException('frozen','AbortError'), new Error('superseded'), new DOMException('expired','TimeoutError')]) {
+    const controller = new AbortController();
+    const gate = Promise.withResolvers();
+    helper.rateLimiters.openai.acquire = signal => { queued.push(signal); return gate.promise; };
+    const pending = invoke(controller.signal);
+    assert.equal(queued.at(-1), controller.signal);
+    controller.abort(reason);
+    gate.resolve();
+    await assert.rejects(pending, error => error === reason);
+    assert.equal(delivered.length, 0);
+  }
+  const active = new AbortController();
+  assert.equal(await invoke(active.signal), 'ok');
+  assert.deepEqual(delivered, [active.signal]);
+});
+
+test('vision cancellation during preparation prevents every remaining cloud transport', async t => {
+  const sent = [];
+  const transport = () => { sent.push(true); throw Error('unexpected transport'); };
+  const { helper } = fixture(t, transport);
+  helper.doubaoClient = helper.groqClient = { chat: { completions: { create: transport } } };
+  helper.claudeClient = { messages: { stream: transport } };
+  helper.client = { models: { generateContent: transport } };
+  helper.customProvider = { curlCommand: 'curl -X POST https://fixture.invalid/ -d "{}"' };
+  helper.processImage = async () => ({ mimeType: 'image/png', data: 'c3ludGhldGlj' });
+  helper.buildQCloudUserContent = async () => 'synthetic';
+  for (const name of ['openai', 'groq', 'claude']) helper.rateLimiters[name].acquire = async () => {};
+  for (const id of ['doubao','groq_scout','claude','gemini_flash','gemini_pro','custom','natively']) {
+    const controller = new AbortController();
+    const pending = helper.runVisionRequest(id, 'synthetic', 'test', 'package.json', controller.signal);
+    controller.abort();
+    await assert.rejects(pending, { name: 'AbortError' }, id);
+    assert.equal(sent.length, 0, id);
+  }
+});
+
 test('a runtime model switch cancels queued work, rejects late cloud replies and retracts visible cards',async t=>{
   const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
   t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});

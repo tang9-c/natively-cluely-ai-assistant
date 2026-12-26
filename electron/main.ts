@@ -1379,6 +1379,8 @@ export class AppState {
       speaker,
       timestamp: receivedAt,
     };
+    if (!routedPayload.final && routedPayload.segmentId &&
+        this.intelligenceManager.isStalePreview(routedPayload.segmentId, routedPayload.editRevision)) return;
     this.logMeetingEchoDiagnostics(speaker, routedPayload.text, routedPayload.final, receivedAt);
 
     const result = this.intelligenceManager.handleTranscript(routedPayload, id => {

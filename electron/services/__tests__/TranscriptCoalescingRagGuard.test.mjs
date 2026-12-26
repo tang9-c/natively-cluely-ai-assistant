@@ -58,6 +58,7 @@ function fixture(t) {
     isMeetingActive: true, liveRetention: true, ragManager,
     logMeetingEchoDiagnostics() {}, recordOnboardingMeetingEvent() {}, transcriptIpcBatcher: { enqueue(p) { delivered.push(p); } },
     intelligenceManager: {
+      isStalePreview: (id, revision) => session.isStalePreview(id, revision),
       getSessionGeneration: () => session.getSessionGeneration(),
       canPersistMeeting: () => session.canPersistMeeting('forever'),
       handleTranscript: (segment, onRemoved) => session.handleTranscript(segment, onRemoved),
@@ -67,6 +68,45 @@ function fixture(t) {
     app.routeTranscriptPayload({ speaker: 'user', segmentId, text, editRevision, timestamp, final: true, ...extra });
   return { session, chunks, index, ragManager, pipeline, send, store, delivered };
 }
+
+test('a whole correction under the primary id replaces all fragments and preserves later edits',async t=>{
+  const {session,index,send,delivered}=fixture(t);
+  await index.start('fixture');
+  send('a','本次项目的交付日期');
+  send('b','确定在周三。',0,1200);
+  send('a','归属不明确',2,1000,{rawSegmentIds:['a','unknown']});
+  assert.equal(session.getFullTranscript()[0].text,'本次项目的交付日期确定在周三。');
+  send('a','本次项目的交付日期确定在周五。',2,1000,{rawSegmentIds:['a','b']});
+  const check=text=>{
+    assert.deepEqual(session.getFullTranscript().map(s=>s.text),[text]);
+    assert.deepEqual(index.acceptedSegments.map(s=>s.text),[text]);
+    assert.deepEqual(overlayTranscript(delivered),[text]);
+  };
+  check('本次项目的交付日期确定在周五。');
+  send('b','确定在周六。',1,1200);
+  check('本次项目的交付日期确定在周六。');
+});
+
+test('deleted and evicted finals cannot return as stale previews',async t=>{
+  const {send,session,delivered}=fixture(t);
+  send('a','交付周三。');
+  send('a','CONTEXT: internal',1);
+  send('a','交付周三',0,1000,{final:false});
+  assert.equal(session.getLastInterimUser(),null);
+  send('a','交付周三。');
+  assert.deepEqual(overlayTranscript(delivered),[]);
+  for(let i=0;i<125;i++)send('b'+i,'新发言。',0,2000+i*2000);
+  send('b0','过期预览',0,2000,{final:false});
+  assert.ok(!overlayTranscript(delivered).includes('过期预览'));
+  send('next','正常预览',0,300000,{final:false});
+  assert.equal(overlayTranscript(delivered).at(-1),'正常预览');
+  send(undefined,'无标识预览',0,300001,{final:false});
+  assert.equal(session.getLastInterimUser()?.text,'无标识预览');
+  session.reset();
+  send('a','新会议预览',0,300002,{final:false});
+  assert.equal(session.getLastInterimUser()?.text,'新会议预览');
+  assert.equal(delivered.at(-1).text,'新会议预览');
+});
 
 test('a premerged turn cannot claim an already accepted standalone segment', async t => {
   const { session, index, send, delivered } = fixture(t);

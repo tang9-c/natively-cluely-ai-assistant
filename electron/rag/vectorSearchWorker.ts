@@ -172,19 +172,28 @@ function scopedNeighbors(db: Database.Database, message: NativeVecSearchChunksMe
             .all(params) as any[];
     }
 
-    // Stop at the first different BLOB. Only byte-identical vectors can skip
-    // precision reranking. Read the proof and the winners in one snapshot.
-    const identical = db.transaction(() => {
-        const distinct = db.prepare(`SELECT DISTINCT r.embedding ${source} ${scope} LIMIT 2`)
+    // A sample only chooses a possible duplicate. Check all exceptions in the
+    // same snapshot, falling back as soon as there are more than K.
+    const repeated = db.transaction(() => {
+        const sample = db.prepare(`SELECT r.embedding ${source} ${scope} LIMIT 3`)
             .pluck().all(params) as Buffer[];
-        if (distinct.length === 2) return;
-        if (!distinct.length) return [];
-        const blob = distinct[0];
-        const similarity = cosineSimilarityF32(query, new Float32Array(blob.buffer,blob.byteOffset,dim),0,dim);
-        return db.prepare(`SELECT ${columns}, @similarity AS similarity ${source} ${scope} ORDER BY r.id LIMIT @limit`)
-            .all({...params, similarity}) as any[];
+        if (!sample.length) return [];
+        const shared = sample.find((value, i) => sample.some((other, j) => j < i && value.equals(other)));
+        if (!shared) return;
+        const exceptions = db.prepare(`SELECT ${columns}, query_cosine(@query, r.embedding) AS similarity
+            ${source} ${scope} AND r.embedding <> @shared LIMIT @limit + 1`)
+            .all({ ...params, shared, query: queryBlob }) as any[];
+        if (exceptions.length > limit) return;
+
+        // Identical vectors tie exactly, so only the first K by ID can win.
+        const similarity = cosineSimilarityF32(query, new Float32Array(shared.buffer, shared.byteOffset, dim), 0, dim);
+        const winners = db.prepare(`SELECT ${columns}, @similarity AS similarity
+            ${source} ${scope} AND r.embedding = @shared ORDER BY r.id LIMIT @limit`)
+            .all({ ...params, shared, similarity }) as any[];
+        if (!exceptions.length) return winners;
+        return winners.concat(exceptions).sort((a, b) => b.similarity - a.similarity || a.id - b.id).slice(0, limit);
     })();
-    if (identical) return identical;
+    if (repeated) return repeated;
 
     // The squared norms must be normal finite float32 values. For both
     // candidates allow four accumulated rounding errors per dimension.

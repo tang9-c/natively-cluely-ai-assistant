@@ -276,7 +276,7 @@ export function isOllamaVisionModel(modelId: string): boolean {
 async function callLLMHelperVision(providerId: string, params: VisionInvocationParams): Promise<string> {
   const helper = getActiveLLMHelper();
   if (!helper) throw new Error('LLMHelper not initialized');
-  return helper.runVisionRequest(providerId, params.userPrompt, params.systemPrompt, params.optimized.path);
+  return helper.runVisionRequest(providerId, params.userPrompt, params.systemPrompt, params.optimized.path, params.signal);
 }
 
 /**

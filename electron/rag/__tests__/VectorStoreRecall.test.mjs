@@ -160,6 +160,13 @@ test('identical nonzero vectors do not each require exact JS rescoring', async t
   const rows=await store.searchSimilar(query,{spaceKey:'active',limit:3});
   assert.deepEqual(rows.map(r=>r.id),[1,2,3]);
   assert.ok(calls<=3, 'exact comparisons: '+calls);
+  const outlier=Float32Array.from(query,x=>-x);
+  put.run(513,Buffer.from(outlier.buffer));
+  calls=0;
+  const mixed=await store.searchSimilar(query,{spaceKey:'active',limit:3});
+  assert.deepEqual(mixed.map(r=>r.id),[1,2,3]);
+  assert.ok(calls<=4, 'one outlier must not rescore every duplicate: '+calls);
+  assert.deepEqual((await store.searchSimilar([...outlier],{spaceKey:'active',limit:1})).map(r=>r.id),[513]);
 });
 
 test('a zero query breaks all ties by id without scoring the whole corpus', async t => {

@@ -14,6 +14,7 @@ export interface TranscriptSpeakerVerificationMetadata {
 
 export interface NativeAudioTranscriptPayload {
   segmentId?: string;
+  editRevision?: number;
   sessionGeneration?: string;
   canonicalSegmentId?: string;
   removed?: boolean;

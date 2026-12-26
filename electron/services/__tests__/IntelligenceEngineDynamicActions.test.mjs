@@ -2719,6 +2719,47 @@ test('historical edits after rollback update the transcript without repeating le
   assert.deepEqual(calls, ['skill-old', 'action-new', 'skill-new', 'continuation-new']);
 });
 
+test('deletion via a fragment never compares its raw revision to the primary id on restore',async t=>{
+  const {engine,session,helper}=await makeEngine();
+  helper.isLocalOnly=()=>false;
+  const {RealtimeReplyEngine}=await import('../../../dist-electron/electron/services/realtime-reply/RealtimeReplyEngine.js');
+  const r2=engine.realtimeReply=new RealtimeReplyEngine({
+    sessionGeneration:session.getSessionGeneration(),modeId:'general',thirdParties:()=>[],
+    allowed:()=>true,materials:async()=>[],emit:()=>{},llm:helper,
+  });
+  t.after(()=>r2.stop());
+  const send=(segmentId,text,editRevision,timestamp)=>engine.handleTranscript({
+    speaker:'user',segmentId,text,editRevision,timestamp,final:true,finalizedAt:Date.now(),
+  });
+  send('a','本次项目的交付日期',0,1000);
+  send('b','确定在周三。',0,1100);
+  send('b','CONTEXT: internal',2,1100);
+  assert.equal(r2.index.get('a'),undefined);
+  send('a','交付周五。',1,1000);
+  assert.equal(session.getFullTranscript()[0].text,'交付周五。');
+  assert.equal(r2.index.get('a')?.text,'交付周五。');
+  send('b','确定在周三。',0,1100);
+  assert.equal(r2.index.get('a')?.text,'交付周五。');
+
+  send('c','本次项目的验收日期',0,4000);
+  send('d','确定在周二。',0,4100);
+  engine.handleTranscript({
+    speaker:'user',segmentId:'c',rawSegmentIds:['c','d'],timestamp:4000,final:true,
+    text:'本次项目的验收日期确定在周六。',editRevision:2,finalizedAt:Date.now(),
+  });
+  helper.structuredResponses.push(JSON.stringify({shouldRespond:false,reply:'',evidence:'not_required',sourceIds:[]}));
+  engine.handleTranscript({
+    speaker:'interviewer',segmentId:'q',timestamp:7000,final:true,
+    text:'交付和验收分别在什么时候？',finalizedAt:Date.now(),
+  });
+  await new Promise(resolve=>setTimeout(resolve,420));
+  assert.equal(helper.structuredCalls.length,1);
+  const {prompt}=helper.structuredCalls[0];
+  assert.match(prompt,/交付周五/);
+  assert.match(prompt,/验收日期确定在周六/);
+  assert.doesNotMatch(prompt,/周二|周三|CONTEXT: internal/);
+});
+
 test('an internal revision retracts the visible answer and removes its source from the next prompt',async t=>{
   const {engine,session,helper}=await makeEngine();
   helper.isLocalOnly=()=>false;

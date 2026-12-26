@@ -156,6 +156,7 @@ export class IntelligenceManager extends EventEmitter {
         return this.session.findEffectiveSpeakerVerificationSegment(input);
     }
 
+    isStalePreview(id: string, revision?: number): boolean { return this.session.isStalePreview(id, revision); }
     getSessionGeneration(): string { return this.session.getSessionGeneration(); }
 
     setSpeakerVerificationSessionOverride(input: import('./SessionTracker').SpeakerVerificationSessionOverride): boolean {

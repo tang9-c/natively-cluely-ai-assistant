@@ -472,7 +472,8 @@ test('only unambiguous dismissals suppress generation, never a new question or r
   }
 });
 
-for (const text of ['明天可以交货吗？上一题我看到了，不用了。','报价多少？运费我找到了，不用了。']) {
+for (const text of ['明天可以交货吗？上一题我看到了，不用了。','报价多少？运费我找到了，不用了。',
+  '请报价，运费怎么付？通知里写了，转账就行了。','明天可以交货吗？原来是上一题带工牌就行了。']) {
   test('preserve the complete question before a separate self-answer: '+text,async t=>{
     const {engine,requests,tick}=fixture(t);
     t.after(()=>engine.stop());
