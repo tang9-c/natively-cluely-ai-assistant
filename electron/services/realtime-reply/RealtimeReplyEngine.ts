@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { afterWithdrawal, matchesWithdrawal, withdrawalTarget, endsRequest, isFiller, materialConflict, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { afterWithdrawal, endsRequest, isFiller, materialConflict, parseReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
 
@@ -84,6 +84,7 @@ export class RealtimeReplyEngine {
   }
 
   removeSource(id: string): void {
+    this.withdrawn.add(id);
     const source = this.index.get(id);
     if (!source) return;
     this.index.remove(id);
@@ -122,31 +123,6 @@ export class RealtimeReplyEngine {
       this.expiresAt - RealtimeReplyEngine.lifetimeMs;
     const late = revisesOlderTurn || !Number.isFinite(deadline) || deadline <= now ||
       finalizedAt < this.expiresAt - RealtimeReplyEngine.lifetimeMs;
-    const remaining = afterWithdrawal(turn.text);
-    if (remaining !== undefined) {
-      const target = withdrawalTarget(turn.text);
-      const questionOnly = /^(?:问题|提问|请求|问|题)$/u.test(target);
-      const general = !target || /^(?:话|说法|内容|那句|那条|那句话|那一问)$/u.test(target);
-      const matches = (t: Turn) =>
-        (t.finalizedAt ?? t.time) <= finalizedAt &&
-        t.speaker === turn.speaker && !isFiller(t.text) &&
-        (questionOnly ? /[？?]|吗|呢/u.test(t.text) : general || matchesWithdrawal(target,t.text));
-      const namedApproval = /.+(?:批准|授权|同意|许可|决定)$/u.test(target);
-      let previous = prior ?? this.index.latest(matches);
-      while (previous && previous.speaker === turn.speaker) {
-        if (!remaining || previous.id !== turn.id) this.withdrawn.add(previous.id);
-        this.removeSource(previous.id);
-        if (!namedApproval || prior) break;
-        previous = this.index.latest(matches);
-      }
-      if (!late && (general || questionOnly)) this.invalidate();
-      if (!remaining) {
-        this.withdrawn.add(turn.id);
-        if (turn.speaker === 'me' && !late) this.onSelfSpeaking(false);
-        return;
-      }
-      turn = {...turn, text:remaining};
-    }
     this.index.upsert(turn);
     this.recent = [...this.recent.filter(t => t.id !== turn.id),turn].slice(-7);
     const local = this.deps.local;
@@ -164,6 +140,11 @@ export class RealtimeReplyEngine {
       this.speaking = false;
       if (!isFiller(turn.text) || revised) this.invalidate();
       else this.show();
+      return;
+    }
+    const suffix = afterWithdrawal(turn.text);
+    if (suffix !== undefined && (!suffix || isFiller(suffix))) {
+      this.invalidate();
       return;
     }
     const q = selectRequest(turn, this.deps.thirdParties());
@@ -238,7 +219,7 @@ export class RealtimeReplyEngine {
       });
       if (signal.aborted || version !== this.version) return;
       const reply = parseReply(raw,prepared.sent);
-      if (!reply) return;
+      if (!reply?.shouldRespond) return;
       const card = {triggerId,sessionGeneration,version,reply:reply.reply,expiresAt:this.expiresAt};
       this.candidate = {card,question:original,prepared,ids:reply.sourceIds,visible:false};
       this.show();

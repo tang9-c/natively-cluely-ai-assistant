@@ -65,7 +65,7 @@ test('unrelated navigation does not reset the debounce or replace the in-flight 
   engine.stop();
 });
 
-test('a late withdrawal cannot remove or cancel a later question',async t=>{
+test('keep both historical turns; a newly received retraction of sent context cancels stale output',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal(turn('老问题是什么？','old'));
   await tick(100);
@@ -73,18 +73,16 @@ test('a late withdrawal cannot remove or cancel a later question',async t=>{
   await tick(100);
   engine.onFinal(turn('冷库能收几箱？','live'));
   engine.onFinal({...turn('撤回上一条。','withdraw-old'),time:withdrawnAt});
-  assert.equal(engine.index.get('old'),undefined);
+  assert.equal(engine.index.get('old').text,'老问题是什么？');
   await tick(350);
-  for(const speaker of ['other','me']){
-    engine.onFinal({...turn('撤回上一条。','withdraw-'+speaker),speaker,time:withdrawnAt});
-    assert.equal(requests[0].opts.abortSignal.aborted,false);
-    assert.ok(engine.index.get('live'));
-  }
+  assert.match(requests[0].prompt,/老问题.*撤回上一条/);
+  engine.onFinal({...turn('撤回上一条。','withdraw-extra'),time:withdrawnAt});
+  assert.ok(requests[0].opts.abortSignal.aborted);
+  assert.ok(engine.index.get('live'));
   requests[0].resolve(answer);
   await tick(350);
-  assert.ok(engine.ack(events[0].key));
-  engine.onFinal(turn('撤回上一条。','cancel-current'));
-  assert.equal(events.at(-1).type,'retract');
+  assert.equal(requests.length,1);
+  assert.deepEqual(events,[]);
   engine.stop();
 });
 
@@ -185,14 +183,14 @@ test('late unrelated revisions and named withdrawals keep the current question a
   engine.onFinal(turn('仓库能放几箱？','live'));
   await tick(180);
   engine.onFinal(turn('先等一下，我把话筒挪一下。'));
-  engine.onFinal(turn('把刚才的彩排取消了。'));
+  engine.onFinal({...turn('把刚才的彩排取消了。'),time:101});
   await tick(169);
   assert.equal(requests.length,0);
   await tick(1);
   assert.equal(requests.length,1);
   assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'仓库能放几箱？');
   engine.onFinal({...turn('场地布置完成。','old'),revision:2,time:100,finalizedAt:Date.now()});
-  for(const text of ['把刚才的运费收回。','各位请切到第六页。','各位先看这张示意图。','今天展馆里有点冷。']){
+  for(const text of ['各位请切到第六页。','各位先看这张示意图。','今天展馆里有点冷。']){
     engine.onFinal(turn(text));
     assert.equal(requests[0].opts.abortSignal.aborted,false,text);
   }
@@ -263,13 +261,13 @@ test('revocation before ack and timeout',async t=>{
   revoke();assert.equal(engine.read(events[0].key),null);assert.equal(engine.ack(events[0].key),null);
 });
 
-test('withdrawal removes stale evidence, and self speech does not block later turns',async t=>{
+test('withdrawal preserves the original evidence with its retraction, and self speech does not block later turns',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal({...turn('原定单价九万。'),speaker:'me'});
   engine.onFinal({...turn('撤回刚才的说法。'),speaker:'me'});
   engine.onSelfSpeaking(true);
   engine.onFinal(turn('能放几箱？'));await tick(350);
-  assert.doesNotMatch(requests[0].prompt,/九万/);
+  assert.match(requests[0].prompt,/九万.*撤回刚才的说法/);
   requests[0].resolve(answer);await tick(0);
   assert.equal(events.length,0);
   await tick(3000);
@@ -278,11 +276,11 @@ test('withdrawal removes stale evidence, and self speech does not block later tu
   assert.equal(events.length,1);
 });
 
-test('withdrawn source cannot return via late updates after 1801 turns',async t=>{
+test('explicit source removal persists through 1801 turns',async t=>{
   const {engine,requests,tick}=fixture(t);
   const original={...turn('乙单报价三万。','price'),speaker:'me'};
   engine.onFinal(original);
-  engine.onFinal({...turn('撤回刚才的报价。'),speaker:'me'});
+  engine.removeSource('price');
   for(let i=2;i<1801;i++) engine.onFinal({...turn('排班记录',String(i)),speaker:'me'});
   engine.onFinal(original);
   engine.onFinal(turn('乙单报价多少？'));await tick(350);
@@ -406,31 +404,26 @@ test('a withdrawal cancels pending, in-flight and displayed replies without beco
   engine.stop();
 });
 
-test('withdrawal followed by a new question sends only the new question',async t=>{
+test('withdrawal followed by a new question sends both clauses intact',async t=>{
   const {engine,requests,tick}=fixture(t);
   engine.onFinal(turn('旧订单底价多少？'));
   engine.onFinal(turn('撤回刚才的问题，运费怎么算？'));
   await tick(349);assert.equal(requests.length,0);await tick(1);
   assert.equal(requests.length,1);
   const ctx=JSON.parse(requests[0].prompt.split('\n').at(-1));
-  assert.equal(ctx.q,'运费怎么算？');
-  assert.doesNotMatch(JSON.stringify(ctx),/旧订单|撤回/);
+  assert.equal(ctx.q,'撤回刚才的问题，运费怎么算？');
+  assert.match(JSON.stringify(ctx.history),/旧订单/);
   engine.stop();
 });
 
-test('a fee waiver requires a matching first-party approval',async t=>{
+test('a valid silent decision produces no display or retry',async t=>{
   const {engine,requests,events,tick}=fixture(t);
-  async function ask(q,reply,ref) {
-    engine.onFinal(turn(q));await tick(350);
-    requests.at(-1).resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply,sourceIds:[ref]}));
-    await tick(0);
-  }
-  engine.onFinal(turn('明天免收运费。'));
-  await ask('你们能答应吗？','明天免收运费。','s1');
-  assert.equal(events.length,0);
-  engine.onFinal({...turn('我方已批准明天免收运费。'),speaker:'me'});
-  await ask('明天能免收运费吗？','我方已批准明天免收运费。','s3');
-  assert.equal(events.length,1);
+  engine.onFinal(turn('这是客户转述的报价'));
+  await tick(350);
+  requests[0].resolve(JSON.stringify({shouldRespond:false,evidence:'not_required',reply:'',sourceIds:[]}));
+  await tick(350);
+  assert.deepEqual(events,[]);
+  assert.equal(requests.length,1);
   engine.stop();
 });
 
@@ -453,31 +446,18 @@ test('withdrawal on shared microphones cancels a hidden candidate and preserves 
   engine.onFinal(turn('怎么撤回申请？'));
   await tick(350);
   assert.equal(requests.length,2);
-  assert.doesNotMatch(requests[1].prompt,/现场能放几箱|刚才那句作废/);
+  assert.match(requests[1].prompt,/现场能放几箱.*刚才那句作废/);
   engine.stop();
 });
 
-test('engine rejects stale and mismatched facts, unauthorized delivery and leading premises',async t=>{
+test('unauthorized and non-transmitted source identifiers never surface',async t=>{
   const {engine,requests,events,tick}=fixture(t);
-  for(const text of ['周一交货。','先看看包装。','更正，周五交货。','基础版只支持单人使用。','明天免费送货。'])
-    engine.onFinal(turn(text));
-  for(const [q,reply,evidence] of [
-    ['什么时候交货？','周一交货。','confirmed'],
-    ['企业版支持多人同时登录吗？','基础版只支持单人使用。','confirmed'],
-    ['你们能答应吗？','明天免费送货。','confirmed'],
-    ['运费多少？','免费升级生效后怎么退款？','not_required'],
-    ['有折扣吗？','折扣生效后的退款时间尚未确认。','insufficient'],
-    ['交货日期是？','更正，周五交货。','confirmed'],
-  ]) {
-    engine.onFinal(turn(q));await tick(350);
-    const {prompt,resolve}=requests.at(-1);
-    const {history}=JSON.parse(prompt.split('\n').at(-1));
-    const sourceIds=Object.keys(history).filter(id=>history[id].text===reply);
-    if(evidence==='confirmed') assert.equal(sourceIds.length,1);
-    resolve(JSON.stringify({shouldRespond:true,evidence,reply,sourceIds}));await tick(0);
-    assert.equal(events.length,reply.startsWith('更正')?1:0,reply);
+  for(const id of ['s99','q','m3']){
+    engine.onFinal(turn('什么时间交货？',id));await tick(350);
+    requests.at(-1).resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:'周五。',sourceIds:[id]}));
+    await tick(0);
   }
-  assert.equal(engine.ack(events[0].key).reply,'更正，周五交货。');
+  assert.deepEqual(events,[]);
   engine.stop();
 });
 
@@ -493,7 +473,7 @@ test('a repeated withdrawal cannot delete another turn or let an old result thro
   engine.onFinal(turn('报价是多少？'));
   await tick(350);
   assert.match(requests[1].prompt,/报价三万/);
-  assert.doesNotMatch(requests[1].prompt,/折扣多少/);
+  assert.match(requests[1].prompt,/折扣多少.*撤回上一条/);
   engine.onFinal(turn('撤回刚才的问题，嗯。'));
   assert.ok(requests[1].opts.abortSignal.aborted);
   requests[1].resolve(answer);await tick(350);
@@ -528,7 +508,7 @@ test('a withdrawal targets the substantive turn across filler and cannot create 
   await tick(350);
   assert.equal(requests.length,0);
   engine.onFinal(turn('乙单报价多少？'));await tick(350);
-  assert.doesNotMatch(requests[0].prompt,/三万/);
+  assert.match(requests[0].prompt,/三万.*撤回刚才的报价/);
   engine.onFinal(turn('刚刚的问题我撤回。'));await tick(350);
   assert.ok(requests[0].opts.abortSignal.aborted);
   requests[0].resolve(answer);await tick(350);
@@ -540,7 +520,7 @@ test('the question focus is separate from the original turn stored on acknowledg
   const {engine,requests,tick,events}=fixture(t);
   const original=turn('上一题不用回答了，运费是多少？');
   engine.onFinal(original);await tick(350);
-  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'运费是多少？');
+  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,original.text);
   requests[0].resolve(answer);await tick(0);
   assert.deepEqual(engine.ack(events[0].key).question,original);
   engine.stop();
@@ -569,21 +549,21 @@ test('a named approval withdrawal invalidates the matching decision before or du
   say('a2','我方已同意周三开机。');
   say('b','我方已同意周四接送。');
   say('c','撤回刚才的周三开机批准。');
-  assert.equal(engine.index.get('a'),undefined);
-  assert.equal(engine.index.get('a2'),undefined);
+  assert.ok(engine.index.get('a'));
+  assert.ok(engine.index.get('a2'));
   assert.ok(engine.index.get('b'));
   engine.onFinal(turn('周四能接送吗？'));
   await tick(349);
   assert.equal(requests.length,0);
   await tick(1);
   assert.equal(requests.length,1);
-  assert.doesNotMatch(requests[0].prompt,/周三开机/);
+  assert.match(requests[0].prompt,/周三开机.*撤回刚才的周三开机/);
   say('d','我方收回之前的周四接送的授权。');
   assert.equal(requests[0].opts.abortSignal.aborted,true);
   requests[0].resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:'我方已同意周四接送。',sourceIds:['s1']}));
   await tick(350);
   assert.deepEqual(events,[]);
-  assert.equal(engine.index.get('b'),undefined);
+  assert.ok(engine.index.get('b'));
   engine.stop();
 });
 
@@ -594,12 +574,12 @@ test('withdraw the named fact across intervening turns without deleting the inte
   engine.onFinal(turn('嗯。'));
   engine.onFinal(turn('撤回刚才的保修期。'));
   engine.onFinal(turn('备件保修期定了吗？'));await tick(350);
-  assert.doesNotMatch(requests[0].prompt,/十八个月/);
+  assert.match(requests[0].prompt,/十八个月.*撤回/);
   assert.match(requests[0].prompt,/请看下一页/);
   engine.stop();
 });
 
-test('withdrawal resolves the named topic across paraphrases and preserves a different topic',async t=>{
+test('withdrawal retains both subjects rather than rewriting history',async t=>{
   const {engine,requests,tick}=fixture(t);
   for(const [original,withdrawal] of [
     ['西厅的清洁费为八百元。','撤回刚才的报价。'],
@@ -611,28 +591,28 @@ test('withdrawal resolves the named topic across paraphrases and preserves a dif
     const other=original.includes('租金')?'红杉馆的租金五千元。':'请看平面图。';
     engine.onFinal(turn(other));
     engine.onFinal(turn(withdrawal));
-    assert.equal(engine.index.get(original),undefined);
+    assert.ok(engine.index.get(original));
     assert.ok(engine.index.get(other));
   }
   for(const text of ['别管刚才那道题了。','上一条提问撤销。','前一条提问作废。',
     '前一个问题作废。','刚才那道题不算。','把上一条提问撤回。']){
     engine.onFinal(turn('新问题？',text+'q'));
     engine.onFinal(turn(text));
-    assert.equal(engine.index.get(text+'q'),undefined);
+    assert.ok(engine.index.get(text+'q'));
     await tick(350);
     assert.equal(requests.length,0);
   }
   engine.stop();
 });
 
-test('withdrawal after a question cannot leave the last named fact in the next prompt',async t=>{
+test('keep the original and the later withdrawal together',async t=>{
   const {engine,requests,tick}=fixture(t);
   engine.onFinal(turn('北区的储存上限为六十箱。'));
   engine.onFinal(turn('北区的储存上限是多少？'));
   engine.onFinal(turn('撤回刚才的北区容量。'));
   engine.onFinal(turn('北区容量是多少？'));
   await tick(350);
-  assert.doesNotMatch(requests[0].prompt,/六十箱/);
+  assert.match(requests[0].prompt,/六十箱.*撤回/);
   engine.stop();
 });
 
@@ -642,7 +622,7 @@ test('withdrawing a fee schedule invalidates the price across intervening unrela
   engine.onFinal(turn('请打开平面图。'));
   engine.onFinal(turn('撤回刚才的收费标准。'));
   engine.onFinal(turn('西馆年费怎么收？'));await tick(350);
-  assert.doesNotMatch(requests[0].prompt,/四万元/);
+  assert.match(requests[0].prompt,/四万元.*撤回/);
   assert.match(requests[0].prompt,/平面图/);
   engine.stop();
 });

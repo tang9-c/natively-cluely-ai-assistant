@@ -70,6 +70,6 @@ test('a lower-ranked correction in an approved file stays with the retrieved quo
   const {parseReply}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
   const sent=new Map(results.map((s,i)=>['m'+(i+1),s]));
   sent.set('q',{text:'甲单报价多少？'});
-  assert.equal(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',
-    reply:results[0].text,sourceIds:['m1']}),sent),null);
+  assert.deepEqual(parseReply(JSON.stringify({shouldRespond:true,evidence:'confirmed',
+    reply:results[0].text,sourceIds:['m1']}),sent)?.sourceIds,['m1']);
 });

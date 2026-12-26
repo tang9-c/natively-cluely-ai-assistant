@@ -28,7 +28,7 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   }
   const ordered = [...turns.values()].sort((a,b)=>a.time-b.time);
   const sent = new Map<string,Source>();
-  const history: Record<string, {speaker: string; text: string}> = {};
+  const history: Record<string, {speaker: string; text: string; revision: number}> = {};
   for (const turn of ordered) {
     if (!allowed({...turn,kind:'transcript'})) return null;
   }
@@ -38,7 +38,7 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   const materials: Record<string,string> = {};
   const scopes: ProviderDataScope[] = ['transcript'];
   const instructions = replyInstructions(input.mode);
-  const serialize = () => instructions + '\n' + JSON.stringify({history,materials,q:q.text});
+  const serialize = () => instructions + '\n' + JSON.stringify({history,materials,q:q.text,current:{speaker:current.speaker,revision:current.revision}});
   // Protect recent referents and both sides of corrections. Only evict unrelated turns.
   const keep = new Set(input.recent.slice(-2).map(t => t.id));
   for (const [i,t] of ordered.entries()) {
@@ -51,7 +51,7 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   let retained = ordered;
   while (true) {
     for (const key of Object.keys(history)) delete history[key];
-    retained.forEach((t,i) => { history['s'+(i+1)] = {speaker:t.speaker,text:t.text}; });
+    retained.forEach((t,i) => { history['s'+(i+1)] = {speaker:t.speaker,text:t.text,revision:t.revision}; });
     if (estimateQCloudInputTokens(serialize()) <= budget) break;
     const discard = retained.find(t => !keep.has(t.id) && !overlaps(q.text,t.text));
     if (!discard) return null;

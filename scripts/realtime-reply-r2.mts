@@ -1,7 +1,7 @@
-// Isolated Chinese short-meeting evaluator. No IPC, card emission or persistence.
+// Frozen short-meeting control at 2c71647c (offline comparison only). No IPC, card emission or persistence.
 import type { LLMHelper } from '../electron/LLMHelper';
 import { applyQCloudInputBudget } from '../electron/llm/QCloudRequestPolicy.ts';
-import { parseReply, replyInstructions, selectRequest, type RealtimeReplyResult, type Source, type Turn } from '../electron/services/realtime-reply/RealtimeReplyPolicy.ts';
+import { parseReply, replyInstructions, selectRequest, type RealtimeReplyResult, type Source, type Turn } from '../tests/fixtures/realtime-reply/policy-2c71647c.mts';
 import { resolveEffectiveSpeaker, type SpeakerIdentitySegmentLike } from '../shared/speakerIdentity.ts';
 
 type Request = SpeakerIdentitySegmentLike & {

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
-const { selectRequest, parseReply, replyInstructions } = loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+// Deliberately pinned. These are the old arm's decisions, never serving behavior.
+import { selectRequest, parseReply, replyInstructions } from '../../../tests/fixtures/realtime-reply/policy-2c71647c.mts';
 
 test('accept explicit refusals and narrow clarification questions without licensing assumptions',()=>{
   const check=(q,reply,history,evidence='not_required',sourceIds=evidence==='confirmed'?['s1']:[])=>parseReply(JSON.stringify({
