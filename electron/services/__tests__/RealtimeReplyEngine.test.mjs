@@ -6,18 +6,88 @@ import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
 const turn = (text,id=text) => ({text,id,time:Date.now(),speaker:'other',revision:1});
 const answer = JSON.stringify({shouldRespond:true,evidence:'not_required',reply:'最多能放多少箱？',sourceIds:[]});
-function fixture(t) {
+function fixture(t, verifyReply = () => true) {
   t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
   const requests=[], events=[];
   let allowed=true;
   const engine=new RealtimeReplyEngine({
-    modeId:'sales',sessionGeneration:'one',thirdParties:()=>[],allowed:()=>allowed,
+    modeId:'sales',sessionGeneration:'one',thirdParties:()=>[],allowed:()=>allowed,verifyReply,
     emit:event=>events.push(event),materials:async()=>[],
     llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',
       generateContentStructured:(prompt,opts)=>new Promise((resolve,reject)=>requests.push({prompt,opts,resolve,reject}))},
   });
   return {engine,requests,events,revoke(){allowed=false},async tick(ms){t.mock.timers.tick(ms);await setImmediate()}};
 }
+
+for (const [name, candidate, history, verifier] of [
+  ['confirmation with a mismatched source', {evidence:'confirmed',reply:'一小时内修复。',sourceIds:['s1']},
+    '约定一小时内响应。', () => false],
+  ['unsupported commitment with no citations', {evidence:'not_required',reply:'我们保证周五交付。',sourceIds:[]},
+    undefined, () => false],
+  ['unsupported commitment disguised as a clarification',
+    {evidence:'insufficient',reply:'我们保证周五交付，您希望几点签收？',sourceIds:[]}, undefined, () => false],
+  ['unavailable verifier', {evidence:'not_required',reply:'我们保证周五交付。',sourceIds:[]},
+    undefined, () => { throw new Error('local verifier unavailable'); }],
+  ['non-boolean verdict', {evidence:'not_required',reply:'我们保证周五交付。',sourceIds:[]},
+    undefined, () => ({supported:true})],
+]) {
+  test('unverified R2 output stays out of the card and history: '+name, async t => {
+    const {engine,requests,events,tick}=fixture(t,verifier);
+    t.after(()=>engine.stop());
+    if (history) engine.onFinal({...turn(history,'source'),speaker:'me',time:900});
+    engine.onFinal(turn('你们能确认什么时候完成吗？','q'));
+    await tick(350);
+    assert.equal(requests.length,1);
+    requests[0].resolve(JSON.stringify({shouldRespond:true,...candidate}));
+    await tick(0);
+    assert.deepEqual(events,[]);
+    const key={sessionGeneration:'one',triggerId:requests[0].opts.requestId,version:1};
+    assert.equal(engine.read(key),null);
+    assert.equal(engine.ack(key,()=>assert.fail('unverified answer cannot be saved')),null);
+    assert.equal(requests.length,1);
+  });
+}
+
+test('R2 skips generation when no independent verifier is available', async t => {
+  const {engine,requests,events,tick}=fixture(t,null);
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('你们能确认什么时候完成吗？','q'));
+  await tick(350);
+  assert.equal(requests.length,0);
+  assert.deepEqual(events,[]);
+});
+
+test('verification completion after expiry cannot display a card', async t => {
+  let approve;
+  const {engine,requests,events,tick}=fixture(t,()=>new Promise(resolve=>{approve=resolve;}));
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('仓库能放多少箱？','q'));
+  await tick(350);
+  requests[0].resolve(answer);
+  await tick(0);
+  assert.equal(typeof approve,'function');
+  assert.deepEqual(events,[]);
+  await tick(2650);
+  approve(true);
+  await tick(0);
+  assert.deepEqual(events,[]);
+});
+
+test('authorization is rechecked after the verifier approves', async t => {
+  let approve;
+  const {engine,requests,events,tick,revoke}=fixture(t,()=>new Promise(resolve=>{approve=resolve;}));
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('仓库能放多少箱？','q'));
+  await tick(350);
+  requests[0].resolve(answer);
+  await tick(0);
+  assert.equal(typeof approve,'function');
+  revoke();
+  approve(true);
+  await tick(0);
+  assert.deepEqual(events,[]);
+  assert.equal(requests.length,1);
+});
 for(const [name,history,question] of [
   ['merged revocation',['我方已批准派车。','再补充一点。派车的批准已撤销。'],'我方已批的项目有哪些？'],
   ['correction predecessor',['我方已批准派车。','更正，已定安排是周三集合。','派车的批准已撤销。'],'目前有哪些已定安排？'],

@@ -1,5 +1,5 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
-import { indexMaterial, indexedMaterialConflict, type Turn } from './RealtimeReplyPolicy';
+import { indexMaterial, indexedMaterialConflict, type Source, type Turn } from './RealtimeReplyPolicy';
 
 type Entry = { material: ReturnType<typeof indexMaterial>; order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 const RANK_LIMIT = 30;
@@ -64,6 +64,29 @@ export class RealtimeReplyRetriever {
     if (!boundary) return true;
     return entry.turn.time < boundary.time || (entry.turn.time === boundary.time &&
       entry.order < (this.entries.get(boundary.id)?.order ?? 0));
+  }
+
+  correctionPredecessor(id: string): Turn | undefined {
+    const entry = this.entries.get(id);
+    if (!entry?.material.parts[0]?.correction) return;
+    let previous: Entry | undefined;
+    for (const other of this.entries.values()) {
+      if (this.before(other,entry.turn) && (!previous || this.before(previous,other.turn))) previous = other;
+    }
+    return previous?.turn;
+  }
+
+  hasLaterConflict(source: Source): boolean {
+    const cited = source.kind === 'transcript' ? this.entries.get(source.id) : undefined;
+    if (source.kind === 'transcript' && cited?.turn.revision !== source.revision) return true;
+    const material = cited?.material ?? indexMaterial(source.text);
+    let next: Entry | undefined;
+    for (const entry of this.entries.values()) {
+      if (cited && !this.before(cited,entry.turn)) continue;
+      if (indexedMaterialConflict(entry.material,material)) return true;
+      if (cited && (!next || this.before(entry,next.turn))) next = entry;
+    }
+    return next?.material.parts[0]?.correction === true;
   }
 
   // Only needed for late insertion, correction or removal. Ordinary appends use the bounded recent window.

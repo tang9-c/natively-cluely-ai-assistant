@@ -13,7 +13,7 @@ function setup(t, observer) {
   let allowed=true;
   const engine=new RealtimeReplyEngine({
     now:()=>Date.now(), modeId:'private-mode', sessionGeneration:'private-generation',
-    thirdParties:()=>[],materials:async()=>[],allowed:()=>allowed,
+    thirdParties:()=>[],materials:async()=>[],allowed:()=>allowed,verifyReply:()=>true,
     emit:event=>events.push(event),onDiagnostic:observer??(row=>rows.push(row)),
     llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',
       generateContentStructured:(_,options)=>new Promise((resolve,reject)=>calls.push({options,resolve,reject}))},
