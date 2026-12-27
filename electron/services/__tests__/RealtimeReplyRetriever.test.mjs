@@ -70,3 +70,50 @@ test('a query vector alone cannot provide hybrid retrieval evidence',()=>{
   r.upsert(turn('q','报价多少？'));
   assert.equal(r.search('报价多少？',new Set(['q']),vec).path,'bm25');
 });
+
+test('fusion uses exactly 30 positive matches per channel, stable across ties and exclusions',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  const query=Array(384).fill(0), orthogonal=Array(384).fill(0);
+  query[383]=1;
+  orthogonal[0]=1;
+  function add(id,text,vector,time=1) {
+    index.upsert({...turn(id,text),time});
+    assert.ok(index.acceptVector(id,1,'local',vector));
+  }
+  for(let i=0;i<29;i++) add('l'+i,'delivery',orthogonal);
+  for(let i=0;i<29;i++) add('v'+i,'other',query);
+  // Only the first shared match earns both ranks at the cutoff.
+  add('a','delivery',query);
+  add('b','delivery',query);
+  const ids=(...excluded)=>index.search('delivery',new Set(excluded),query).turns.map(t=>t.id);
+  assert.deepEqual(ids(),['l0','l1','l2','v0','v1','a']);
+  assert.deepEqual(ids('a'),['l0','l1','l2','v0','v1','b']);
+  add('late','delivery',orthogonal,2);
+  assert.deepEqual(ids(),['l0','l1','v0','v1','v2','late']);
+  assert.deepEqual(ids('l0'),['l1','l2','v0','v1','a','late']);
+});
+
+test('hybrid scores distinguish close matches and exclude nonpositive vectors',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  const query=Array(384).fill(0);
+  query[0]=1;
+  for(const [i,x] of [-1,0,1,2,3,4,5,6,1.00000001].entries()){
+    const vector=[...query];
+    vector[0]=x;
+    vector[383]=1;
+    index.upsert(turn(String(i),'other'));
+    assert.ok(index.acceptVector(String(i),1,'local',vector));
+  }
+  const result=(skip)=>index.search('delivery',new Set(skip),query).turns.map(t=>t.id);
+  assert.deepEqual(result([]),['3','4','5','6','7','8']);
+  assert.deepEqual(result(['3','4','5','6','7']),['2','8']);
+});
+
+test('a revocation outside the ranked candidates still triggers evidence overflow',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  for(let i=0;i<31;i++) index.upsert(turn(String(i),'我方已批准派车。'));
+  const search=()=>index.search('批准派车',new Set());
+  assert.equal(search().turns.length,6);
+  index.upsert(turn('revoked','派车的批准已撤销。',2));
+  assert.deepEqual(search(),{path:'bm25',overflow:true,turns:[]});
+});

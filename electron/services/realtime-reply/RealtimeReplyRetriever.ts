@@ -2,6 +2,7 @@ import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
 import { correction, correctsEarlier, explicitField, indexFact, indexedConflict, type Turn } from './RealtimeReplyPolicy';
 
 type Entry = { fact: ReturnType<typeof indexFact>; order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
+const RANK_LIMIT = 30;
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
 
 function normalize(vector: number[]) {
@@ -77,9 +78,26 @@ export class RealtimeReplyRetriever {
     }
     const ranks = new Map<Turn, number[]>();
     function rank(score: (entry: Entry) => number) {
-      docs.map(e => ({turn:e.turn, score:score(e)})).filter(x => x.score > 0)
-        .sort((a,b) => b.score - a.score || b.turn.time - a.turn.time)
-        .slice(0,30).forEach(({turn},i) => ranks.set(turn,[...(ranks.get(turn) ?? []), i+1]));
+      const best: {turn: Turn; score: number}[] = [];
+      function ahead(value: number, turn: Turn, i: number) {
+        return value > best[i].score || (value === best[i].score && turn.time > best[i].turn.time);
+      }
+      for (const doc of docs) {
+        const value = score(doc);
+        if (!(value > 0)) continue;
+        const {turn} = doc;
+        if (best.length === RANK_LIMIT && !ahead(value,turn,RANK_LIMIT - 1)) continue;
+        // Insert after equal scores and timestamps to preserve the stable sort order.
+        let lo = 0, hi = best.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (ahead(value,turn,mid)) hi = mid;
+          else lo = mid + 1;
+        }
+        if (best.length === RANK_LIMIT) best.pop();
+        best.splice(lo,0,{turn,score:value});
+      }
+      best.forEach(({turn},i) => ranks.set(turn,[...(ranks.get(turn) ?? []), i+1]));
     }
     rank(doc => {
       let score = 0;
@@ -90,7 +108,12 @@ export class RealtimeReplyRetriever {
       }
       return score;
     });
-    if (vector) rank(doc => vector.reduce((sum,v,i) => sum + v * doc.vector![i],0));
+    if (vector) rank(doc => {
+      const item = doc.vector!;
+      let sum = 0;
+      for (let i=0; i<vector.length; i++) sum += vector[i] * item[i];
+      return sum;
+    });
     const top = [...ranks].sort(([a,x],[b,y]) => rrfScore(y)-rrfScore(x) || b.time-a.time).slice(0,6);
     const chosen = new Set(top.map(([turn]) => turn));
     const ordered = docs.map(d=>d.turn).sort((a,b)=>a.time-b.time);
