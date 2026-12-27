@@ -373,7 +373,6 @@ export class RealtimeReplyEngine {
     const c = this.candidate;
     const shownAt = this.checkedAt(key,'ackAttemptMs');
     if (!c || shownAt === null) return null;
-    clearTimeout(this.expiry);
     this.displayed = key;
     this.candidate = undefined;
     const sources = c.ids.map(id => {

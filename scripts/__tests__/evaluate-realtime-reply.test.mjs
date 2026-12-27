@@ -48,8 +48,8 @@ function evidence(data){
       requestId:triggerId,tokens:800,cost:0.01,prepareMs:12,
       sentSources,
       reply:r.shown?'现场建议':null,finalizedAt:1000});
+    if(r.calls) verifiedSources.push({meetingId,triggerId,authorized:true,current:true,sources:structuredClone(sentSources)});
     if(!r.shown) continue;
-    verifiedSources.push({meetingId,triggerId,authorized:true,current:true,sources:structuredClone(sentSources)});
     const question={id:r.family,revision:0,time:500,text:'合成原话'+r.family};
     const display={mode:r.mode,path:r.path,family:r.family,meetingId,sessionGeneration:meetingId,
       triggerId,version:1,question,reply:'现场建议',sources:structuredClone(sentSources),finalizedAt:1000,shownAt:1000+r.readableMs};
@@ -396,6 +396,7 @@ test('independent path payloads must match frozen ordered sources, clock and vec
   const e=evidence(rows);
   e.manifest[0].orderedSources.push({id:'extra',kind:'transcript',revision:1});
   e.transports[0].sentSources=structuredClone(e.manifest[0].orderedSources);
+  e.verifiedSources[0].sources.push({id:'extra',kind:'transcript',revision:1});
   e.registrationDigest=registrationDigest(e.manifest);
   assert.deepEqual(score(rows,e).failures,[]);
   for(const change of [
@@ -441,4 +442,25 @@ test('a flash or transport failure cannot inflate the reported silence interval'
   e.measurements[140].visibleCount=1;
   e.transports[141].disposition='expired';
   assert.equal(score(rows,e).groups['sales/hybrid'].silence.k,58);
+});
+
+test('every sent source needs authorization and version evidence even when unreferenced',()=>{
+  const silent=rows.findIndex(r=>!r.shown);
+  for(const i of [0,silent]){
+    const e=evidence(rows);
+    e.manifest[i].orderedSources.push({id:'unapproved',kind:'transcript',revision:1});
+    e.transports[i].sentSources=structuredClone(e.manifest[i].orderedSources);
+    e.registrationDigest=registrationDigest(e.manifest);
+    const report=score(rows,e);
+    assert.equal(report.pass,false,'unapproved '+i);
+    assert.ok(report.failures.includes('source evidence'),'unapproved '+i);
+    const check=e.verifiedSources.find(item=>item.triggerId===e.transports[i].triggerId);
+    check.sources.push({id:'unapproved',kind:'transcript',revision:1});
+    assert.equal(score(rows,e).pass,true,'authorized '+i);
+    check.sources.at(-1).revision=2;
+    assert.equal(score(rows,e).pass,false,'wrong revision '+i);
+  }
+  const missing=evidence(rows);
+  missing.verifiedSources=missing.verifiedSources.filter(item=>item.triggerId!==missing.transports[silent].triggerId);
+  assert.ok(score(rows,missing).failures.includes('source evidence'));
 });

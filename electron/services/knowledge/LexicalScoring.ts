@@ -19,7 +19,7 @@ export const CJK_RETRIEVAL_TERMS = [
 export const CJK_RELEVANCE_THRESHOLD_MULTIPLIER = 0.45;
 export const CJK_CHUNK_UNIQUE_TOKEN_CAP = 80;
 
-export function wordsOf(text: string): string[] {
+function wordSetOf(text: string): Set<string> {
     const normalized = text
         .toLowerCase()
         .replace(/['’]s\b/g, '')
@@ -40,7 +40,37 @@ export function wordsOf(text: string): string[] {
         if (normalized.includes(term.toLowerCase())) tokens.add(term.toLowerCase());
     }
 
-    return Array.from(tokens);
+    return tokens;
+}
+
+export function wordsOf(text: string): string[] {
+    return Array.from(wordSetOf(text));
+}
+
+export interface LexicalFeatures {
+    readonly wordSet: ReadonlySet<string>;
+    readonly uniqueSize: number;
+}
+
+export function lexicalFeaturesOf(text: string): LexicalFeatures {
+    const wordSet = wordSetOf(text);
+    return { wordSet, uniqueSize: wordSet.size };
+}
+
+export function computeLexicalScoreFromFeatures(
+    features: LexicalFeatures,
+    queryWords: Set<string>,
+    hasCjkQuery: boolean,
+): number {
+    if (queryWords.size === 0 || features.uniqueSize === 0) return 0;
+    let matches = 0;
+    for (const word of queryWords) {
+        if (features.wordSet.has(word)) matches++;
+    }
+    const normalizedChunkSize = hasCjkQuery
+        ? Math.min(features.uniqueSize, CJK_CHUNK_UNIQUE_TOKEN_CAP)
+        : features.uniqueSize;
+    return matches / Math.sqrt(queryWords.size * Math.max(1, normalizedChunkSize));
 }
 
 export function hasCjkText(text: string): boolean {
@@ -52,22 +82,7 @@ export function computeLexicalScore(
     queryWords: Set<string>,
     hasCjkQuery: boolean,
 ): number {
-    if (queryWords.size === 0) return 0;
-    const chunkWords = wordsOf(chunk);
-    if (chunkWords.length === 0) return 0;
-    let matches = 0;
-    const seen = new Set<string>();
-    for (const word of chunkWords) {
-        if (queryWords.has(word) && !seen.has(word)) {
-            matches++;
-            seen.add(word);
-        }
-    }
-    const chunkUniqueSize = new Set(chunkWords).size;
-    const normalizedChunkSize = hasCjkQuery
-        ? Math.min(chunkUniqueSize, CJK_CHUNK_UNIQUE_TOKEN_CAP)
-        : chunkUniqueSize;
-    return matches / Math.sqrt(queryWords.size * Math.max(1, normalizedChunkSize));
+    return computeLexicalScoreFromFeatures(lexicalFeaturesOf(chunk), queryWords, hasCjkQuery);
 }
 
 export function computeWeightedLexicalScore(

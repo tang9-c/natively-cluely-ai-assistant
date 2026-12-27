@@ -3,9 +3,12 @@ import { escapeXmlText } from '../ModesManager';
 import {
     CJK_RELEVANCE_THRESHOLD_MULTIPLIER,
     computeLexicalScore,
+    computeLexicalScoreFromFeatures,
     computeWeightedLexicalScore,
     hasCjkText,
+    lexicalFeaturesOf,
     wordsOf,
+    type LexicalFeatures,
 } from './LexicalScoring';
 import type { WeightedMaterialQueryTerm } from './MaterialQueryAnalysis';
 import { chunkReferenceText } from './ReferenceTextChunker';
@@ -109,6 +112,7 @@ interface Candidate {
     ftsScore: number;
     vectorScore: number;
     usesVector: boolean;
+    featureCache?: Map<string, LexicalFeatures>;
 }
 
 function withHybridRetrievalBudget<T>(promise: Promise<T>, timeoutMs?: number): Promise<T> {
@@ -130,6 +134,8 @@ function withHybridRetrievalBudget<T>(promise: Promise<T>, timeoutMs?: number): 
 
 export class MaterialRagRetriever {
     private static fallbackTelemetryLastEmittedAt = new Map<string, number>();
+    // Derived lexical features scoped to the caller-owned chunks array and keyed by chunk text, so long files are not re-tokenized per query.
+    private readonly lexicalFeatures = new WeakMap<readonly string[], Map<string, LexicalFeatures>>();
 
     constructor(private readonly embeddingPipeline?: EmbeddingPipeline | null) {}
 
@@ -286,6 +292,10 @@ export class MaterialRagRetriever {
         const candidates: Candidate[] = [];
         for (const source of sources) {
             const chunks = source.parentText ? [source.text] : source.chunks ?? chunkText(source.text);
+            const featureCache = !source.parentText && source.chunks
+                ? this.lexicalFeatures.get(source.chunks) ?? new Map<string, LexicalFeatures>()
+                : undefined;
+            if (featureCache) this.lexicalFeatures.set(source.chunks!, featureCache);
             chunks.forEach((text, index) => {
                 candidates.push({
                     source,
@@ -295,6 +305,7 @@ export class MaterialRagRetriever {
                     ftsScore: 0,
                     vectorScore: 0,
                     usesVector: false,
+                    featureCache,
                 });
             });
         }
@@ -362,7 +373,17 @@ export class MaterialRagRetriever {
         for (const [i, candidate] of candidates.entries()) {
             if (signal && i && i % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
             if (signal?.aborted) return [];
-            const ftsScore = this.computeCandidateLexicalScore(candidate.text, queryWords, hasCjkQuery, weightedTerms);
+            let features: LexicalFeatures | undefined;
+            if (candidate.featureCache) {
+                features = candidate.featureCache.get(candidate.text);
+                if (!features) {
+                    features = lexicalFeaturesOf(candidate.text);
+                    candidate.featureCache.set(candidate.text, features);
+                }
+            }
+            const ftsScore = this.computeCandidateLexicalScore(
+                candidate.text, queryWords, hasCjkQuery, weightedTerms, features,
+            );
             if (ftsScore >= minScore) results.push({...candidate, ftsScore});
         }
         return results;
@@ -373,8 +394,11 @@ export class MaterialRagRetriever {
         queryWords: Set<string>,
         hasCjkQuery: boolean,
         weightedTerms?: WeightedMaterialQueryTerm[],
+        features?: LexicalFeatures,
     ): number {
-        const lexicalScore = computeLexicalScore(text, queryWords, hasCjkQuery);
+        const lexicalScore = features
+            ? computeLexicalScoreFromFeatures(features, queryWords, hasCjkQuery)
+            : computeLexicalScore(text, queryWords, hasCjkQuery);
         if (!weightedTerms?.length) return lexicalScore;
         const weightedScore = computeWeightedLexicalScore(text, weightedTerms, hasCjkQuery);
         return weightedScore > 0 ? weightedScore : lexicalScore;

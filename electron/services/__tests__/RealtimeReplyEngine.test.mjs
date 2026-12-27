@@ -114,7 +114,28 @@ test('merge, single attempt and ack once',async t=>{
   assert.equal(engine.ack({...key,sessionGeneration:'other'}),null);
   assert.equal(engine.ack(key).reply,'最多能放多少箱？');
   assert.equal(engine.ack(key),null);
-  await tick(3500);assert.equal(events.length,1);engine.stop();assert.equal(events[1].type,'retract');
+  await tick(3500);assert.deepEqual(events.map(event=>event.type),['show','retract']);engine.stop();assert.equal(events.length,2);
+});
+test('an acknowledged reply retracts at the original deadline and keeps its record',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('冷库小'));
+  await tick(350);
+  requests[0].resolve(answer);await tick(0);
+  const key=events[0].key;
+  const recorded=[];
+  assert.equal(engine.ack(key,item=>{recorded.push(item);return true}).reply,'最多能放多少箱？');
+  assert.deepEqual(recorded.map(item=>item.shownAt),[1350]);
+  assert.equal(events.length,1);
+  await tick(2649);
+  assert.deepEqual(events.map(event=>event.type),['show']);
+  await tick(1);
+  assert.deepEqual(events.map(event=>event.type),['show','retract']);
+  assert.deepEqual(events[1].key,key);
+  assert.equal(engine.read(key),null);
+  assert.equal(engine.ack(key),null);
+  engine.stop();
+  assert.equal(events.length,2);
 });
 test('a direct question without evidence requests a clarification and accepts it in one pass',async t=>{
   const {engine,requests,events,tick}=fixture(t);

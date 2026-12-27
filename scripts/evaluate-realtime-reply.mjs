@@ -161,7 +161,9 @@ function reconcile(rows,evidence,failures,silent) {
   for (const check of verifiedSources) {
     const key = receiptKey(check);
     if (verified.has(key) || check.authorized !== true || check.current !== true ||
-        check.revoked === true || check.withdrawn === true) failures.add('source evidence');
+        check.revoked === true || check.withdrawn === true || !sourceKeys(check.sources)) {
+      failures.add('source evidence');
+    }
     verified.set(key,check);
   }
   const timings = new Map(), measured = new Set();
@@ -241,6 +243,14 @@ function reconcile(rows,evidence,failures,silent) {
       failures.add('review');
     }
     assessed.delete(key);
+    if (attempt) {
+      const check = verified.get(receiptKey(attempt));
+      verified.delete(receiptKey(attempt));
+      if (!Array.isArray(attempt.sentSources) || !Array.isArray(check?.sources) ||
+          attempt.sentSources.some(source => !check.sources.some(item => sameSources([source],[item])))) {
+        failures.add('source evidence');
+      }
+    }
     if (attempt && (attempt.meetingId !== entry?.meetingId || !nonempty(attempt.meetingId) ||
         attempt.actualPath !== row.path || attempt.actualPath !== timing?.actualPath ||
         !sameSources(attempt.sentSources,entry?.orderedSources) ||
@@ -274,10 +284,7 @@ function reconcile(rows,evidence,failures,silent) {
           question.time !== expected.time || question.time > display.finalizedAt) failures.add('registration');
       // Only the sent, authorized mapping can back a cited fact.
       const sent = attempt?.sentSources;
-      const check = verified.get(receiptKey(display));
-      verified.delete(receiptKey(display));
       if (!Array.isArray(sent) || !Array.isArray(display.sources) ||
-          !sameSources(display.sources,check?.sources) ||
           (row.correct && ['yes','no'].includes(row.goal) && !display.sources.length) ||
           display.sources.some(source => !sent.some(item => sameSources([source],[item])))) {
         failures.add('source evidence');

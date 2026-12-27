@@ -42,6 +42,16 @@ function readGrant(modeId: string): Grant | undefined {
 export function replyMode(modeId: string, template: string, modes: ModesManager, canRead: () => boolean) {
   const grant = readGrant(modeId);
   const current = () => JSON.stringify(readGrant(modeId)) === JSON.stringify(grant);
+  // Derived local index keyed by the grant's file version; every use still rechecks the active grant and file hash.
+  const chunksByFile = new Map<string, {sha256: string; chunks: readonly string[]}>();
+  const retriever = new MaterialRagRetriever(null);
+  const chunksFor = (file: {id: string; content: string}, sha256: string) => {
+    const cached = chunksByFile.get(file.id);
+    if (cached?.sha256 === sha256) return cached.chunks;
+    const chunks = chunkReferenceText(file.content);
+    chunksByFile.set(file.id, {sha256, chunks});
+    return chunks;
+  };
   function valid(sources: Iterable<Source> = []) {
     try {
       const refs = [...sources].filter(s => s.kind === 'reference_files');
@@ -49,7 +59,7 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
         const active = modes.getActiveMode();
         return active?.id === modeId && active.templateType === template && current();
       }
-      const ids = new Set(files().map(file => file.id));
+      const ids = new Set(files().map(({file}) => file.id));
       return refs.every(s => s.revision === grant?.revision && ids.has(s.id));
     } catch { return false; }
   }
@@ -57,10 +67,11 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
     if (!grant?.publish?.length || !canRead() || !current()) return [];
     const mode = modes.getActiveMode();
     if (!mode || mode.id !== modeId || mode.templateType !== template) return [];
-    return modes.getContextReferenceFiles(mode).filter(file => {
+    return modes.getContextReferenceFiles(mode).flatMap(file => {
       const permission = grant.publish?.find(p => p.id === file.id);
-      return file.modeId === modeId && permission &&
-        createHash('sha256').update(file.content).digest('hex') === permission.sha256;
+      if (file.modeId !== modeId || !permission) return [];
+      const sha256 = createHash('sha256').update(file.content).digest('hex');
+      return sha256 === permission.sha256 ? [{file, sha256}] : [];
     });
   }
   return {
@@ -87,12 +98,11 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
     },
     materials: async (query: string, signal: AbortSignal): Promise<Source[]> => {
       if (!grant || signal.aborted) return [];
-      // Keep derived data scoped to this authorized read, including when the grant changes.
-      const sources = files().map(f => ({id:f.id,title:f.fileName,text:f.content,
-        chunks:chunkReferenceText(f.content),modeId,scope:'mode' as const}));
+      const sources = files().map(({file: f, sha256}) => ({id:f.id,title:f.fileName,text:f.content,
+        chunks:chunksFor(f, sha256),modeId,scope:'mode' as const}));
       if (!sources.length) return [];
       // No embedding pipeline: lexical retrieval cannot fall back to cloud embeddings.
-      const {chunks} = await new MaterialRagRetriever(null).retrieve({
+      const {chunks} = await retriever.retrieve({
         query, sources, signal, filters:{modeId,scopes:['mode']}, format:'none', tokenBudget:2000,
       });
       if (!chunks.length || signal.aborted) return [];

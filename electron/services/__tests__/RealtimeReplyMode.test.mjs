@@ -125,6 +125,56 @@ test('long authorized files remain cancellable and each returned chunk can be re
   assert.deepEqual(await mode.materials('三万',new AbortController().signal),[]);
 });
 
+test('large authorized files reuse a per-version local index and recheck authorization before sending and receipt',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'reply-grants-'));
+  const file=join(dir,'grants.json');
+  const env={CUEUP_R2_GRANTS_FILE:file,CUEUP_R2_ISOLATED:'1',ELECTRON_E2E:'1',ELECTRON_E2E_SKIP_AUDIO_START:'1'};
+  for(const [k,v] of Object.entries(env)){
+    const old=process.env[k];process.env[k]=v;
+    t.after(()=>{if(old===undefined)delete process.env[k];else process.env[k]=old;});
+  }
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const unit='甲单报价三万元，交期两周，含税含运。其他说明及注意事项。';
+  const content=unit.repeat(Math.ceil(4*1024*1024/unit.length/3));
+  assert.ok(Buffer.byteLength(content)>4*1024*1024);
+  const source={modeId:'a',id:'f',fileName:'报价',content};
+  const grant=rev=>({modeId:'a',revision:rev,
+    publish:[{id:'f',sha256:createHash('sha256').update(content).digest('hex')}]});
+  writeFileSync(file,JSON.stringify([grant(1)]));
+  let allowed=true;
+  const modes={getActiveMode:()=>({id:'a',templateType:'sales'}),getContextReferenceFiles:()=>[source]};
+  const mode=replyMode('a','sales',modes,()=>allowed);
+  const durations=[];
+  let first=[];
+  for(let i=0;i<7;i++){
+    const start=process.hrtime.bigint();
+    const results=await mode.materials('甲单报价',new AbortController().signal);
+    const sent=mode.permitted(results[0]);
+    durations.push(Number(process.hrtime.bigint()-start)/1e6);
+    assert.ok(results.length>0);
+    assert.ok(results.some(s=>s.text.includes('甲单报价')));
+    assert.equal(sent,true);
+    if(i===0) first=results;
+  }
+  durations.sort((a,b)=>a-b);
+  const p95=durations[Math.ceil(durations.length*.95)-1];
+  assert.ok(p95<=50,`local preparation p95 ${p95.toFixed(1)} ms`);
+  allowed=false;
+  assert.deepEqual(await mode.materials('甲单报价',new AbortController().signal),[]);
+  assert.equal(mode.permitted(first[0]),false);
+  allowed=true;
+  // A new published version replaces the cached chunks instead of serving the old text.
+  source.content='新版报价四万元。';
+  writeFileSync(file,JSON.stringify([{modeId:'a',revision:2,
+    publish:[{id:'f',sha256:createHash('sha256').update(source.content).digest('hex')}]}]));
+  assert.deepEqual(await mode.materials('甲单报价',new AbortController().signal),[]);
+  const updated=replyMode('a','sales',modes,()=>true);
+  const next=await updated.materials('新版报价',new AbortController().signal);
+  assert.deepEqual(next.map(s=>s.text),['新版报价四万元。']);
+  assert.equal(next[0].revision,2);
+  assert.deepEqual(await updated.materials('三万',new AbortController().signal),[]);
+});
+
 test('local reminders use the actual template and policy, never spoken responses or cloud fallback',()=>{
   const {supportsLocalReminders,localReminderTriggers}=loadReplyModule('electron/services/dynamic-actions/DynamicActionEngine.ts');
   assert.equal(supportsLocalReminders('sales'),false);
