@@ -164,7 +164,7 @@ test('grant creation, replacement, deletion and damage rebind the next question 
     {getActiveMode:()=>({id:'a',templateType:'general'})},replyMode);
   owner.currentDynamicActionModeId='a';
   const events=[],prompts=[];
-  const engine=owner.realtimeReply=new RealtimeReplyEngine({...owner.realtimeMode(1),sessionGeneration:1,emit:e=>events.push(e),verifyReply:()=>true,
+  const engine=owner.realtimeReply=new RealtimeReplyEngine({...owner.realtimeMode(1),sessionGeneration:1,emit:e=>events.push(e),
     llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async prompt=>{
       prompts.push(prompt);
       return JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:'待确认。',sourceIds:[]});

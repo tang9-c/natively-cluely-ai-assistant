@@ -38,7 +38,7 @@ async function run(){
   let legacy=0,calls=0;
   const actions=[],diagnostics=[];
   let pendingIntent,pendingMaterial;
-  const reply='您能具体说明需要确认哪一点吗？';
+  const reply='现场可容忍的停机时间是多少？';
   let body=reply;
   const manager=new IntelligenceManager({
     setNegotiationCoachingHandler(){},isLocalOnly:()=>false,getCurrentModelExecutionKind:()=> 'cloud',
@@ -150,12 +150,8 @@ async function run(){
     assert.deepEqual(diagnostics.filter(d=>d.requestId===key.triggerId).map(d=>d.outcome),[outcome]);
   };
   body=reply.repeat(30);
-  const verifier=manager.engine.realtimeReply.deps.verifyReply;
-  // Exercise the clipping case with a deliberately oversized, synthetic card.
-  manager.engine.realtimeReply.deps.verifyReply=result=>result.reply===reply.repeat(30);
   turn('担心重启耗时。');
   await expectCard('read_without_ack');
-  manager.engine.realtimeReply.deps.verifyReply=verifier;
   assert.equal(history().length,0);
   assert.equal(await js('document.querySelector("[role=status]")===null'),true);
   body=reply;

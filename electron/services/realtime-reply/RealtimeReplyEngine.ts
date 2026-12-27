@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { afterWithdrawal, endsRequest, isFiller, materialConflict, indexMaterial, indexedMaterialConflict, decodeReply, selectRequest, type Turn, type Source, type RealtimeReplyResult } from './RealtimeReplyPolicy';
+import { afterWithdrawal, endsRequest, isFiller, decodeReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
 import { ReplyTrace, type ReplyDiagnosticSink, type ReplyWindowStage } from './RealtimeReplyDiagnostics';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
@@ -20,9 +20,6 @@ type ReplyDeps = {
   llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModelExecutionKind' | 'generateContentStructured'> &
     Partial<Pick<LLMHelper, 'onModelChanged'>>;
   allowed: (source: Source) => boolean;
-  // Main-process verifier. Model-provided evidence labels are never verdicts.
-  verifyReply?: (reply: Readonly<RealtimeReplyResult>, sources: ReadonlyMap<string, Source>,
-    signal: AbortSignal) => boolean | Promise<boolean>;
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
   thirdParties: () => readonly string[];
   emit: (event: ReplyEvent) => void;
@@ -144,10 +141,10 @@ export class RealtimeReplyEngine {
       else if (request.recent.length !== recent.length || recent.some((t,i)=>t !== request.recent[i])) return true;
     }
     if (!request.prepared) return false;
-    const previous = this.index.correctionPredecessor(turn.id);
+    // A late change inside the transmitted conversation can alter its meaning.
+    // Invalidate by position and source version without interpreting the text.
     return !stillAllowed(request.prepared, this.allowed) ||
-      [...request.prepared.sent.values()].some(source =>
-        (source.kind === 'transcript' && source.id === previous?.id) || materialConflict(turn.text, source.text));
+      (turn.time <= request.turn.time && turn.time >= (request.prepared.firstHistoryTime ?? Infinity));
   }
 
   onFinal(turn: Turn): void {
@@ -262,7 +259,6 @@ export class RealtimeReplyEngine {
     let failure: 'preparation_error' | 'generation_error' | 'show_error' = 'preparation_error';
     try {
       if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
-      if (!this.deps.verifyReply) return trace?.finish('verification_unavailable');
       const query = /^(这个|那个|还有呢)/u.test(question.text)
         ? [...recent.slice(-2).map(t=>t.text),question.text].join(' ') : question.text;
       const exclude = new Set([question.id,...recent.map(t=>t.id)]);
@@ -271,8 +267,17 @@ export class RealtimeReplyEngine {
         this.queryVector(question,query,exclude),
       ]);
       if (signal.aborted) return;
-      const {turns:history,path:actualPath,overflow} = this.index.search(query,exclude,vector,question);
-      if (overflow) return trace?.finish('context_rejected');
+      const {turns:history,path:actualPath} = this.index.search(query,exclude,vector,question);
+      // Use spare history slots for recent context, including the turn just
+      // before the recent window. Ranked matches keep their slots.
+      if (history.length < 6) {
+        const selected = new Set([...exclude,...history.map(turn => turn.id)]);
+        for (const turn of this.index.recentBefore(question,12).reverse()) {
+          if (!selected.has(turn.id)) history.push(turn);
+          if (history.length === 6) break;
+        }
+        this.index.sortChronologically(history);
+      }
       const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
       if (!prepared) return trace?.finish('context_rejected');
       // The provider may wait in its limiter past a withdrawal or the deadline.
@@ -310,16 +315,6 @@ export class RealtimeReplyEngine {
       if (typeof reply === 'string') return trace?.finish('protocol_rejected',reply);
       if (!reply.shouldRespond) return trace?.finish('silent');
       if (!canSend()) return;
-      let verified: boolean;
-      try {
-        verified = await this.verify(reply, prepared, signal);
-      } catch {
-        return trace?.finish('verification_unavailable');
-      }
-      if (signal.aborted || version !== this.version) return;
-      if (this.now() >= this.expiresAt) return trace?.finish('expired');
-      trace?.mark('verifiedMs');
-      if (!verified) return trace?.finish('verification_rejected');
       failure = 'show_error';
       const card = {triggerId,sessionGeneration,version,reply:reply.reply,expiresAt:this.expiresAt};
       this.candidate = {card,question:original,prepared,ids:reply.sourceIds,visible:false};
@@ -331,42 +326,6 @@ export class RealtimeReplyEngine {
       this.active = undefined;
       if (this.ready && this.request) void this.drain();
     }
-  }
-
-  private async verify(reply: RealtimeReplyResult, prepared: Prepared, signal: AbortSignal): Promise<boolean> {
-    const verifyReply = this.deps.verifyReply;
-    if (signal.aborted || !verifyReply) return false;
-    let onAbort: (() => void) | undefined;
-    const cancelled = new Promise<false>(resolve => {
-      onAbort = () => resolve(false);
-      signal.addEventListener('abort', onAbort, {once:true});
-    });
-    try {
-      const approved = await Promise.race([verifyReply(reply, prepared.sent, signal), cancelled]);
-      if (approved !== true || signal.aborted) return false;
-      return reply.evidence !== 'confirmed' || reply.sourceIds.every(id => {
-        const source = prepared.sent.get(id);
-        return !!source && this.isCurrentQuote(source, prepared);
-      });
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort);
-    }
-  }
-
-  private isCurrentQuote(source: Source, prepared: Prepared): boolean {
-    if (this.index.hasLaterConflict(source)) return false;
-    const references = [...prepared.sent.values()].filter(other => other.kind === 'reference_files' && other !== source);
-    if (!references.length) return true;
-    const cited = indexMaterial(source.text);
-    return !references.some(other => {
-      // Only positions within the same document revision have a known order.
-      if (source.kind === 'reference_files' && source.id === other.id && source.revision === other.revision &&
-          source.chunkIndex !== undefined && other.chunkIndex !== undefined) {
-        return other.chunkIndex > source.chunkIndex && indexedMaterialConflict(indexMaterial(other.text),cited);
-      }
-      const alternative = indexMaterial(other.text);
-      return indexedMaterialConflict(alternative,cited) || indexedMaterialConflict(cited,alternative);
-    });
   }
 
   private show(): void {

@@ -4,11 +4,10 @@ import type { ReplyRejection } from './RealtimeReplyPolicy';
 
 type Outcome = 'cancelled' | 'expired' | 'unavailable' | 'context_rejected' | 'access_changed' |
   'preparation_error' | 'generation_error' | 'silent' | 'protocol_rejected' | 'speaking' |
-  'verification_unavailable' | 'verification_rejected' |
   'show_error' | 'show_without_read' | 'read_without_ack' | 'ack_rejected' | 'acknowledged' | HiddenOutcome;
 export type ReplyWindowStage = 'show' | 'read' | 'ack';
 type HiddenOutcome = `${ReplyWindowStage}_hidden`;
-type LocalStage = 'generationStartMs' | 'returnedMs' | 'validatedMs' | 'verifiedMs' | 'showMs' | 'readMs' | 'ackAttemptMs' | 'ackMs';
+type LocalStage = 'generationStartMs' | 'returnedMs' | 'validatedMs' | 'showMs' | 'readMs' | 'ackAttemptMs' | 'ackMs';
 
 // All stage timestamps are offsets from the final, not additive durations.
 export type ReplyDiagnostic = Partial<Record<LocalStage, number>> &

@@ -1,7 +1,7 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
-import { indexMaterial, indexedMaterialConflict, type Source, type Turn } from './RealtimeReplyPolicy';
+import type { Turn } from './RealtimeReplyPolicy';
 
-type Entry = { material: ReturnType<typeof indexMaterial>; order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
+type Entry = { order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 const RANK_LIMIT = 30;
 const HISTORY_LIMIT = 6;
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
@@ -66,33 +66,26 @@ export class RealtimeReplyRetriever {
       entry.order < (this.entries.get(boundary.id)?.order ?? 0));
   }
 
-  correctionPredecessor(id: string): Turn | undefined {
-    const entry = this.entries.get(id);
-    if (!entry?.material.parts[0]?.correction) return;
-    let previous: Entry | undefined;
-    for (const other of this.entries.values()) {
-      if (this.before(other,entry.turn) && (!previous || this.before(previous,other.turn))) previous = other;
-    }
-    return previous?.turn;
+  private compareTime(a: Turn, b: Turn): number {
+    return a.time - b.time || (this.entries.get(a.id)?.order ?? 0) - (this.entries.get(b.id)?.order ?? 0);
   }
 
-  hasLaterConflict(source: Source): boolean {
-    const cited = source.kind === 'transcript' ? this.entries.get(source.id) : undefined;
-    if (source.kind === 'transcript' && cited?.turn.revision !== source.revision) return true;
-    const material = cited?.material ?? indexMaterial(source.text);
-    let next: Entry | undefined;
+  sortChronologically(turns: Turn[]): Turn[] {
+    return turns.sort((a,b)=>this.compareTime(a,b));
+  }
+
+  recentBefore(boundary?: Turn, limit = 6): Turn[] {
+    if (limit <= 0) return [];
+    const latest: Turn[] = [];
     for (const entry of this.entries.values()) {
-      if (cited && !this.before(cited,entry.turn)) continue;
-      if (indexedMaterialConflict(entry.material,material)) return true;
-      if (cited && (!next || this.before(entry,next.turn))) next = entry;
+      if (!this.before(entry,boundary)) continue;
+      if (latest.length === limit && this.compareTime(entry.turn,latest[0]) <= 0) continue;
+      let i = latest.length;
+      while (i > 0 && this.compareTime(entry.turn,latest[i-1]) < 0) i--;
+      latest.splice(i,0,entry.turn);
+      if (latest.length > limit) latest.shift();
     }
-    return next?.material.parts[0]?.correction === true;
-  }
-
-  // Only needed for late insertion, correction or removal. Ordinary appends use the bounded recent window.
-  recentBefore(boundary?: Turn, limit = 6) {
-    return [...this.entries.values()].filter(e=>this.before(e,boundary))
-      .sort((a,b)=>a.turn.time-b.turn.time || a.order-b.order).slice(-limit).map(e=>e.turn);
+    return latest;
   }
 
   upsert(turn: Turn): void {
@@ -101,7 +94,7 @@ export class RealtimeReplyRetriever {
     const tokens = tokenizeForLexicalSearch(turn.text);
     const terms = new Map<string, number>();
     for (const token of tokens) terms.set(token, (terms.get(token) ?? 0) + 1);
-    this.entries.set(turn.id, {material:indexMaterial(turn.text),order,turn,terms,length:tokens.length});
+    this.entries.set(turn.id, {order,turn,terms,length:tokens.length});
   }
 
   remove(id: string) { this.entries.delete(id); }
@@ -160,32 +153,6 @@ export class RealtimeReplyRetriever {
     });
     const top = [...ranks].sort(([a,x],[b,y]) => rrfScore(y)-rrfScore(x) || b.time-a.time).slice(0,HISTORY_LIMIT);
     const path = vector ? 'hybrid' as const : 'bm25' as const;
-    if (!top.length) return {overflow:false,path,turns:[]};
-    const ordered = docs.sort((a,b)=>a.turn.time-b.turn.time || a.order-b.order);
-    const seeds = new Set(top.map(([turn])=>turn));
-    const chosen = new Set<number>();
-    const latest = new Map<string, number>();
-    for (let i=0; i<ordered.length; i++) {
-      if (seeds.has(ordered[i].turn)) chosen.add(i);
-      for (const {field} of ordered[i].material.parts) if (field) latest.set(field[1],i);
-    }
-    // Set iteration visits each newly recovered source once, including correction predecessors.
-    for (const i of chosen) {
-      for (const {field} of ordered[i].material.parts) {
-        if (field) chosen.add(latest.get(field[1])!);
-        if (chosen.size > HISTORY_LIMIT) return {overflow:true,path,turns:[]};
-      }
-      for (let j=0; j<ordered.length; j++) {
-        if (chosen.has(j)) continue;
-        const first = Math.min(i,j), last = Math.max(i,j);
-        const later = ordered[last].material;
-        if ((last === first+1 && later.parts[0]?.correction) ||
-            indexedMaterialConflict(later,ordered[first].material)) {
-          chosen.add(j);
-          if (chosen.size > HISTORY_LIMIT) return {overflow:true,path,turns:[]};
-        }
-      }
-    }
-    return {overflow:false,path,turns:[...chosen].sort((a,b)=>a-b).map(i=>ordered[i].turn)};
+    return {path,turns:this.sortChronologically(top.map(([turn])=>turn))};
   }
 }

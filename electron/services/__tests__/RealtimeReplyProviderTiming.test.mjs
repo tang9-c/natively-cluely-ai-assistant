@@ -193,7 +193,7 @@ test('a runtime model switch cancels queued work, rejects late cloud replies and
   },()=>new Promise(resolve=>{resume=resolve;}));
   const engine=new RealtimeReplyEngine({
     llm:helper,modeId:'general',sessionGeneration:'one',allowed:()=>true,
-    materials:async()=>[],thirdParties:()=>[],emit:e=>events.push(e),verifyReply:()=>true,
+    materials:async()=>[],thirdParties:()=>[],emit:e=>events.push(e),
   });
   t.after(()=>engine.stop());
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
@@ -241,7 +241,7 @@ for (const change of ['revoke', 'expire']) {
     const diagnoses=[];
     const engine=new RealtimeReplyEngine({
       llm:helper,modeId:'general',sessionGeneration:'s',thirdParties:()=>[],allowed:()=>true,
-      materials:async()=>[{id:'ref',revision:1,kind:'reference_files',text:'合成报价'}],verifyReply:()=>true,
+      materials:async()=>[{id:'ref',revision:1,kind:'reference_files',text:'合成报价'}],
       now:()=>Date.now()+offset, valid:refs=>permitted || ![...refs].some(s=>s.id==='ref'),
       emit:()=>assert.fail('stale card'),onDiagnostic:row=>diagnoses.push(row.outcome),
     });
@@ -307,7 +307,7 @@ test('one R2 trial correlates real structured routing and a rejected inner answe
   }, async () => { now += 7; });
   const engine = new RealtimeReplyEngine({
     sessionGeneration:'test', modeId:'sales', llm:helper,
-    allowed:()=>true, thirdParties:()=>[], materials:async()=>[],verifyReply:()=>true,
+    allowed:()=>true, thirdParties:()=>[], materials:async()=>[],
     onDiagnostic:row=>rows.push(row), emit:()=>assert.fail('no empty card'),
   });
   t.after(()=>engine.stop());

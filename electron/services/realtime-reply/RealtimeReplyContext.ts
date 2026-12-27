@@ -1,6 +1,6 @@
 import type { ProviderDataScope } from '../../llm/ProviderRouter';
 import { estimateQCloudInputTokens, QCLOUD_INPUT_TOKEN_BUDGETS } from '../../llm/QCloudRequestPolicy';
-import { correction, indexMaterial, indexedMaterialConflict, materialConflict, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
+import { replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
 
 type ContextInput = {
   mode: string;
@@ -14,26 +14,11 @@ export type Prepared = {
   prompt: string;
   sent: ReadonlyMap<string, Source>;
   scopes: ProviderDataScope[];
+  firstHistoryTime?: number;
 };
 
 export function stillAllowed(p: Prepared, allowed: ContextInput['allowed']): boolean {
   return [...p.sent.values()].every(allowed);
-}
-
-// Only needed when history exceeds the wire budget. Protect both sides of corrections.
-function protectedTurns(ordered: Turn[], recent: Turn[]): Set<string> {
-  const keep = new Set(recent.slice(-2).map(t => t.id));
-  const statements = ordered.map(t=>indexMaterial(t.text));
-  for (const [i,current] of statements.entries()) {
-    if (current.parts.some(p=>p.field || p.correction)) keep.add(ordered[i].id);
-    if (i && current.parts[0]?.correction) keep.add(ordered[i-1].id);
-    for (let j=0; j<i; j++) {
-      if (!indexedMaterialConflict(current,statements[j])) continue;
-      keep.add(ordered[i].id);
-      keep.add(ordered[j].id);
-    }
-  }
-  return keep;
 }
 
 export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_BUDGETS.realtime_reply): Prepared | null {
@@ -55,7 +40,6 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   const scopes: ProviderDataScope[] = ['transcript'];
   const instructions = replyInstructions(input.mode);
   const serialize = () => instructions + '\n' + JSON.stringify({history,materials,q:q.text,current:{speaker:current.speaker,revision:current.revision}});
-  let keep: Set<string> | undefined;
   let prompt: string;
   let retained = ordered;
   while (true) {
@@ -63,10 +47,8 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
     retained.forEach((t,i) => { history['s'+(i+1)] = {speaker:t.speaker,text:t.text,revision:t.revision}; });
     prompt = serialize();
     if (estimateQCloudInputTokens(prompt) <= budget) break;
-    keep ??= protectedTurns(ordered,input.recent);
-    const discard = retained.find(t => !keep.has(t.id) && !overlaps(q.text,t.text));
-    if (!discard) return null;
-    retained = retained.filter(t => t !== discard);
+    if (!retained.length) return null;
+    retained = retained.slice(1);
   }
   retained.forEach((t,i) => sent.set('s'+(i+1),{id:t.id,revision:t.revision,text:t.text,speaker:t.speaker,kind:'transcript'}));
   sent.set('q',q);
@@ -76,23 +58,17 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
     const identity = JSON.stringify([source.id,source.revision,source.chunkIndex ?? source.text]);
     const prior = seen.get(identity);
     if (prior && prior.text !== source.text) return null;
-    if (prior) continue;
-    seen.set(identity,source);
-    const key = 'm' + seen.size;
-    materials[key] = source.text;
-    const candidate = estimateQCloudInputTokens(JSON.stringify(materials)) <= 2000 ? serialize() : undefined;
-    if (!candidate || estimateQCloudInputTokens(candidate) > budget) {
-      // Dropping a correction or a conflicting chunk can turn a stale claim into a confirmed answer.
-      if (correction.test(source.text) || input.materials.some(other =>
-          other !== source && other.kind === 'reference_files' && allowed(other) &&
-          ((other.id === source.id && other.revision === source.revision) ||
-            materialConflict(source.text,other.text) || materialConflict(other.text,source.text)))) return null;
-      delete materials[key];
-      continue;
-    }
-    prompt = candidate;
-    sent.set(key,source);
+    if (!prior) seen.set(identity,source);
   }
-  if (Object.keys(materials).length) scopes.push('reference_files');
-  return {prompt,sent,scopes};
+  const selected = [...seen.values()];
+  selected.forEach((source,i) => { materials['m'+(i+1)] = source.text; });
+  if (selected.length && estimateQCloudInputTokens(JSON.stringify(materials)) <= 2000) {
+    const candidate = serialize();
+    if (estimateQCloudInputTokens(candidate) <= budget) {
+      prompt = candidate;
+      scopes.push('reference_files');
+      selected.forEach((source,i) => sent.set('m'+(i+1),source));
+    }
+  }
+  return {prompt,sent,scopes,firstHistoryTime:retained[0]?.time};
 }

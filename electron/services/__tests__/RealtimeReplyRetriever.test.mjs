@@ -32,37 +32,14 @@ test('hybrid excludes recent turns and revised vectors',()=>{
   assert.equal(index.search('日期',new Set(),vec).path,'bm25');
 });
 
-test('retain intervening corrections even when only the old value ranks',()=>{
+test('lexical ranking only selects matching history and keeps the indexed originals unchanged',()=>{
   const index=new RealtimeReplyRetriever('local');
-  index.upsert(turn('a','周一交货。'));
-  index.upsert(turn('b','换个包装。'));
-  index.upsert(turn('c','更正，周五交货。'));
-  assert.ok(index.search('周一',new Set()).turns.some(t=>t.id==='c'));
-});
-
-test('query by old amount also retrieves latest amount on the same order',()=>{
-  const index=new RealtimeReplyRetriever('local');
-  index.upsert(turn('old','甲单报价三万。'));
-  index.upsert(turn('other','乙单报价两万。'));
-  index.upsert(turn('new','甲单报价五万。'));
-  assert.deepEqual(index.search('三万',new Set()).turns.map(t=>t.id),['old','new']);
-});
-
-test('parse each indexed version once, including corrections, with no re-parsing on search',()=>{
-  const policy=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
-  let parsed=0;
-  const {RealtimeReplyRetriever: Index}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyRetriever.ts',{
-    './RealtimeReplyPolicy':{...policy,indexMaterial:text=>{parsed++;return policy.indexMaterial(text)}},
-  });
-  const index=new Index('local');
-  index.upsert(turn('a','我方已批准派车。'));
-  index.upsert(turn('b','派车的批准已撤销。'));
-  index.upsert(turn('b','派车的批准已撤销。'));
-  assert.equal(parsed,2);
-  for(let i=0;i<3;i++) assert.deepEqual(index.search('批准派车',new Set()).turns.map(t=>t.id),['a','b']);
-  index.upsert(turn('b','另开会议。',2));
-  assert.deepEqual(index.search('批准派车',new Set()).turns.map(t=>t.id),['a']);
-  assert.equal(parsed,3);
+  index.upsert(turn('old','甲单报价三万。',1));
+  index.upsert(turn('other','乙单报价两万。',2));
+  index.upsert(turn('new','甲单报价五万。',3));
+  assert.deepEqual(index.search('三万',new Set()).turns.map(t=>t.id),['old']);
+  assert.deepEqual(index.recentBefore(undefined,2).map(t=>t.id),['other','new']);
+  assert.equal(index.get('old').text,'甲单报价三万。');
 });
 
 test('a query vector alone cannot provide hybrid retrieval evidence',()=>{
@@ -109,37 +86,25 @@ test('hybrid scores distinguish close matches and exclude nonpositive vectors',(
   assert.deepEqual(result(['3','4','5','6','7']),['2','8']);
 });
 
-test('a revocation outside the ranked candidates still triggers evidence overflow',()=>{
+test('history ranking stays bounded when unrelated or unmatched corrections are indexed',()=>{
   const index=new RealtimeReplyRetriever('local');
   for(let i=0;i<31;i++) index.upsert(turn(String(i),'我方已批准派车。'));
-  const search=()=>index.search('批准派车',new Set());
-  assert.equal(search().turns.length,6);
-  index.upsert(turn('revoked','派车的批准已撤销。',2));
-  assert.deepEqual(search(),{path:'bm25',overflow:true,turns:[]});
+  index.upsert(turn('revoked','改了，刚才那条不算。',2));
+  assert.deepEqual(index.search('批准派车',new Set()).turns.map(t=>t.id),['0','1','2','3','4','5']);
+  assert.equal(index.recentBefore(undefined,1)[0].id,'revoked');
 });
 
-test('only earlier turns can be corrected when timestamps tie',()=>{
+test('bounded recent collection uses real timestamps and first insertion order',()=>{
   const index=new RealtimeReplyRetriever('local');
-  index.upsert(turn('early','周一开会。'));
-  index.upsert(turn('edit','更正，周三。'));
-  index.upsert(turn('new','周五交货。'));
-  for(let i=1;i<=5;i++) index.upsert(turn(String(i),'交货批次'+i+'请核实。',i+1));
-  const ids=query=>index.search(query,new Set()).turns.map(t=>t.id);
-  assert.deepEqual(ids('交货'),['new','1','2','3','4','5']);
-  assert.deepEqual(ids('开会'),['early','edit']);
-});
-
-test('a chain of recovered statements is deduplicated and respects the six-turn limit',()=>{
-  const index=new RealtimeReplyRetriever('local');
-  index.upsert(turn('a','我方已批准派车。'));
-  index.upsert(turn('b','派车的批准已撤销。我方已批准采购。'));
-  index.upsert(turn('c','采购的批准已撤销。'));
-  const query=()=>index.search('派车',new Set());
-  assert.deepEqual(query().turns.map(t=>t.id),['a','b','c']);
-  for(let i=0;i<4;i++) index.upsert(turn(String(i),'派车安排。'));
-  assert.equal(query().overflow,true);
-  index.remove('c');
-  assert.equal(query().turns.length,6);
+  index.upsert({...turn('a','甲'),time:100});
+  index.upsert({...turn('b','乙'),time:100});
+  index.upsert({...turn('q','问'),time:100});
+  index.upsert({...turn('c','丙'),time:100});
+  index.upsert({...turn('d','早期补录'),time:90});
+  index.upsert({...turn('b','乙的修订',2),time:100});
+  assert.deepEqual(index.recentBefore(index.get('q'),3).map(t=>t.id),['d','a','b']);
+  assert.deepEqual(index.recentBefore(index.get('q'),2).map(t=>t.id),['a','b']);
+  assert.equal(index.recentBefore(index.get('q'),1)[0].text,'乙的修订');
 });
 
 test('long queries keep BM25 order and honor exclusions, revisions and boundaries',()=>{
@@ -163,29 +128,4 @@ test('identical texts count separately in BM25 and retain independent vector ran
   const ids=vector=>index.search('common rare',new Set(),vector).turns.map(t=>t.id);
   assert.deepEqual(ids(),['0','1','2','3','4','39']);
   assert.deepEqual(ids(positive),['0','1','2','3','28','39']);
-});
-
-test('a repeated field still includes the latest source even when the value is unchanged',()=>{
-  const index=new RealtimeReplyRetriever('local');
-  index.upsert(turn('first','甲单报价三万。'));
-  index.upsert({...turn('latest','甲单报价三万。',2),speaker:'me'});
-  const positive=Array(384).fill(1);
-  index.acceptVector('first',1,'local',positive);
-  index.acceptVector('latest',2,'local',Array(384).fill(-1));
-  const result=index.search('费用',new Set(),positive);
-  assert.deepEqual(result.turns.map(t=>t.id),['first','latest']);
-});
-
-test('statement indexing retains each kind of fact conflict in either order',()=>{
-  const {materialConflict}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
-  for (const [a,b] of [
-    ['董事会批准了申请。','董事会否决了申请。'],
-    ['服务通过。','服务未通过。'],
-    ['平台允许导出。','平台仅允许查询。'],
-    ['我方已批准派车。','派车的批准已撤销。'],
-    ['甲单报价三万。','甲单报价五万。'],
-  ]) {
-    assert.ok(materialConflict('另有一项。'+a,b));
-    assert.ok(materialConflict(b,'另有一项。'+a));
-  }
 });

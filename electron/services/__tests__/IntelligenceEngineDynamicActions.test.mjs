@@ -2732,7 +2732,7 @@ test('deletion via a fragment never compares its raw revision to the primary id 
   const {RealtimeReplyEngine}=await import('../../../dist-electron/electron/services/realtime-reply/RealtimeReplyEngine.js');
   const r2=engine.realtimeReply=new RealtimeReplyEngine({
     sessionGeneration:session.getSessionGeneration(),modeId:'general',thirdParties:()=>[],
-    allowed:()=>true,materials:async()=>[],emit:()=>{},llm:helper,verifyReply:()=>true,
+    allowed:()=>true,materials:async()=>[],emit:()=>{},llm:helper,
   });
   t.after(()=>r2.stop());
   const send=(segmentId,text,editRevision,timestamp)=>engine.handleTranscript({
@@ -2775,7 +2775,7 @@ test('an internal revision retracts the visible answer and removes its source fr
   const events=[];
   engine.realtimeReply=new RealtimeReplyEngine({
     sessionGeneration:session.getSessionGeneration(),modeId:'general',thirdParties:()=>[],
-    allowed:()=>true,materials:async()=>[],emit:e=>events.push(e),llm:helper,verifyReply:()=>true,
+    allowed:()=>true,materials:async()=>[],emit:e=>events.push(e),llm:helper,
   });
   t.after(()=>engine.realtimeReply.stop());
   const first={speaker:'interviewer',segmentId:'a',timestamp:1000,final:true,text:'北馆的'};
@@ -2808,7 +2808,7 @@ test('R2 ignores internal prompts and repeated source revisions, preserving the 
   const events=[];
   engine.realtimeReply=new RealtimeReplyEngine({
     sessionGeneration:session.getSessionGeneration(),modeId:'general',thirdParties:()=>[],
-    allowed:()=>true,materials:async()=>[],emit:e=>events.push(e),llm:helper,verifyReply:()=>true,
+    allowed:()=>true,materials:async()=>[],emit:e=>events.push(e),llm:helper,
   });
   t.after(()=>engine.realtimeReply.stop());
   const original={speaker:'interviewer',segmentId:'one',timestamp:10000,editRevision:0,final:true,

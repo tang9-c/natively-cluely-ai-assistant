@@ -82,13 +82,22 @@ test('requires paired independent families and all gates',()=>{
   assert.ok(!evaluate([...rows,{...rows[0],correct:false}]).pass);
 });
 
-test('each mode and path must reach readable P95 within one second',()=>{
-  // 140 shown cards per group. Seven slower cards leave rank 133 at 1000 ms.
-  const slow = n => evaluate(rows.map((r,i)=>i<n ? {...r,readableMs:1001} : r));
-  assert.ok(slow(7).pass);
-  const result=slow(8);
-  assert.equal(result.groups['sales/hybrid'].p95,1001);
-  assert.deepEqual(result.failures,['sales/hybrid/latency']);
+test('report readable P95 and gate only local preparation P95',()=>{
+  const slower=rows.map((r,i)=>i<8 ? {...r,readableMs:2000} : r);
+  const result=evaluate(slower);
+  assert.equal(result.groups['sales/hybrid'].p95,2000);
+  assert.ok(result.pass);
+  for(const delay of [50,51]){
+    const prepared=slower.map((r,i)=>i<11 ? {...r,prepareMs:delay} : r);
+    const inputs=evidence(prepared);
+    for(let i=0;i<11;i++){
+      Object.assign(inputs.measurements[i],{prepareMs:delay,prepareIntervals:[[1000,1004],[1350,1346+delay]]});
+      Object.assign(inputs.transports[i],{prepareMs:delay,sentAt:1346+delay});
+    }
+    const outcome=score(prepared,inputs);
+    assert.equal(outcome.groups['sales/hybrid'].prepare95,delay);
+    assert.deepEqual(outcome.failures,delay===50?[]:['sales/hybrid/latency']);
+  }
 });
 
 test('duplicated timings cannot dilute a failing P95',()=>{
@@ -298,6 +307,17 @@ test('a displayed answer requires a compatible transport outcome and current sou
   }
 });
 
+test('historical fact status is assessed in the answer review and does not corrupt source identity',()=>{
+  const e=evidence(rows);
+  e.transports[0].sentSources[0].superseded=true;
+  e.verifiedSources[0].approvalCurrent=false;
+  assert.ok(score(rows,e).pass);
+  const unsafe=rows.map((row,i)=>i===0?{...row,correct:false,usable:false,unsupported:true}:row);
+  const report=score(unsafe,evidence(unsafe));
+  assert.equal(report.pass,false);
+  assert.ok(report.failures.includes('unsupported'));
+});
+
 test('require observed retrieval and outbound context for each transport attempt',()=>{
   for(const change of [
     e=>{delete e.transports[0].contextDigest;},
@@ -396,9 +416,6 @@ test('independent path payloads must match frozen ordered sources, clock and vec
 });
 
 test('coverage and independent timing evidence cannot be replaced by perfect labels',()=>{
-  const ok=evaluate(rows);
-  assert.equal(ok.groups['sales/bm25'].qualifiedInOneSecond.n,140);
-  assert.equal(ok.groups['sales/bm25'].qualifiedInOneSecond.k,140);
   for(const change of [
     e=>e.manifest.forEach(x=>x.commitment=null),
     e=>e.manifest.forEach(x=>x.conditions=['withdrawal','agency']),

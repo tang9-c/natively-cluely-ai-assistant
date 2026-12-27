@@ -6,12 +6,12 @@ import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
 const turn = (text,id=text) => ({text,id,time:Date.now(),speaker:'other',revision:1});
 const answer = JSON.stringify({shouldRespond:true,evidence:'not_required',reply:'最多能放多少箱？',sourceIds:[]});
-function fixture(t, verifyReply = () => true) {
+function fixture(t) {
   t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
   const requests=[], events=[];
   let allowed=true;
   const engine=new RealtimeReplyEngine({
-    modeId:'sales',sessionGeneration:'one',thirdParties:()=>[],allowed:()=>allowed,verifyReply,
+    modeId:'sales',sessionGeneration:'one',thirdParties:()=>[],allowed:()=>allowed,
     emit:event=>events.push(event),materials:async()=>[],
     llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',
       generateContentStructured:(prompt,opts)=>new Promise((resolve,reject)=>requests.push({prompt,opts,resolve,reject}))},
@@ -19,75 +19,71 @@ function fixture(t, verifyReply = () => true) {
   return {engine,requests,events,revoke(){allowed=false},async tick(ms){t.mock.timers.tick(ms);await setImmediate()}};
 }
 
-for (const [name, candidate, history, verifier] of [
-  ['confirmation with a mismatched source', {evidence:'confirmed',reply:'一小时内修复。',sourceIds:['s1']},
-    '约定一小时内响应。', () => false],
-  ['unsupported commitment with no citations', {evidence:'not_required',reply:'我们保证周五交付。',sourceIds:[]},
-    undefined, () => false],
-  ['unsupported commitment disguised as a clarification',
-    {evidence:'insufficient',reply:'我们保证周五交付，您希望几点签收？',sourceIds:[]}, undefined, () => false],
-  ['unavailable verifier', {evidence:'not_required',reply:'我们保证周五交付。',sourceIds:[]},
-    undefined, () => { throw new Error('local verifier unavailable'); }],
-  ['non-boolean verdict', {evidence:'not_required',reply:'我们保证周五交付。',sourceIds:[]},
-    undefined, () => ({supported:true})],
-]) {
-  test('unverified R2 output stays out of the card and history: '+name, async t => {
-    const {engine,requests,events,tick}=fixture(t,verifier);
-    t.after(()=>engine.stop());
-    if (history) engine.onFinal({...turn(history,'source'),speaker:'me',time:900});
-    engine.onFinal(turn('你们能确认什么时候完成吗？','q'));
-    await tick(350);
-    assert.equal(requests.length,1);
-    requests[0].resolve(JSON.stringify({shouldRespond:true,...candidate}));
-    await tick(0);
-    assert.deepEqual(events,[]);
-    const key={sessionGeneration:'one',triggerId:requests[0].opts.requestId,version:1};
-    assert.equal(engine.read(key),null);
-    assert.equal(engine.ack(key,()=>assert.fail('unverified answer cannot be saved')),null);
-    assert.equal(requests.length,1);
-  });
-}
-
-test('R2 skips generation when no independent verifier is available', async t => {
-  const {engine,requests,events,tick}=fixture(t,null);
+test('the model can paraphrase several sources and ask a contextual question without fixed wording',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
   t.after(()=>engine.stop());
-  engine.onFinal(turn('你们能确认什么时候完成吗？','q'));
+  for (const [id,text,time] of [
+    ['service','故障工单约定一小时内响应。',800],
+    ['recovery','恢复时限要等排障后再确定。',900],
+  ]) engine.onFinal({...turn(text,id),speaker:'me',time});
+  engine.onFinal(turn('你们保证一小时内修复吗？','q1'));
   await tick(350);
-  assert.equal(requests.length,0);
-  assert.deepEqual(events,[]);
+  assert.equal(requests.length,1);
+  const fact='我们会在一小时内响应，修复时间需要等排障后确定。';
+  requests[0].resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:fact,sourceIds:['s1','s2']}));
+  await tick(0);
+  const first=events.at(-1).key;
+  assert.equal(engine.read(first).reply,fact);
+  assert.deepEqual(engine.ack(first).sources.map(source=>source.id),['service','recovery']);
+  engine.onFinal(turn('这会影响夜间切换吗？','q2'));
+  await tick(350);
+  assert.equal(requests.length,2);
+  const question='夜间切换允许中断多长时间？';
+  requests[1].resolve(JSON.stringify({shouldRespond:true,evidence:'insufficient',reply:question,sourceIds:[]}));
+  await tick(0);
+  assert.equal(engine.ack(events.at(-1).key).reply,question);
+  assert.equal(requests.length,2);
 });
 
-test('verification completion after expiry cannot display a card', async t => {
-  let approve;
-  const {engine,requests,events,tick}=fixture(t,()=>new Promise(resolve=>{approve=resolve;}));
+test('ranked matches keep their slots and spare room preserves the turn across the recent boundary',async t=>{
+  const {engine,requests,tick}=fixture(t);
   t.after(()=>engine.stop());
-  engine.onFinal(turn('仓库能放多少箱？','q'));
+  const history=[
+    ...['东','西','南','甲','乙'].map(hall=>hall+'馆报价六万。'),
+    '北馆报价八万。','更正，北馆报价改为三万。',
+    ...Array.from({length:5},(_,i)=>'无关说明'+i),
+  ];
+  for (const [i,text] of history.entries()) engine.onFinal({...turn(text,'h'+i),speaker:'me',time:500+i});
+  engine.onFinal(turn('北馆现在多少钱？'));
   await tick(350);
-  requests[0].resolve(answer);
-  await tick(0);
-  assert.equal(typeof approve,'function');
-  assert.deepEqual(events,[]);
-  await tick(2650);
-  approve(true);
-  await tick(0);
-  assert.deepEqual(events,[]);
+  assert.equal(requests.length,1);
+  const sent=Object.values(JSON.parse(requests[0].prompt.split('\n').at(-1)).history).map(t=>t.text);
+  assert.deepEqual(sent,history);
 });
 
-test('authorization is rechecked after the verifier approves', async t => {
-  let approve;
-  const {engine,requests,events,tick,revoke}=fixture(t,()=>new Promise(resolve=>{approve=resolve;}));
+test('late context inside the sent time range retracts the card without parsing the utterance',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
   t.after(()=>engine.stop());
-  engine.onFinal(turn('仓库能放多少箱？','q'));
+  engine.onFinal({...turn('我方已批准派车。','approval'),speaker:'me',time:100});
+  for(let i=0;i<15;i++){
+    engine.onFinal({...turn('议程说明'+i,'note'+i),speaker:'me',time:200+i});
+  }
+  engine.onFinal(turn('派车已经批准了吗？','q'));
   await tick(350);
-  requests[0].resolve(answer);
+  assert.equal(requests.length,1);
+  assert.match(requests[0].prompt,/已批准派车/);
+  requests[0].resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:'派车已经批准。',sourceIds:['s1']}));
   await tick(0);
-  assert.equal(typeof approve,'function');
-  revoke();
-  approve(true);
-  await tick(0);
-  assert.deepEqual(events,[]);
+  const key=events.at(-1).key;
+  assert.ok(engine.read(key));
+  engine.onFinal({...turn('这项安排还得再商量。','late'),speaker:'me',time:101,historical:true});
+  assert.equal(events.at(-1).type,'retract');
+  assert.equal(engine.read(key),null);
+  assert.equal(engine.ack(key,()=>assert.fail('unusable card must not be recorded')),null);
+  await tick(350);
   assert.equal(requests.length,1);
 });
+
 for(const [name,history,question] of [
   ['merged revocation',['我方已批准派车。','再补充一点。派车的批准已撤销。'],'我方已批的项目有哪些？'],
   ['correction predecessor',['我方已批准派车。','更正，已定安排是周三集合。','派车的批准已撤销。'],'目前有哪些已定安排？'],
@@ -291,7 +287,7 @@ test('an old final is indexed but cannot replace a live request or renew its dea
 test('late unrelated revisions and named withdrawals keep the current question and its deadline',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal({...turn('彩排在午后。','old'),time:100});
-  for(let i=0;i<7;i++) engine.onFinal({...turn('休息。','h'+i),speaker:'me'});
+  for(let i=0;i<12;i++) engine.onFinal({...turn('休息。','h'+i),speaker:'me'});
   engine.onFinal(turn('仓库能放几箱？','live'));
   await tick(180);
   engine.onFinal(turn('先等一下，我把话筒挪一下。'));
@@ -650,10 +646,11 @@ test('same-time revisions keep their original position inside and outside the re
   engine.onFinal(turn('门票多少钱？'));
   await tick(350);
   const data=JSON.parse(requests[0].prompt.split('\n').at(-1));
-  assert.deepEqual(Object.values(data.history).map(t=>t.text),['订正3','先前说明4','先前说明5','先前说明6','先前说明7','先前说明8']);
+  assert.deepEqual(Object.values(data.history).map(t=>t.text),
+    ['订正1','先前说明2','订正3',...[4,5,6,7,8].map(i=>'先前说明'+i)]);
 });
 
-test('a tail merge after a history repair still includes all six preceding turns',async t=>{
+test('a tail merge after a history repair preserves the recent window and its earlier context',async t=>{
   const {engine,requests,tick}=fixture(t);
   t.after(()=>engine.stop());
   const record=i=>({...turn('先前说明'+i,'h'+i),time:500,speaker:'me'});
@@ -664,7 +661,7 @@ test('a tail merge after a history repair still includes all six preceding turns
   engine.onFinal({...question,revision:2,text:'门票多少钱？含餐吗？'});
   await tick(350);
   const data=JSON.parse(requests[0].prompt.split('\n').at(-1));
-  assert.deepEqual(Object.values(data.history).map(t=>t.text),[3,4,5,6,7,8].map(i=>'先前说明'+i));
+  assert.deepEqual(Object.values(data.history).map(t=>t.text),['订正1',...[2,3,4,5,6,7,8].map(i=>'先前说明'+i)]);
 });
 
 test('a higher accepted revision restores a deleted turn without replaying the old version',async t=>{
@@ -938,8 +935,9 @@ test('historical identity edits never occupy the latest six, late relevant corre
   await tick(100);
   engine.onFinal({...turn('天气晴朗','old'),time:1,finalizedAt:Date.now(),speaker:'other',revision:2});
   await tick(250);assert.equal(requests.length,1);
-  assert.doesNotMatch(requests[0].prompt,/天气晴朗/);
-  assert.match(requests[0].prompt,/编号0/);
+  const history=Object.values(JSON.parse(requests[0].prompt.split('\n').at(-1)).history);
+  assert.equal(history[0].speaker,'other');
+  assert.deepEqual(history.slice(-6).map(t=>t.text),Array.from({length:6},(_,i)=>'编号'+i));
   engine.onFinal({...turn('先前的批准撤销了。'),time:900,finalizedAt:Date.now()});
   assert.ok(requests[0].opts.abortSignal.aborted);
   engine.stop();

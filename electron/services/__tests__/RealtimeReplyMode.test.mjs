@@ -74,7 +74,7 @@ test('only explicitly publishable files in this mode and revision can reach loca
   assert.deepEqual(await query(mode()),[]);
 });
 
-test('a lower-ranked correction in an approved file stays with the retrieved quote',async t=>{
+test('authorization does not change the lexical search or promote an unmatched statement',async t=>{
   const dir=mkdtempSync(join(tmpdir(),'reply-grants-'));
   const file=join(dir,'grants.json');
   const env={CUEUP_R2_GRANTS_FILE:file,CUEUP_R2_ISOLATED:'1',ELECTRON_E2E:'1',ELECTRON_E2E_SKIP_AUDIO_START:'1'};
@@ -92,7 +92,7 @@ test('a lower-ranked correction in an approved file stays with the retrieved quo
   const mode=replyMode('a','sales',modes,()=>true);
   const results=await mode.materials('三万',new AbortController().signal);
   assert.ok(results.some(s=>s.text.includes('三万')));
-  assert.ok(results.some(s=>s.text.includes('五万')));
+  assert.ok(results.every(s=>!s.text.includes('五万')));
   assert.equal(new Set(results.map(s=>s.chunkIndex)).size,results.length);
   const {parseReply}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
   const sent=new Map(results.map((s,i)=>['m'+(i+1),s]));
@@ -101,7 +101,7 @@ test('a lower-ranked correction in an approved file stays with the retrieved quo
     reply:results[0].text,sourceIds:['m1']}),sent)?.sourceIds,['m1']);
 });
 
-test('long approved material yields to revocation without losing a distant correction on the next query',async t=>{
+test('long authorized files remain cancellable and each returned chunk can be retrieved by its text',async t=>{
   const content='甲单报价三万。'+'其他说明及注意事项。'.repeat(5000)+'更正，甲单报价五万。';
   const source={modeId:'a',id:'f',fileName:'报价',content};
   const grant=JSON.stringify([{modeId:'a',revision:1,
@@ -120,7 +120,7 @@ test('long approved material yields to revocation without losing a distant corre
   assert.equal((await mode.materials('三万',controller.signal)).length,0);
   const results=await mode.materials('三万',new AbortController().signal);
   assert.ok(results.some(s=>s.text.includes('三万')));
-  assert.ok(results.some(s=>s.text.includes('五万')));
+  assert.ok((await mode.materials('五万',new AbortController().signal)).some(s=>s.text.includes('五万')));
   source.content='甲单报价六万。';
   assert.deepEqual(await mode.materials('三万',new AbortController().signal),[]);
 });

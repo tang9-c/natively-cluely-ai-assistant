@@ -3,7 +3,7 @@ import { readFileSync, watchFile, unwatchFile } from 'node:fs';
 import type { ModesManager } from '../ModesManager';
 import { MaterialRagRetriever } from '../knowledge/MaterialRagRetriever';
 import { chunkReferenceText } from '../knowledge/ReferenceTextChunker';
-import { indexMaterial, indexedMaterialConflict, type Source } from './RealtimeReplyPolicy';
+import type { Source } from './RealtimeReplyPolicy';
 
 // Main-process isolation fixture only. Neither renderer metadata nor document text can grant publication.
 type Grant = {
@@ -96,27 +96,8 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
         query, sources, signal, filters:{modeId,scopes:['mode']}, format:'none', tokenBudget:2000,
       });
       if (!chunks.length || signal.aborted) return [];
-      const selected = chunks.map(c => ({...c, material:indexMaterial(c.text)}));
-      const results: Source[] = [];
-      let scanned = 0;
-      for (const file of sources) {
-        // A corrected value need not match a query for the old value.
-        for (const [chunkIndex, text] of file.chunks.entries()) {
-          if (++scanned % 32 === 0) {
-            await new Promise<void>(resolve => setImmediate(resolve));
-            if (signal.aborted) return [];
-          }
-          let parsed: ReturnType<typeof indexMaterial> | undefined;
-          const related = selected.some(c => {
-            if (c.sourceId === file.id && chunkIndex <= c.chunkIndex) return chunkIndex === c.chunkIndex;
-            parsed ??= indexMaterial(text);
-            return indexedMaterialConflict(parsed,c.material) ||
-              (c.sourceId !== file.id && indexedMaterialConflict(c.material,parsed));
-          });
-          if (related) results.push({kind:'reference_files',id:file.id,revision:grant.revision,chunkIndex,text});
-        }
-      }
-      return results;
+      return chunks.map(({sourceId, chunkIndex, text}) =>
+        ({kind:'reference_files',id:sourceId,revision:grant.revision,chunkIndex,text}));
     },
   };
 }

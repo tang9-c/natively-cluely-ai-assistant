@@ -1,7 +1,6 @@
 import { LocalEmbeddingProvider } from './rag/providers/LocalEmbeddingProvider';
 import { replyMode } from './services/realtime-reply/RealtimeReplyMode';
 import { RealtimeReplyEngine } from './services/realtime-reply/RealtimeReplyEngine';
-import { verifyRealtimeReply } from './services/realtime-reply/RealtimeReplyVerifier';
 import type { ReplyDiagnosticSink, ReplyWindowStage } from './services/realtime-reply/RealtimeReplyDiagnostics';
 import type { ReplyEvent, ReplyKey } from '../shared/realtimeReply';
 import { resolveSpeakerIdentity } from '../shared/speakerIdentity';
@@ -780,7 +779,6 @@ export class IntelligenceEngine extends EventEmitter {
             now: () => performance.timeOrigin + performance.now(),
             local: new LocalEmbeddingProvider(),
             llm: this.llmHelper,
-            verifyReply: verifyRealtimeReply,
             ...this.realtimeMode(generation),
             emit: event => this.emit('realtime_reply', event),
         });
