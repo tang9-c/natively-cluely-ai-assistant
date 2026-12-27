@@ -18,6 +18,25 @@ function fixture(t) {
   });
   return {engine,requests,events,revoke(){allowed=false},async tick(ms){t.mock.timers.tick(ms);await setImmediate()}};
 }
+for(const [name,history,question] of [
+  ['merged revocation',['我方已批准派车。','再补充一点。派车的批准已撤销。'],'我方已批的项目有哪些？'],
+  ['correction predecessor',['我方已批准派车。','更正，已定安排是周三集合。','派车的批准已撤销。'],'目前有哪些已定安排？'],
+]){
+  test(name+' keeps the withdrawal in the actual request',async t=>{
+    const {engine,requests,tick}=fixture(t);
+    t.after(()=>engine.stop());
+    const turns=[...history,...Array(6).fill('继续讨论日程。')];
+    turns.forEach((text,i)=>engine.onFinal({...turn(text,String(i)),speaker:'me',time:i}));
+    engine.onFinal(turn(question));
+    await tick(350);
+    assert.equal(requests.length,1);
+    const sent=JSON.parse(requests[0].prompt.split('\n').at(-1)).history;
+    assert.deepEqual(Object.values(sent).map(t=>t.text),turns);
+    requests[0].resolve(answer);
+    await tick(0);
+  });
+}
+
 test('merge, single attempt and ack once',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal(turn('冷库小'));engine.onFinal(turn('放不下'));

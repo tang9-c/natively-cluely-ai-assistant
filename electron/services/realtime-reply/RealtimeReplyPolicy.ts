@@ -95,16 +95,26 @@ export function correctsEarlier(text: string, earlier: string): boolean {
 // Compare parsed statements, including corrections split across overlapping chunks.
 export function indexMaterial(text: string) {
   const unique = new Set(text.split(/(?<=[。！？；\n])/u).map(s => s.trim()));
-  const parts = Array.from(unique, raw => ({raw, fact:indexFact(raw), field:explicitField(raw)}));
-  return {text, parts};
+  unique.delete('');
+  const parts = Array.from(unique, raw => ({raw, fact:indexFact(raw), field:explicitField(raw), correction:correction.test(raw)}));
+  // Every indexedConflict pair needs a decision, negation, capability or approval on at least one side.
+  const hasPredicate = parts.some(({fact:f})=>f.decision || f.positive !== f.text || f.capability || f.approval);
+  return {text, parts, hasPredicate};
 }
 
 type Material = ReturnType<typeof indexMaterial>;
 
 export function indexedMaterialConflict(current: Material, earlier: Material): boolean {
-  return current.parts.some(a => correctsEarlier(a.raw, earlier.text) || earlier.parts.some(b =>
-    indexedConflict(a.fact,b.fact) ||
-    (!!a.field && !!b.field && a.field[1] === b.field[1] && a.field[2] !== b.field[2])));
+  const compareFacts = current.hasPredicate || earlier.hasPredicate;
+  for (const a of current.parts) {
+    if (a.correction && correctsEarlier(a.raw, earlier.text)) return true;
+    if (!compareFacts && !a.field) continue;
+    for (const b of earlier.parts) {
+      if ((compareFacts && indexedConflict(a.fact,b.fact)) ||
+          (a.field && b.field && a.field[1] === b.field[1] && a.field[2] !== b.field[2])) return true;
+    }
+  }
+  return false;
 }
 
 export function materialConflict(text: string, earlier: string): boolean {

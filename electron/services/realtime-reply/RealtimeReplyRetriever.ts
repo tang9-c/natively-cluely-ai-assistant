@@ -1,14 +1,50 @@
 import { tokenizeForLexicalSearch } from '../../rag/RagLexical';
-import { correction, correctsEarlier, explicitField, indexFact, indexedConflict, type Turn } from './RealtimeReplyPolicy';
+import { indexMaterial, indexedMaterialConflict, type Turn } from './RealtimeReplyPolicy';
 
-type Entry = { fact: ReturnType<typeof indexFact>; order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
+type Entry = { material: ReturnType<typeof indexMaterial>; order: number; turn: Turn; terms: Map<string, number>; length: number; vector?: number[] };
 const RANK_LIMIT = 30;
+const HISTORY_LIMIT = 6;
 export const rrfScore = (ranks: number[]) => ranks.reduce((sum, rank) => sum + 1 / (60 + rank), 0);
 
 function normalize(vector: number[]) {
   if (vector.length !== 384 || !vector.every(Number.isFinite)) return;
   const norm = Math.hypot(...vector);
   return norm ? vector.map(v => v / norm) : undefined;
+}
+
+function bm25(docs: Entry[], query: string) {
+  // Only lexical scores are shared. Each eligible turn still contributes to document frequency.
+  type Group = {doc: Entry; count: number; score: number};
+  const groups = new Map<string, Group>();
+  let total = 0;
+  for (const doc of docs) {
+    total += doc.length;
+    const group = groups.get(doc.turn.text);
+    if (group) group.count++;
+    else groups.set(doc.turn.text,{doc,count:1,score:0});
+  }
+  const hits = new Map<string, Group[]>();
+  for (const term of tokenizeForLexicalSearch(query)) if (!hits.has(term)) hits.set(term,[]);
+  // Intersect on the smaller vocabulary, then accumulate in the original query order.
+  for (const group of groups.values()) {
+    const terms = group.doc.terms;
+    if (terms.size < hits.size) {
+      for (const term of terms.keys()) hits.get(term)?.push(group);
+    } else {
+      for (const [term,list] of hits) if (terms.has(term)) list.push(group);
+    }
+  }
+  const avg = total / docs.length || 1;
+  for (const [term,list] of hits) {
+    if (!list.length) continue;
+    const count = list.reduce((sum,g)=>sum+g.count,0);
+    const idf = Math.log((docs.length+1)/(count+0.5));
+    for (const group of list) {
+      const tf = group.doc.terms.get(term)!;
+      group.score += idf * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * group.doc.length / avg));
+    }
+  }
+  return groups;
 }
 
 export class RealtimeReplyRetriever {
@@ -42,7 +78,7 @@ export class RealtimeReplyRetriever {
     const tokens = tokenizeForLexicalSearch(turn.text);
     const terms = new Map<string, number>();
     for (const token of tokens) terms.set(token, (terms.get(token) ?? 0) + 1);
-    this.entries.set(turn.id, {fact:indexFact(turn.text),order,turn,terms,length:tokens.length});
+    this.entries.set(turn.id, {material:indexMaterial(turn.text),order,turn,terms,length:tokens.length});
   }
 
   remove(id: string) { this.entries.delete(id); }
@@ -68,14 +104,7 @@ export class RealtimeReplyRetriever {
   search(query: string, exclude: ReadonlySet<string>, queryVector?: number[], boundary?: Turn) {
     const docs = [...this.entries.values()].filter(e => !exclude.has(e.turn.id) && this.before(e,boundary));
     const vector = docs.length > 0 && queryVector && docs.every(e => e.vector) ? normalize(queryVector) : undefined;
-    const terms = new Set(tokenizeForLexicalSearch(query));
-    const n = docs.length;
-    const avg = docs.reduce((sum,e)=>sum+e.length,0) / n || 1;
-    const idf = new Map<string, number>();
-    for (const term of terms) {
-      const count = docs.reduce((k,e)=>k+Number(e.terms.has(term)),0);
-      idf.set(term,Math.log((n+1)/(count+0.5)));
-    }
+    const scores = bm25(docs,query);
     const ranks = new Map<Turn, number[]>();
     function rank(score: (entry: Entry) => number) {
       const best: {turn: Turn; score: number}[] = [];
@@ -99,45 +128,41 @@ export class RealtimeReplyRetriever {
       }
       best.forEach(({turn},i) => ranks.set(turn,[...(ranks.get(turn) ?? []), i+1]));
     }
-    rank(doc => {
-      let score = 0;
-      for (const term of terms) {
-        const tf = doc.terms.get(term);
-        if (!tf) continue;
-        score += idf.get(term)! * tf * 2.2 / (tf + 1.2 * (0.25 + 0.75 * doc.length / avg));
-      }
-      return score;
-    });
+    rank(doc=>scores.get(doc.turn.text)!.score);
     if (vector) rank(doc => {
       const item = doc.vector!;
       let sum = 0;
       for (let i=0; i<vector.length; i++) sum += vector[i] * item[i];
       return sum;
     });
-    const top = [...ranks].sort(([a,x],[b,y]) => rrfScore(y)-rrfScore(x) || b.time-a.time).slice(0,6);
-    const chosen = new Set(top.map(([turn]) => turn));
-    const ordered = docs.map(d=>d.turn).sort((a,b)=>a.time-b.time);
-    // A replacement price/date may have no lexical overlap with a query for the old value.
-    const fields = new Set([...chosen].map(t=>explicitField(t.text)?.[1]).filter(Boolean));
-    for (let i=ordered.length-1; fields.size && i>=0; i--) {
-      const field = explicitField(ordered[i].text)?.[1];
-      if (field && fields.delete(field)) chosen.add(ordered[i]);
+    const top = [...ranks].sort(([a,x],[b,y]) => rrfScore(y)-rrfScore(x) || b.time-a.time).slice(0,HISTORY_LIMIT);
+    const path = vector ? 'hybrid' as const : 'bm25' as const;
+    if (!top.length) return {overflow:false,path,turns:[]};
+    const ordered = docs.sort((a,b)=>a.turn.time-b.turn.time || a.order-b.order);
+    const seeds = new Set(top.map(([turn])=>turn));
+    const chosen = new Set<number>();
+    const latest = new Map<string, number>();
+    for (let i=0; i<ordered.length; i++) {
+      if (seeds.has(ordered[i].turn)) chosen.add(i);
+      for (const {field} of ordered[i].material.parts) if (field) latest.set(field[1],i);
     }
-    for (const [turn] of top) {
-      const fact = this.entries.get(turn.id)!.fact;
-      for (const other of docs) {
-        if (other.turn !== turn && indexedConflict(fact,other.fact)) chosen.add(other.turn);
+    // Set iteration visits each newly recovered source once, including correction predecessors.
+    for (const i of chosen) {
+      for (const {field} of ordered[i].material.parts) {
+        if (field) chosen.add(latest.get(field[1])!);
+        if (chosen.size > HISTORY_LIMIT) return {overflow:true,path,turns:[]};
+      }
+      for (let j=0; j<ordered.length; j++) {
+        if (chosen.has(j)) continue;
+        const first = Math.min(i,j), last = Math.max(i,j);
+        const later = ordered[last].material;
+        if ((last === first+1 && later.parts[0]?.correction) ||
+            indexedMaterialConflict(later,ordered[first].material)) {
+          chosen.add(j);
+          if (chosen.size > HISTORY_LIMIT) return {overflow:true,path,turns:[]};
+        }
       }
     }
-    for (let i=1; i<ordered.length; i++) {
-      const current = ordered[i], previous = ordered[i-1];
-      if (!correction.test(current.text)) continue;
-      if (chosen.has(previous) || chosen.has(current) ||
-          top.some(([turn]) => turn.time <= current.time && turn !== current && correctsEarlier(current.text, turn.text))) {
-        chosen.add(previous);
-        chosen.add(current);
-      }
-    }
-    return {overflow: chosen.size > 6, path: vector ? 'hybrid' as const : 'bm25' as const, turns: chosen.size > 6 ? [] : ordered.filter(t=>chosen.has(t))};
+    return {overflow:false,path,turns:[...chosen].sort((a,b)=>a-b).map(i=>ordered[i].turn)};
   }
 }

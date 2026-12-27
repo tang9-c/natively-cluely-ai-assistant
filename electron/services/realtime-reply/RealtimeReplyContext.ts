@@ -1,6 +1,6 @@
 import type { ProviderDataScope } from '../../llm/ProviderRouter';
 import { estimateQCloudInputTokens, QCLOUD_INPUT_TOKEN_BUDGETS } from '../../llm/QCloudRequestPolicy';
-import { correction, correctsEarlier, explicitField, materialConflict, oppositeFacts, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
+import { correction, indexMaterial, indexedMaterialConflict, materialConflict, overlaps, replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy';
 
 type ContextInput = {
   mode: string;
@@ -23,12 +23,15 @@ export function stillAllowed(p: Prepared, allowed: ContextInput['allowed']): boo
 // Only needed when history exceeds the wire budget. Protect both sides of corrections.
 function protectedTurns(ordered: Turn[], recent: Turn[]): Set<string> {
   const keep = new Set(recent.slice(-2).map(t => t.id));
-  for (const [i,t] of ordered.entries()) {
-    if (explicitField(t.text) || ordered.some(other => oppositeFacts(t.text,other.text))) keep.add(t.id);
-    if (!correction.test(t.text)) continue;
-    keep.add(t.id);
-    if (i) keep.add(ordered[i-1].id);
-    for (const prior of ordered.slice(0,i)) if (correctsEarlier(t.text,prior.text)) keep.add(prior.id);
+  const statements = ordered.map(t=>indexMaterial(t.text));
+  for (const [i,current] of statements.entries()) {
+    if (current.parts.some(p=>p.field || p.correction)) keep.add(ordered[i].id);
+    if (i && current.parts[0]?.correction) keep.add(ordered[i-1].id);
+    for (let j=0; j<i; j++) {
+      if (!indexedMaterialConflict(current,statements[j])) continue;
+      keep.add(ordered[i].id);
+      keep.add(ordered[j].id);
+    }
   }
   return keep;
 }

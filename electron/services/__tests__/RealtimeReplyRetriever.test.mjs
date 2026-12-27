@@ -52,7 +52,7 @@ test('parse each indexed version once, including corrections, with no re-parsing
   const policy=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
   let parsed=0;
   const {RealtimeReplyRetriever: Index}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyRetriever.ts',{
-    './RealtimeReplyPolicy':{...policy,indexFact:text=>{parsed++;return policy.indexFact(text)}},
+    './RealtimeReplyPolicy':{...policy,indexMaterial:text=>{parsed++;return policy.indexMaterial(text)}},
   });
   const index=new Index('local');
   index.upsert(turn('a','我方已批准派车。'));
@@ -116,4 +116,76 @@ test('a revocation outside the ranked candidates still triggers evidence overflo
   assert.equal(search().turns.length,6);
   index.upsert(turn('revoked','派车的批准已撤销。',2));
   assert.deepEqual(search(),{path:'bm25',overflow:true,turns:[]});
+});
+
+test('only earlier turns can be corrected when timestamps tie',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  index.upsert(turn('early','周一开会。'));
+  index.upsert(turn('edit','更正，周三。'));
+  index.upsert(turn('new','周五交货。'));
+  for(let i=1;i<=5;i++) index.upsert(turn(String(i),'交货批次'+i+'请核实。',i+1));
+  const ids=query=>index.search(query,new Set()).turns.map(t=>t.id);
+  assert.deepEqual(ids('交货'),['new','1','2','3','4','5']);
+  assert.deepEqual(ids('开会'),['early','edit']);
+});
+
+test('a chain of recovered statements is deduplicated and respects the six-turn limit',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  index.upsert(turn('a','我方已批准派车。'));
+  index.upsert(turn('b','派车的批准已撤销。我方已批准采购。'));
+  index.upsert(turn('c','采购的批准已撤销。'));
+  const query=()=>index.search('派车',new Set());
+  assert.deepEqual(query().turns.map(t=>t.id),['a','b','c']);
+  for(let i=0;i<4;i++) index.upsert(turn(String(i),'派车安排。'));
+  assert.equal(query().overflow,true);
+  index.remove('c');
+  assert.equal(query().turns.length,6);
+});
+
+test('long queries keep BM25 order and honor exclusions, revisions and boundaries',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  for(let i=0;i<40;i++) index.upsert(turn(String(i),i===0?'orchard apple':'apple'));
+  index.upsert(turn('future','pear'));
+  index.upsert(turn('1','pear',2));
+  const query='orchard apple pear '+Array.from({length:300},(_,i)=>'term'+i).join(' ');
+  assert.deepEqual(index.search(query,new Set(['2']),undefined,index.get('future')).turns.map(t=>t.id),
+    ['0','3','4','5','6','7']);
+});
+
+test('identical texts count separately in BM25 and retain independent vector ranks',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  const positive=Array(384).fill(1), negative=Array(384).fill(-1);
+  for(let i=0;i<40;i++){
+    const id=String(i);
+    index.upsert(turn(id,i===39?'rare':'common'));
+    index.acceptVector(id,1,'local',i===28?positive:negative);
+  }
+  const ids=vector=>index.search('common rare',new Set(),vector).turns.map(t=>t.id);
+  assert.deepEqual(ids(),['0','1','2','3','4','39']);
+  assert.deepEqual(ids(positive),['0','1','2','3','28','39']);
+});
+
+test('a repeated field still includes the latest source even when the value is unchanged',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  index.upsert(turn('first','甲单报价三万。'));
+  index.upsert({...turn('latest','甲单报价三万。',2),speaker:'me'});
+  const positive=Array(384).fill(1);
+  index.acceptVector('first',1,'local',positive);
+  index.acceptVector('latest',2,'local',Array(384).fill(-1));
+  const result=index.search('费用',new Set(),positive);
+  assert.deepEqual(result.turns.map(t=>t.id),['first','latest']);
+});
+
+test('statement indexing retains each kind of fact conflict in either order',()=>{
+  const {materialConflict}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
+  for (const [a,b] of [
+    ['董事会批准了申请。','董事会否决了申请。'],
+    ['服务通过。','服务未通过。'],
+    ['平台允许导出。','平台仅允许查询。'],
+    ['我方已批准派车。','派车的批准已撤销。'],
+    ['甲单报价三万。','甲单报价五万。'],
+  ]) {
+    assert.ok(materialConflict('另有一项。'+a,b));
+    assert.ok(materialConflict(b,'另有一项。'+a));
+  }
 });

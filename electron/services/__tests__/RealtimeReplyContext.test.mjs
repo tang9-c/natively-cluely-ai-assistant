@@ -29,11 +29,19 @@ test('trim unrelated history before dropping a question, never split a correctio
   assert.equal(prepareContext({...req,history:[turn('old','交货'+huge.text),turn('new','更正，周五交货。')]}),null);
 });
 
+test('budget trimming cannot separate an approval from a multi-sentence revocation',()=>{
+  const req={...input,current:turn('q','我方已批的项目有哪些？'),recent:[],materials:[],
+    history:[turn('a','我方已批准派车。'),turn('b','再补充一点。派车的批准已撤销。')]};
+  const full=prepareContext(req);
+  const budget=applyQCloudInputBudget(full.prompt,'realtime_reply').estimatedTokens;
+  assert.equal(prepareContext(req,budget-1),null);
+});
+
 test('fitting history needs no pairwise eviction checks, overflow still protects corrections',()=>{
   const policy=loadReplyModule('electron/services/realtime-reply/RealtimeReplyPolicy.ts');
   let comparisons=0;
   const {prepareContext:prepare}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyContext.ts',{
-    './RealtimeReplyPolicy':{...policy,oppositeFacts:(a,b)=>{comparisons++;return policy.oppositeFacts(a,b);}},
+    './RealtimeReplyPolicy':{...policy,indexedMaterialConflict:(a,b)=>{comparisons++;return policy.indexedMaterialConflict(a,b);}},
   });
   const history=[turn('a','会议在周一。'),turn('b','更正，会议在周五。')];
   const req={...input,history,recent:[],materials:[]};
