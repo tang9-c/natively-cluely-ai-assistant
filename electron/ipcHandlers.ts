@@ -6190,6 +6190,16 @@ export function initializeIpcHandlers(appState: AppState): void {
     }
   });
 
+  safeHandle('modes:set-reference-file-publish', async (_, modeId: string, fileId: string, enabled: boolean) => {
+    try {
+      const { ModesManager } = require('./services/ModesManager');
+      return ModesManager.getInstance().setRealtimeReplyPublish(modeId, fileId, enabled);
+    } catch (e: any) {
+      console.error('[IPC] modes:set-reference-file-publish error:', e);
+      return { success: false, error: e.message };
+    }
+  });
+
   // ── Note Sections ──────────────────────────────────────────────
 
   safeHandle('modes:get-note-sections', async (_, modeId: string) => {

@@ -186,3 +186,106 @@ test('local reminders use the actual template and policy, never spoken responses
   assert.deepEqual(localReminderTriggers('general',[checklist,spoken]),[checklist]);
   assert.deepEqual(localReminderTriggers('sales',[{trigger:{type:'pricing_request',label:'Quote'}}]),[]);
 });
+
+function clearIsolationEnv(t){
+  for(const key of ['CUEUP_R2_GRANTS_FILE','CUEUP_R2_ISOLATED','ELECTRON_E2E','ELECTRON_E2E_SKIP_AUDIO_START']){
+    const old=process.env[key];
+    delete process.env[key];
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+}
+
+test('production grants authorize only the current main-process published file version and follow revocations',async t=>{
+  clearIsolationEnv(t);
+  const approved={modeId:'a',id:'f',fileName:'产品',content:'产品报价三万元。'};
+  const secret={modeId:'a',id:'secret',fileName:'内部',content:'内部报价底线两万。'};
+  const sha=content=>createHash('sha256').update(content).digest('hex');
+  let grant,activeId='a';
+  const listeners=new Set();
+  const modes={
+    getActiveMode:()=>({id:activeId,templateType:'sales'}),
+    getContextReferenceFiles:()=>[approved,secret],
+    getRealtimeReplyGrant:modeId=>modeId==='a'?grant:undefined,
+    onContextChanged:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},
+  };
+  const mode=replyMode('a','sales',modes,()=>true);
+  const query=()=>mode.materials('产品报价',new AbortController().signal);
+  assert.deepEqual(await query(),[]);
+  assert.equal(mode.permitted({kind:'reference_files',id:'f',revision:1,text:''}),false);
+  assert.equal(mode.valid(),true);
+  activeId='b';assert.equal(mode.valid(),false);activeId='a';
+
+  grant={modeId:'a',revision:1,publish:[{id:'f',sha256:sha(approved.content)}]};
+  const results=await query();
+  assert.deepEqual(results.map(s=>s.id),['f']);
+  assert.equal(results[0].revision,1);
+  assert.equal(mode.permitted(results[0]),true);
+  assert.equal(mode.valid([{...results[0],revision:2}]),false);
+
+  // A changed document no longer matches the fingerprinted publication.
+  approved.content+='已更新。';
+  assert.equal(mode.permitted(results[0]),false);
+  assert.deepEqual(await query(),[]);
+  approved.content='产品报价三万元。';
+
+  grant={modeId:'a',revision:2,publish:[{id:'f',sha256:sha(approved.content)}]};
+  assert.equal(mode.permitted(results[0]),false);
+  const updated=await query();
+  assert.equal(updated[0].revision,2);
+  assert.equal(mode.permitted(updated[0]),true);
+
+  // Revoking leaves no authorized source and rejects the previous revision.
+  grant={modeId:'a',revision:3,publish:[]};
+  assert.equal(mode.permitted(updated[0]),false);
+  assert.deepEqual(await query(),[]);
+
+  let invalidated=0;
+  const stop=mode.watch(()=>invalidated++);
+  for(const listener of listeners) listener('b');
+  assert.equal(invalidated,0);
+  for(const listener of listeners) listener('a');
+  assert.equal(invalidated,1);
+  for(const listener of listeners) listener();
+  assert.equal(invalidated,2);
+  stop();
+  for(const listener of listeners) listener('a');
+  assert.equal(invalidated,2);
+
+  // Untrusted or malformed grants cannot authorize anything.
+  for(const bad of [
+    {modeId:'b',revision:2,publish:[{id:'f',sha256:sha(approved.content)}]},
+    {modeId:'a',revision:2,publish:[{id:'f',sha256:sha(approved.content)},{id:'f',sha256:sha(approved.content)}]},
+    {modeId:'a',revision:0,publish:[{id:'f',sha256:sha(approved.content)}]},
+    {modeId:'a',revision:'2',publish:[{id:'f',sha256:sha(approved.content)}]},
+  ]){
+    grant=bad;
+    assert.deepEqual(await query(),[]);
+  }
+});
+
+test('isolation fixture grants take precedence over the production grant store',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'reply-grants-'));
+  const file=join(dir,'grants.json');
+  const env={CUEUP_R2_GRANTS_FILE:file,CUEUP_R2_ISOLATED:'1',ELECTRON_E2E:'1',ELECTRON_E2E_SKIP_AUDIO_START:'1'};
+  for(const [key,value] of Object.entries(env)){
+    const old=process.env[key];process.env[key]=value;
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const approved={modeId:'a',id:'f',fileName:'产品',content:'产品报价三万元。'};
+  const other={modeId:'a',id:'other',fileName:'其他',content:'其他内部资料。'};
+  writeFileSync(file,JSON.stringify([{modeId:'a',revision:1,role:'隔离',
+    publish:[{id:'f',sha256:createHash('sha256').update(approved.content).digest('hex')}]}]));
+  let formalCalls=0;
+  const modes={
+    getActiveMode:()=>({id:'a',templateType:'sales'}),
+    getContextReferenceFiles:()=>[approved,other],
+    getRealtimeReplyGrant:()=>{formalCalls++;return {modeId:'a',revision:9,
+      publish:[{id:'other',sha256:createHash('sha256').update(other.content).digest('hex')}]};},
+  };
+  const mode=replyMode('a','sales',modes,()=>true);
+  const results=await mode.materials('产品',new AbortController().signal);
+  assert.deepEqual(results.map(s=>s.id),['f']);
+  assert.equal(results[0].revision,1);
+  assert.equal(formalCalls,0);
+});

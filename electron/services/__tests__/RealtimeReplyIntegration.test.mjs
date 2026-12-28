@@ -190,3 +190,73 @@ test('grant creation, replacement, deletion and damage rebind the next question 
   engine.stop();
   assert.equal(changed,undefined);
 });
+
+test('production grant changes retract the shown card and next question stops using the prior file',async t=>{
+  t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
+  for(const key of ['CUEUP_R2_GRANTS_FILE','CUEUP_R2_ISOLATED','ELECTRON_E2E','ELECTRON_E2E_SKIP_AUDIO_START']){
+    const old=process.env[key];delete process.env[key];
+    t.after(()=>{if(old===undefined)delete process.env[key];else process.env[key]=old;});
+  }
+  const {replyMode}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyMode.ts');
+  const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
+  const {createHash}=await import('node:crypto');
+  const approved={modeId:'a',id:'f',fileName:'报价单',content:'甲单报价三万元。'};
+  const sha=createHash('sha256').update(approved.content).digest('hex');
+  let grant={modeId:'a',revision:1,publish:[{id:'f',sha256:sha}]};
+  const listeners=new Set();
+  const modes={
+    getActiveMode:()=>({id:'a',templateType:'sales'}),
+    getContextReferenceFiles:()=>[approved],
+    getRealtimeReplyGrant:modeId=>modeId==='a'?grant:undefined,
+    onContextChanged:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},
+  };
+  const settings={getInstance:()=>({get:key=>key==='providerDataScopes'?{reference_files:true}:undefined,hasLoadError:()=>false})};
+  const owner=modeEngine(settings,modes,replyMode);
+  owner.currentDynamicActionModeId='a';
+  owner.currentDynamicActionTemplateType='sales';
+  const events=[],prompts=[];
+  const engine=owner.realtimeReply=new RealtimeReplyEngine({...owner.realtimeMode(1),sessionGeneration:1,emit:e=>events.push(e),
+    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async prompt=>{
+      prompts.push(prompt);
+      const authorized=prompt.includes('甲单报价三万元');
+      return JSON.stringify({shouldRespond:true,evidence:authorized?'confirmed':'insufficient',
+        reply:'三万元。',sourceIds:authorized?['m1']:[]});
+    }}});
+  t.after(()=>engine.stop());
+  const ask=async()=>{
+    engine.onFinal({id:String(Date.now()),revision:1,time:Date.now(),speaker:'other',text:'甲单报价多少？'});
+    t.mock.timers.tick(350);await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(events.at(-1)?.type,'show');
+    return events.at(-1).key;
+  };
+  let key=await ask();
+  assert.match(prompts.at(-1),/甲单报价三万元/);
+
+  grant={modeId:'a',revision:2,publish:[]};
+  for(const listener of listeners) listener('a');
+  assert.equal(events.at(-1).type,'retract');
+  assert.equal(engine.read(key),null);
+  key=await ask();
+  assert.doesNotMatch(prompts.at(-1),/甲单报价三万元/);
+
+  grant={modeId:'a',revision:3,publish:[{id:'f',sha256:sha}]};
+  key=await ask();
+  assert.match(prompts.at(-1),/甲单报价三万元/);
+});
+
+test('reference file publication IPC only forwards identifiers to the main-process manager',async()=>{
+  const calls=[];
+  const manager={setRealtimeReplyPublish:(modeId,fileId,enabled)=>{calls.push([modeId,fileId,enabled]);
+    return {success:true,grant:{modeId,revision:1,publish:[]}};}};
+  const handler=ipcHandler('modes:set-reference-file-publish',{
+    require:()=>({ModesManager:{getInstance:()=>manager}}),
+  });
+  assert.deepEqual(await handler({},'a','f',true),{success:true,grant:{modeId:'a',revision:1,publish:[]}});
+  assert.deepEqual(calls,[['a','f',true]]);
+  const failing=ipcHandler('modes:set-reference-file-publish',{
+    require:()=>{throw new Error('boom');},
+  });
+  const failed=await failing({},'a','f',false);
+  assert.equal(failed.success,false);
+  assert.equal(failed.error,'boom');
+});

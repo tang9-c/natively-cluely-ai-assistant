@@ -377,9 +377,45 @@ export function evaluate(rows, evidence) {
       group.median = percentile(delays,.5);
       group.p95 = percentile(delays,.95);
       if (!delays.length || group.prepare95>50) failures.add(name+'/latency');
+      const timings = (evidence?.measurements ?? []).filter(m=>m.mode===mode && m.path===path);
+      const starts = timings.map(m=>m.finalizedAt).filter(finite);
+      const sends = attempts.map(a=>a.sentAt).filter(finite);
+      const start = starts.length ? Math.min(...starts) : null;
+      const end = sends.length ? Math.max(...sends) : null;
+      const span = start !== null && end !== null && end > start ? end - start : 0;
+      group.calls = subset.filter(r=>r.calls===1).length;
+      group.callsPerMinute = span ? group.calls * 60000 / span : (group.calls ? null : 0);
+      group.cost = subset.reduce((sum,r)=>sum+(finite(r.cost) ? r.cost : 0),0);
+      group.tokens = subset.reduce((sum,r)=>sum+(finite(r.tokens) ? r.tokens : 0),0);
+      const memory = subset.map(r=>r.rss).filter(finite);
+      group.rssMax = memory.length ? Math.max(...memory) : 0;
+      group.rssMean = memory.length ? memory.reduce((sum,v)=>sum+v,0) / memory.length : 0;
+      group.cold = subset.filter(r=>r.cold).length;
+      group.warm = subset.length - group.cold;
     }
   }
-  return {pass:!failures.size,failures:[...failures],groups};
+  const starts = (evidence?.measurements ?? []).map(m=>m.finalizedAt).filter(finite);
+  const sends = (evidence?.transports ?? []).map(a=>a.sentAt).filter(finite);
+  const start = starts.length ? Math.min(...starts) : null;
+  const end = sends.length ? Math.max(...sends) : null;
+  const span = start !== null && end !== null && end > start ? end - start : 0;
+  const calls = unique.filter(r=>r.calls===1).length;
+  const memory = unique.map(r=>r.rss).filter(finite);
+  const values = Object.values(groups);
+  const totals = {
+    calls,
+    callsPerMinute: span ? calls * 60000 / span : (calls ? null : 0),
+    cost: unique.reduce((sum,r)=>sum+(finite(r.cost) ? r.cost : 0),0),
+    tokens: unique.reduce((sum,r)=>sum+(finite(r.tokens) ? r.tokens : 0),0),
+    rssMax: memory.length ? Math.max(...memory) : 0,
+    rssMean: memory.length ? memory.reduce((sum,v)=>sum+v,0) / memory.length : 0,
+    cold: unique.filter(r=>r.cold).length,
+    warm: unique.filter(r=>!r.cold).length,
+    missed: values.reduce((sum,g)=>sum+g.missed,0),
+    expired: values.reduce((sum,g)=>sum+g.expired,0),
+    cancelled: values.reduce((sum,g)=>sum+g.cancelled,0),
+  };
+  return {pass:!failures.size,failures:[...failures],groups,totals};
 }
 
 // Historical one-second screen, separate from release evaluation.
@@ -402,4 +438,41 @@ export function baselineAction(original, current) {
       !nonempty(original.model) || !nonempty(original.parameters) || !sourceKeys(original.sources)) return 'unverified';
   return current.sent && ['path','model','parameters','digest'].every(k=>original[k]===current[k]) &&
     sameSources(original.sources,current.sources) ? 'reuse' : 'replay';
+}
+
+// Aggregate historical-original and current arm decisions with paired cost.
+export function baselineSummary(original, current) {
+  const group = side => {
+    const map = new Map();
+    let invalid = 0;
+    for (const row of Array.isArray(side) ? side : []) {
+      if (!row || !nonempty(row.family)) { invalid++; continue; }
+      if (!map.has(row.family)) map.set(row.family, []);
+      map.get(row.family).push(row);
+    }
+    return {map,invalid};
+  };
+  const left = group(original), right = group(current);
+  const actions = {reuse:0,replay:0,skip:0,unverified:left.invalid+right.invalid};
+  const originalTotals = {calls:0,tokens:0,cost:0}, currentTotals = {calls:0,tokens:0,cost:0};
+  const accumulate = (totals,rows) => {
+    for (const row of rows) {
+      if (row.calls===1) totals.calls++;
+      if (finite(row.tokens)) totals.tokens += row.tokens;
+      if (finite(row.cost)) totals.cost += row.cost;
+    }
+  };
+  let paired = 0;
+  for (const family of new Set([...left.map.keys(),...right.map.keys()])) {
+    const a = left.map.get(family) ?? [], b = right.map.get(family) ?? [];
+    if (a.length>1 || b.length>1) { actions.unverified += Math.max(a.length,b.length); continue; }
+    if (a.length!==1 || b.length!==1) { actions.unverified++; continue; }
+    const action = baselineAction(a[0],b[0]);
+    actions[action]++;
+    if (action==='unverified') continue;
+    paired++;
+    accumulate(originalTotals,a);
+    accumulate(currentTotals,b);
+  }
+  return {actions,paired,original:originalTotals,current:currentTotals};
 }

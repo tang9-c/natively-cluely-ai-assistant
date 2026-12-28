@@ -107,6 +107,16 @@ test('bounded recent collection uses real timestamps and first insertion order',
   assert.equal(index.recentBefore(index.get('q'),1)[0].text,'乙的修订');
 });
 
+test('first insertion order travels with the indexed turn object and survives revisions',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  const a={...turn('a','甲'),time:5}, b={...turn('b','乙'),time:5};
+  index.upsert(b);index.upsert(a);
+  index.upsert({id:'b',text:'乙的修订',time:5,revision:2,speaker:'other'});
+  assert.equal(index.get('a').order,1);
+  assert.equal(index.get('b').order,0);
+  assert.equal(index.get('b').text,'乙的修订');
+});
+
 test('long queries keep BM25 order and honor exclusions, revisions and boundaries',()=>{
   const index=new RealtimeReplyRetriever('local');
   for(let i=0;i<40;i++) index.upsert(turn(String(i),i===0?'orchard apple':'apple'));

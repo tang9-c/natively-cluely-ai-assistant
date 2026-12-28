@@ -1,4 +1,4 @@
-export type Turn = { historical?: boolean; rawSegmentIds?: string[]; id: string; revision: number; time: number; finalizedAt?: number; text: string; speaker: 'me' | 'other' | 'unknown' };
+export type Turn = { historical?: boolean; rawSegmentIds?: string[]; order?: number; id: string; revision: number; time: number; finalizedAt?: number; text: string; speaker: 'me' | 'other' | 'unknown' };
 export type Source = Pick<Turn, 'id' | 'revision' | 'text'> & { speaker?: Turn['speaker']; chunkIndex?: number; kind: 'transcript' | 'reference_files' };
 
 export type RealtimeReplyResult = {

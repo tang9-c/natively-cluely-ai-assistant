@@ -912,6 +912,8 @@ export interface ElectronAPI extends OnboardingAPI {
   modesUploadReferenceFile: (modeId: string) => Promise<{ success: boolean; file?: any; cancelled?: boolean; error?: string }>
   // @ipc-channel modes:delete-reference-file
   modesDeleteReferenceFile: (id: string) => Promise<{ success: boolean; error?: string }>
+  // @ipc-channel modes:set-reference-file-publish
+  modesSetReferenceFilePublish: (modeId: string, fileId: string, enabled: boolean) => Promise<{ success: boolean; grant?: { modeId: string; revision: number; publish: Array<{ id: string; sha256: string }> }; error?: string }>
   // @ipc-channel modes:get-note-sections
   modesGetNoteSections: (modeId: string) => Promise<Array<{ id: string; modeId: string; title: string; description: string; sortOrder: number }>>
   // @ipc-channel modes:add-note-section

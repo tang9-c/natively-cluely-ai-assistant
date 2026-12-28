@@ -35,6 +35,15 @@ test('budget removes whole oldest turns and preserves the current utterance and 
   assert.equal(smaller.sent.has('s2'),false);
 });
 
+test('same-time turns keep first-index order regardless of input order',()=>{
+  const a={...turn('a','甲'),time:5,order:0};
+  const b={...turn('b','乙'),time:5,order:1};
+  const q={...turn('q','几点交货？'),time:9};
+  const p=prepareContext({...input,current:q,recent:[],history:[b,a]});
+  const history=Object.values(JSON.parse(p.prompt.split('\n').at(-1)).history);
+  assert.deepEqual(history.map(t=>t.text),['甲','乙']);
+});
+
 test('all selected material chunks are sent together or omitted together when over budget',()=>{
   const texts=['标准版支持离线导出。','更正，标准版不支持离线导出。'];
   const req={...input,current:turn('q','标准版支持离线导出吗？'),history:[],recent:[],

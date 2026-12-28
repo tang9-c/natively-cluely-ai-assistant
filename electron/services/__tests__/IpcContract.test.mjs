@@ -635,3 +635,22 @@ test('meeting audio levels and session output switching are restricted to the ov
   assert.equal(change({ sender }, 7, 'default'), true);
   assert.deepEqual(calls, [[7, 'default']]);
 });
+
+test('reference file publication IPC is wired through main, preload, and renderer types', () => {
+  const ipc = read('electron/ipcHandlers.ts');
+  const preload = read('electron/preload.ts');
+  const types = read('src/types/electron.d.ts');
+  assert.match(
+    ipc,
+    /safeHandle\(\s*['"]modes:set-reference-file-publish['"]\s*,\s*async\s*\(\s*_,\s*modeId:\s*string,\s*fileId:\s*string,\s*enabled:\s*boolean\s*\)\s*=>/,
+  );
+  assert.match(
+    preload,
+    /modesSetReferenceFilePublish:\s*\(\s*modeId:\s*string,\s*fileId:\s*string,\s*enabled:\s*boolean,?\s*\)\s*=>\s*ipcRenderer\.invoke\(\s*['"]modes:set-reference-file-publish['"]\s*,\s*modeId\s*,\s*fileId\s*,\s*enabled\s*\)/,
+  );
+  assert.match(types, /@ipc-channel modes:set-reference-file-publish/);
+  assert.match(
+    types,
+    /modesSetReferenceFilePublish:\s*\(\s*modeId:\s*string,\s*fileId:\s*string,\s*enabled:\s*boolean,?\s*\)\s*=>\s*Promise<\{\s*success:\s*boolean;\s*grant\?:/,
+  );
+});

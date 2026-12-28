@@ -27,7 +27,7 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   for (const turn of [...input.history,...input.recent.slice(-6)]) {
     if (turn.id !== current.id && (turns.get(turn.id)?.revision ?? -1) < turn.revision) turns.set(turn.id,turn);
   }
-  const ordered = [...turns.values()].sort((a,b)=>a.time-b.time);
+  const ordered = [...turns.values()].sort((a,b)=>a.time-b.time || (a.order ?? 0)-(b.order ?? 0));
   const sent = new Map<string,Source>();
   const history: Record<string, {speaker: string; text: string; revision: number}> = {};
   for (const turn of ordered) {

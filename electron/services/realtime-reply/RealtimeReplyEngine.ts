@@ -331,6 +331,7 @@ export class RealtimeReplyEngine {
   private show(): void {
     const c = this.candidate;
     if (!c || c.visible || this.speaking) return;
+    if (c.card.version !== this.version) return;
     if (this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) return this.trace?.finish('access_changed');
     if (this.now() >= c.card.expiresAt) return this.trace?.finish('expired');
     c.visible = true;

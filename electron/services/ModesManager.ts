@@ -53,6 +53,12 @@ export interface ModeReferenceFile {
 
 export type ModeReferenceFileSummary = Omit<ModeReferenceFile, 'content'>;
 
+export interface RealtimeReplyGrant {
+    modeId: string;
+    revision: number;
+    publish: { id: string; sha256: string }[];
+}
+
 export interface ModeNoteSection {
     id: string;
     modeId: string;
@@ -216,6 +222,25 @@ function rowToFile(row: any): ModeReferenceFile {
         content: row.content ?? '',
         createdAt: row.created_at,
     };
+}
+
+function realtimeReplyGrantKey(modeId: string): string {
+    return `realtime_reply_grant:${modeId}`;
+}
+
+function isValidRealtimeReplyGrant(grant: unknown): grant is RealtimeReplyGrant {
+    if (!grant || typeof grant !== 'object') return false;
+    const g = grant as RealtimeReplyGrant;
+    if (typeof g.modeId !== 'string' || !g.modeId) return false;
+    if (!Number.isSafeInteger(g.revision) || g.revision < 1) return false;
+    if (!Array.isArray(g.publish)) return false;
+    const ids = new Set<string>();
+    for (const item of g.publish) {
+        if (!item || typeof item.id !== 'string' || !item.id || typeof item.sha256 !== 'string') return false;
+        if (ids.has(item.id)) return false;
+        ids.add(item.id);
+    }
+    return true;
 }
 
 function rowToFileSummary(row: any): ModeReferenceFileSummary {
@@ -411,7 +436,9 @@ export class ModesManager {
     }
 
     public deleteMode(id: string) {
-        const result = ModesManager.getDatabase().deleteMode(id);
+        const db = ModesManager.getDatabase();
+        const result = db.deleteMode(id);
+        db.deleteAppState?.(realtimeReplyGrantKey(id));
         this.contextChanged(id);
         return result;
     }
@@ -506,9 +533,71 @@ export class ModesManager {
     }
 
     public deleteReferenceFile(id: string) {
-        const result = ModesManager.getDatabase().deleteReferenceFile(id);
+        const db = ModesManager.getDatabase();
+        const ownerModes = db.getModes()
+            .map((mode: any) => mode.id)
+            .filter((modeId: string) => db.getReferenceFiles(modeId).some((file: any) => file.id === id));
+        const result = db.deleteReferenceFile(id);
+        for (const modeId of ownerModes) {
+            const current = this.getRealtimeReplyGrant(modeId);
+            if (!current?.publish.some(item => item.id === id)) continue;
+            const grant: RealtimeReplyGrant = {
+                modeId,
+                revision: current.revision + 1,
+                publish: current.publish.filter(item => item.id !== id),
+            };
+            db.setAppState(realtimeReplyGrantKey(modeId), JSON.stringify(grant));
+        }
         this.contextChanged();
         return result;
+    }
+
+    public getRealtimeReplyGrant(modeId: string): RealtimeReplyGrant | undefined {
+        if (typeof modeId !== 'string' || !modeId) return undefined;
+        const raw = ModesManager.getDatabase().getAppState?.(realtimeReplyGrantKey(modeId));
+        if (typeof raw !== 'string') return undefined;
+        try {
+            const grant: unknown = JSON.parse(raw);
+            return isValidRealtimeReplyGrant(grant) && grant.modeId === modeId ? grant : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    public setRealtimeReplyPublish(
+        modeId: string,
+        fileId: string,
+        enabled: boolean,
+    ): { success: boolean; grant?: RealtimeReplyGrant; error?: string } {
+        if (typeof modeId !== 'string' || !modeId || typeof fileId !== 'string' || !fileId ||
+            typeof enabled !== 'boolean') {
+            return { success: false, error: 'Invalid reference file publication request.' };
+        }
+        const db = ModesManager.getDatabase();
+        if (!db.getModes().some((mode: any) => mode.id === modeId)) {
+            return { success: false, error: 'Mode not found.' };
+        }
+        const file = db.getReferenceFiles(modeId).map(rowToFile).find((row: ModeReferenceFile) => row.id === fileId);
+        if (!file) {
+            return { success: false, error: 'Reference file not found.' };
+        }
+        const current = this.getRealtimeReplyGrant(modeId);
+        const publish = current?.publish ?? [];
+        const existing = publish.find(item => item.id === fileId);
+        const sha256 = crypto.createHash('sha256').update(file.content ?? '').digest('hex');
+        if ((enabled && existing?.sha256 === sha256) || (!enabled && !existing)) {
+            return { success: true, grant: current };
+        }
+        const nextPublish = publish.filter(item => item.id !== fileId);
+        if (enabled) nextPublish.push({ id: fileId, sha256 });
+        const grant: RealtimeReplyGrant = {
+            modeId,
+            revision: (current?.revision ?? 0) + 1,
+            publish: nextPublish,
+        };
+        db.setAppState(realtimeReplyGrantKey(modeId), JSON.stringify(grant));
+        this.contextChanged(modeId);
+        return { success: true, grant };
     }
 
     // ── Note Sections ─────────────────────────────────────────────

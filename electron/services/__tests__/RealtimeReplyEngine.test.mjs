@@ -460,6 +460,18 @@ test('recheck reference file version between notification and read',async t=>{
   engine.stop();
 });
 
+test('a stale candidate is never shown after its version changed while waiting',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('还有空位吗？'));await tick(350);
+  engine.onSelfSpeaking(true);
+  requests[0].resolve(answer);await tick(0);
+  assert.deepEqual(events,[]);
+  engine.version++;
+  engine.onSelfSpeaking(false);
+  assert.deepEqual(events,[]);
+});
+
 test('self-answer cancels the pending question but a new question still waits 350 ms',async t=>{
   const {engine,requests,tick}=fixture(t);
   engine.onFinal(turn('几号发货？'));await tick(349);

@@ -91,6 +91,7 @@ export class RealtimeReplyRetriever {
   upsert(turn: Turn): void {
     if ((this.get(turn.id)?.revision ?? -1) >= turn.revision) return;
     const order = this.entries.get(turn.id)?.order ?? this.nextOrder++;
+    turn.order = order;
     const tokens = tokenizeForLexicalSearch(turn.text);
     const terms = new Map<string, number>();
     for (const token of tokens) terms.set(token, (terms.get(token) ?? 0) + 1);

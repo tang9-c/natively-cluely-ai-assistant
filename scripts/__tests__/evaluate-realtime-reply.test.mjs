@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {evaluate as score, interval, registrationDigest} from '../evaluate-realtime-reply.mjs';
+import {baselineSummary, evaluate as score, interval, registrationDigest} from '../evaluate-realtime-reply.mjs';
 
 const rows=[];
 for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid','bm25'])
@@ -463,4 +463,68 @@ test('every sent source needs authorization and version evidence even when unref
   const missing=evidence(rows);
   missing.verifiedSources=missing.verifiedSources.filter(item=>item.triggerId!==missing.transports[silent].triggerId);
   assert.ok(score(rows,missing).failures.includes('source evidence'));
+});
+
+test('reports call rate, cost, tokens, memory, retrieval temperature and end-to-end delay',()=>{
+  const report=evaluate(rows);
+  const group=report.groups['sales/hybrid'];
+  assert.equal(group.calls,200);
+  assert.ok(Math.abs(group.cost-2)<1e-9);
+  assert.equal(group.tokens,160000);
+  assert.equal(group.rssMax,200);
+  assert.equal(group.rssMean,200);
+  assert.equal(group.cold,5);
+  assert.equal(group.warm,195);
+  assert.equal(group.missed,0);
+  assert.equal(group.expired,0);
+  assert.equal(group.cancelled,0);
+  assert.equal(group.median,1000);
+  assert.equal(group.p95,1000);
+  // 200 calls over the 358ms between the first finalization and the last send.
+  assert.ok(Math.abs(group.callsPerMinute-200*60000/358)<1e-9);
+  assert.equal(report.totals.calls,1600);
+  assert.ok(Math.abs(report.totals.cost-16)<1e-9);
+  assert.equal(report.totals.tokens,1280000);
+  assert.equal(report.totals.rssMax,200);
+  assert.equal(report.totals.rssMean,200);
+  assert.equal(report.totals.cold,40);
+  assert.equal(report.totals.warm,1560);
+  assert.equal(report.totals.missed,0);
+  assert.equal(report.totals.expired,0);
+  assert.equal(report.totals.cancelled,0);
+  assert.ok(Math.abs(report.totals.callsPerMinute-1600*60000/358)<1e-9);
+});
+
+test('call rate needs an observed window and stays zero when no call was made',()=>{
+  const quiet=rows.filter(r=>r.goal==='silent').map(r=>({...r,calls:0,tokens:0,cost:0}));
+  assert.equal(evaluate(quiet).groups['sales/hybrid'].calls,0);
+  assert.equal(evaluate(quiet).groups['sales/hybrid'].callsPerMinute,0);
+  const inputs=evidence(rows);
+  for(const attempt of inputs.transports) attempt.sentAt=undefined;
+  assert.equal(score(rows,inputs).groups['sales/hybrid'].callsPerMinute,null);
+});
+
+test('baseline summary counts reuse, replay, skip and unverified pairs with cost comparison',()=>{
+  const base={family:'a',sent:true,path:'bm25',digest:'a'.repeat(64),model:'m',parameters:'p',
+    sources:[{id:'1',kind:'transcript',revision:1}],calls:1,tokens:100,cost:0.2};
+  const original=[base,{...base,family:'b',sent:false,calls:0,tokens:0,cost:0}];
+  const current=[
+    {...structuredClone(base),family:'a',cost:0.3,tokens:150},
+    {...structuredClone(base),family:'b',cost:0.4,tokens:200},
+    {...structuredClone(base),family:'c',cost:0.1,tokens:50},
+  ];
+  const result=baselineSummary(original,current);
+  assert.deepEqual(result.actions,{reuse:1,replay:0,skip:1,unverified:1});
+  assert.equal(result.paired,2);
+  assert.deepEqual(result.original,{calls:1,tokens:100,cost:0.2});
+  assert.deepEqual(result.current,{calls:2,tokens:350,cost:0.7});
+  const changed=[{...structuredClone(base),path:'hybrid',calls:1,tokens:120,cost:0.25}];
+  const replayed=baselineSummary([base],changed);
+  assert.deepEqual(replayed.actions,{reuse:0,replay:1,skip:0,unverified:0});
+  assert.deepEqual(replayed.current,{calls:1,tokens:120,cost:0.25});
+  const duplicated=baselineSummary([base,base],[structuredClone(base)]);
+  assert.equal(duplicated.actions.unverified,2);
+  assert.equal(duplicated.paired,0);
+  assert.deepEqual(duplicated.original,{calls:0,tokens:0,cost:0});
+  assert.equal(baselineSummary([base],undefined).actions.unverified,1);
 });
