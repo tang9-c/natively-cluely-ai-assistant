@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.7.36]
+
+### Fixed
+
+- Honor a meeting's do-not-save setting through a reset or mid-meeting settings change, including in the live search index.
+- Keep the latest transcript corrections when speech fragments are merged or older turns are compacted in a long meeting.
+- Cancel queued screenshot analysis when screenshot access is revoked, and stop pending automatic suggestions when a meeting ends.
+- Keep local vector searches scoped to the current meeting and fall back to existing vector data when the index is incomplete.
+
 ## [2.7.35] - 2026-12-24
 
 ### Added
