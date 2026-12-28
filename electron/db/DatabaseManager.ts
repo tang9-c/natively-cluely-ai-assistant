@@ -1686,7 +1686,40 @@ export class DatabaseManager {
                 this.db!.pragma('user_version = 39');
             })();
         }
+        this.migrateReferenceContentVersions();
         console.log('[DatabaseManager] Migrations completed.');
+    }
+
+    private migrateReferenceContentVersions(): void {
+        const db = this.db;
+        if (!db) return;
+        const version = Number(db.pragma('user_version', { simple: true }));
+        if (version >= 41) return;
+        db.transaction(() => {
+            if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'mode_reference_files'").get()) {
+                if (version < 40) {
+                    db.exec(`
+                        ALTER TABLE mode_reference_files ADD COLUMN content_version TEXT NOT NULL DEFAULT '';
+                        CREATE INDEX idx_mode_reference_file_versions
+                            ON mode_reference_files(mode_id, id, content_version);
+                    `);
+                }
+                // Abort the outer content write if the nested version write is ignored.
+                const stampContent = `
+                    UPDATE mode_reference_files SET content_version = lower(hex(randomblob(16))) WHERE id = NEW.id;
+                    SELECT RAISE(ABORT, 'Reference file version write failed') WHERE changes() <> 1;
+                `;
+                db.exec(`
+                    DROP TRIGGER IF EXISTS mode_reference_file_version_insert;
+                    DROP TRIGGER IF EXISTS mode_reference_file_version_update;
+                    CREATE TRIGGER mode_reference_file_version_insert AFTER INSERT ON mode_reference_files
+                    BEGIN ${stampContent} END;
+                    CREATE TRIGGER mode_reference_file_version_update AFTER UPDATE OF id, mode_id, content ON mode_reference_files
+                    BEGIN ${stampContent} END;
+                `);
+            }
+            db.pragma('user_version = 41');
+        })();
     }
 
     public migrateMeetingEdits(): void {
@@ -2853,19 +2886,23 @@ export class DatabaseManager {
         }
     }
 
-    public getReferenceFiles(modeId: string, excludedSubtypes: readonly string[] = []): any[] {
-        if (!this.db) return [];
+    public getReferenceFiles(
+        modeId: string, excludedSubtypes: readonly string[] = [], ids?: readonly string[], versionsOnly = false,
+    ): any[] {
+        if (!this.db || ids?.length === 0) return [];
         try {
             // Keep unclassified legacy files. A failed metadata lookup must not fall back to all files.
             const filter = excludedSubtypes.length ? `AND NOT EXISTS (
                 SELECT 1 FROM mode_reference_file_metadata m
                 WHERE m.reference_file_id = f.id AND m.doc_subtype IN (${excludedSubtypes.map(() => '?').join(', ')})
             )` : '';
+            const byIds = ids ? `AND f.id IN (${ids.map(() => '?').join(', ')})` : '';
             return this.db.prepare(`
-                SELECT f.* FROM mode_reference_files f
-                WHERE f.mode_id = ? ${filter}
-                ORDER BY f.created_at ASC
-            `).all(modeId, ...excludedSubtypes);
+                SELECT ${versionsOnly ? 'f.id, f.content_version' : 'f.*'} FROM mode_reference_files f
+                ${versionsOnly ? 'INDEXED BY idx_mode_reference_file_versions' : ''}
+                WHERE f.mode_id = ? ${filter} ${byIds}
+                ${versionsOnly ? '' : 'ORDER BY f.created_at ASC'}
+            `).all(modeId, ...excludedSubtypes, ...(ids ?? []));
         } catch (e) {
             console.error('[DatabaseManager] getReferenceFiles failed:', redactForLog([e]));
             return [];
@@ -3068,25 +3105,30 @@ export class DatabaseManager {
     // System KV Store (app_state)
     // ============================================
 
-    public getAppState(key: string): string | null {
-        if (!this.db) return null;
+    public getAppState(key: string, strict = false): string | null {
+        if (!this.db) {
+            if (strict) throw new Error('Database not initialized');
+            return null;
+        }
         try {
             const stmt = this.db.prepare('SELECT value FROM app_state WHERE key = ?');
             const row = stmt.get(key) as { value: string } | undefined;
             return row ? row.value : null;
         } catch (error) {
+            if (strict) throw error;
             console.error(`[DatabaseManager] Failed to get app_state for key: ${key}`, error);
             return null;
         }
     }
 
-    public setAppState(key: string, value: string): void {
-        if (!this.db) return;
+    public setAppState(key: string, value: string): boolean {
+        if (!this.db) return false;
         try {
             const stmt = this.db.prepare('INSERT OR REPLACE INTO app_state (key, value) VALUES (?, ?)');
-            stmt.run(key, value);
+            return stmt.run(key, value).changes === 1;
         } catch (error) {
             console.error(`[DatabaseManager] Failed to set app_state for key: ${key}`, error);
+            return false;
         }
     }
 

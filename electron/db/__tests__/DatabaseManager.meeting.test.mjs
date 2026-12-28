@@ -290,7 +290,7 @@ describe('DatabaseManager — vector migrations', () => {
     }
     assert.deepEqual(db.prepare('SELECT embedding FROM chunks').get().embedding, chunk);
     assert.deepEqual(db.prepare('SELECT embedding FROM chunk_summaries').get().embedding, summary);
-    assert.equal(db.pragma('user_version', { simple: true }), 39);
+    assert.equal(db.pragma('user_version', { simple: true }), 41);
   });
 });
 
@@ -309,7 +309,7 @@ describe('DatabaseManager — speaker identity correction migration', () => {
 
       const columns = db.prepare('PRAGMA table_info(transcripts)').all().map(row => row.name);
       assert.ok(columns.includes('speaker_identity_correction_json'));
-      assert.equal(db.pragma('user_version', { simple: true }), 39);
+      assert.equal(db.pragma('user_version', { simple: true }), 41);
     });
   }
 });

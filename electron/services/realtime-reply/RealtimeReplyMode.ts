@@ -1,141 +1,141 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, watchFile, unwatchFile } from 'node:fs';
-import type { ModesManager } from '../ModesManager';
-import { MaterialRagRetriever } from '../knowledge/MaterialRagRetriever';
+import type { ModesManager, RealtimeReplyGrant } from '../ModesManager';
+import { MaterialRagRetriever, type MaterialRagSource } from '../knowledge/MaterialRagRetriever';
 import { chunkReferenceText } from '../knowledge/ReferenceTextChunker';
 import type { Source } from './RealtimeReplyPolicy';
 
-// Main-process isolation fixture only. Neither renderer metadata nor document text can grant publication.
-type Grant = {
-  modeId: string;
-  revision: number;
-  role?: string;
-  goal?: string;
-  terms?: string[];
-  thirdParties?: string[];
-  publish?: {id: string; sha256: string}[];
-};
-
-function isolated(): boolean {
-  return process.env.CUEUP_R2_ISOLATED === '1' && process.env.ELECTRON_E2E === '1' &&
-      process.env.ELECTRON_E2E_SKIP_AUDIO_START === '1';
-}
-
-function grantFile(): string | undefined {
-  return isolated() ? process.env.CUEUP_R2_GRANTS_FILE : undefined;
-}
-
-function validGrant(g: unknown): g is Grant {
-  if (!g || typeof g !== 'object') return false;
-  const grant = g as Grant;
-  if (typeof grant.modeId !== 'string' || !grant.modeId ||
-      !Number.isSafeInteger(grant.revision) || grant.revision < 1 ||
-      [grant.role, grant.goal].some(x => x !== undefined && typeof x !== 'string') ||
-      [grant.terms, grant.thirdParties].some(a => a !== undefined &&
-        (!Array.isArray(a) || a.some(x => typeof x !== 'string' || !x.trim()))) ||
-      (grant.publish !== undefined && (!Array.isArray(grant.publish) ||
-        grant.publish.some(p => !p || typeof p.id !== 'string' || !p.id || typeof p.sha256 !== 'string')))) {
-    return false;
-  }
-  return !grant.publish || new Set(grant.publish.map(p => p.id)).size === grant.publish.length;
-}
-
-function readGrant(modeId: string): Grant | undefined {
-  const file = grantFile();
-  if (!file) return;
-  try {
-    const grants: unknown = JSON.parse(readFileSync(file, 'utf8'));
-    if (!Array.isArray(grants)) return;
-    const matches = grants.filter(g => validGrant(g) && g.modeId === modeId);
-    if (matches.length !== 1) return;
-    return matches[0];
-  } catch { return; }
-}
-
 export function replyMode(modeId: string, template: string, modes: ModesManager, canRead: () => boolean) {
-  const isolatedMode = isolated();
-  // Main-process isolation fixture only. Production grants are read fresh on every use.
-  const snapshot = isolatedMode ? readGrant(modeId) : undefined;
-  const current = () => isolatedMode
-    ? JSON.stringify(readGrant(modeId)) === JSON.stringify(snapshot)
-    : true;
-  const activeGrant = (): Grant | undefined => {
-    if (isolatedMode) return current() ? snapshot : undefined;
-    try {
-      const g = modes.getRealtimeReplyGrant?.(modeId);
-      return validGrant(g) && g.modeId === modeId ? g : undefined;
-    } catch { return undefined; }
+  const activeGrant = () => {
+    const grant = modeId ? modes.getRealtimeReplyGrant(modeId) : undefined;
+    return grant?.modeId === modeId ? grant : undefined;
   };
-  // Derived local index keyed by the grant's file version; every use still rechecks the active grant and file hash.
-  const chunksByFile = new Map<string, {sha256: string; chunks: readonly string[]}>();
   const retriever = new MaterialRagRetriever(null);
-  const chunksFor = (file: {id: string; content: string}, sha256: string) => {
-    const cached = chunksByFile.get(file.id);
-    if (cached?.sha256 === sha256) return cached.chunks;
-    const chunks = chunkReferenceText(file.content);
-    chunksByFile.set(file.id, {sha256, chunks});
-    return chunks;
-  };
+  let preparing: AbortController | undefined;
+  let ready = new Map<string, {sha256: string; contentVersion: string; source: MaterialRagSource}>();
+
+  function activeMode() {
+    const mode = modes.getActiveMode();
+    return mode?.id === modeId && mode.templateType === template ? mode : undefined;
+  }
+
+  function fingerprints(grant: RealtimeReplyGrant): Map<string, string> {
+    return new Map(grant.publish.map(({id, sha256}) => [id, sha256]));
+  }
+
   function valid(sources: Iterable<Source> = []) {
     try {
-      const refs = [...sources].filter(s => s.kind === 'reference_files');
-      if (!refs.length) {
-        const active = modes.getActiveMode();
-        return active?.id === modeId && active.templateType === template && current();
-      }
+      const mode = activeMode();
+      if (!mode) return false;
+      const refs = [...sources].filter(source => source.kind === 'reference_files');
+      if (!refs.length) return true;
       const grant = activeGrant();
-      if (!grant) return false;
-      const ids = new Set(files(grant).map(({file}) => file.id));
-      return refs.every(s => s.revision === grant.revision && ids.has(s.id));
+      if (!grant || !canRead()) return false;
+      const permissions = fingerprints(grant);
+      const checked = new Map<string, string>();
+      for (const ref of refs) {
+        const sha256 = permissions.get(ref.id);
+        // A change to another file may advance the grant revision without changing this file.
+        if (!sha256 || ref.fingerprint !== sha256 || typeof ref.contentVersion !== 'string' ||
+            !Number.isSafeInteger(ref.revision) || ref.revision < 1 || ref.revision > grant.revision) return false;
+        const previous = checked.get(ref.id);
+        if (previous !== undefined && previous !== ref.contentVersion) return false;
+        checked.set(ref.id, ref.contentVersion);
+      }
+      const versions = modes.getContextReferenceFileVersions(mode, [...checked.keys()]);
+      return versions.length === checked.size && versions.every(row =>
+        typeof row.contentVersion === 'string' && row.contentVersion === checked.get(row.id));
     } catch { return false; }
   }
-  function files(grant = activeGrant()) {
-    const publish = grant?.publish ?? [];
-    if (!grant || !publish.length || !canRead() || !current()) return [];
-    const mode = modes.getActiveMode();
-    if (!mode || mode.id !== modeId || mode.templateType !== template) return [];
-    return modes.getContextReferenceFiles(mode).flatMap(file => {
-      const permission = publish.find(p => p.id === file.id);
-      if (file.modeId !== modeId || !permission) return [];
-      const sha256 = createHash('sha256').update(file.content).digest('hex');
-      return sha256 === permission.sha256 ? [{file, sha256}] : [];
-    });
-  }
-  return {
-    modeId: snapshot ? JSON.stringify({template,role:snapshot.role,goal:snapshot.goal,terms:snapshot.terms}) : template,
-    thirdParties: () => activeGrant()?.thirdParties ?? [],
-    valid,
-    permitted: (source: Source) => valid([source]),
-    watch(invalidate: () => void, refreshGrant = invalidate) {
-      const off = modes.onContextChanged?.(id => { if (!id || id === modeId) invalidate(); });
-      const file = grantFile();
-      // A missing grant may be created later. Ignore stat notifications for the same snapshot.
-      let active = true;
-      const changed = () => { if (active && !current()) refreshGrant(); };
-      if (file) {
-        watchFile(file, {persistent:false,interval:100}, changed);
-        // The first stat may already include an edit made since readGrant().
-        queueMicrotask(changed);
+
+  async function prepareMaterials(): Promise<void> {
+    preparing?.abort();
+    const task = preparing = new AbortController();
+    // Leave startup and mode-switch callbacks before reading or indexing documents.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    if (task.signal.aborted) return;
+    try {
+      const grant = activeGrant();
+      const mode = grant && canRead() ? activeMode() : undefined;
+      if (!grant?.publish.length || !mode) {
+        ready.clear();
+        return;
       }
+      const permissions = fingerprints(grant);
+      const sources: typeof ready = new Map();
+      for (const file of modes.getContextReferenceFiles(mode, [...permissions.keys()])) {
+        const {contentVersion} = file;
+        const sha256 = permissions.get(file.id);
+        if (file.modeId !== modeId || !sha256 || typeof contentVersion !== 'string') continue;
+        const cached = ready.get(file.id);
+        if (cached?.sha256 === sha256 && cached.contentVersion === contentVersion) {
+          sources.set(file.id, cached);
+          continue;
+        }
+        // Bind the authorized content hash to this exact SQLite row version.
+        if (createHash('sha256').update(file.content).digest('hex') !== sha256) continue;
+        const chunks = chunkReferenceText(file.content);
+        await retriever.prepareLexicalChunks(chunks, task.signal);
+        if (task.signal.aborted) return;
+        sources.set(file.id, {sha256, contentVersion, source: {
+          id: file.id, title: file.fileName, text: file.content, chunks, modeId, scope: 'mode',
+        }});
+      }
+      ready = sources;
+    } catch {
+      if (!task.signal.aborted) ready.clear();
+    }
+  }
+
+  return {
+    modeId: template,
+    valid,
+    prepareMaterials,
+    watch(invalidate: (recheck?: true) => void, switchMode = () => invalidate()) {
+      const off = modes.onContextChanged?.(id => {
+        if (id && id !== modeId) return;
+        const active = modes.getActiveMode();
+        if ((active?.id ?? '') !== modeId || (active?.templateType ?? 'general') !== template) {
+          switchMode();
+          return;
+        }
+        if (!active) return;
+        invalidate(true);
+        void prepareMaterials();
+      });
+      void prepareMaterials();
       return () => {
-        active = false;
+        preparing?.abort();
+        ready.clear();
         off?.();
-        if (file) unwatchFile(file, changed);
       };
     },
     materials: async (query: string, signal: AbortSignal): Promise<Source[]> => {
+      if (!ready.size || signal.aborted || !canRead()) return [];
       const grant = activeGrant();
-      if (!grant || signal.aborted) return [];
-      const sources = files(grant).map(({file: f, sha256}) => ({id:f.id,title:f.fileName,text:f.content,
-        chunks:chunksFor(f, sha256),modeId,scope:'mode' as const}));
+      if (!grant || !activeMode()) return [];
+      const permissions = fingerprints(grant);
+      const snapshot = ready;
+      const sources = [...snapshot.values()].flatMap(({sha256, source}) =>
+        permissions.get(source.id) === sha256 ? [source] : []);
       if (!sources.length) return [];
       // No embedding pipeline: lexical retrieval cannot fall back to cloud embeddings.
       const {chunks} = await retriever.retrieve({
         query, sources, signal, filters:{modeId,scopes:['mode']}, format:'none', tokenBudget:2000,
       });
-      if (!chunks.length || signal.aborted) return [];
-      return chunks.map(({sourceId, chunkIndex, text}) =>
-        ({kind:'reference_files',id:sourceId,revision:grant.revision,chunkIndex,text}));
+      if (!chunks.length || signal.aborted || !canRead()) return [];
+      const currentGrant = activeGrant();
+      const mode = currentGrant && activeMode();
+      if (!currentGrant || !mode) return [];
+      const currentPermissions = fingerprints(currentGrant);
+      // The retrieval snapshot only selects chunks. The actual send validates
+      // their contents against the current grant and the stored file.
+      return chunks.flatMap(({sourceId, chunkIndex, text}) => {
+        const cached = snapshot.get(sourceId);
+        return cached && currentPermissions.get(sourceId) === cached.sha256
+          ? [{kind:'reference_files',id:sourceId,revision:currentGrant.revision,chunkIndex,text,
+              fingerprint:cached.sha256,contentVersion:cached.contentVersion}]
+          : [];
+      });
     },
   };
 }

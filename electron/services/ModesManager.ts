@@ -267,6 +267,7 @@ export class ModesManager {
     private static instance: ModesManager;
     private static databaseOverride: DatabaseManager | null = null;
     private readonly modeContextRetriever = new ModeContextRetriever();
+    private readonly unconfirmedRevocations = new Map<string, Set<string>>();
 
     private constructor() {}
 
@@ -399,7 +400,7 @@ export class ModesManager {
     }
 
     private contextChanged(modeId?: string): void {
-        for (const notify of this.contextListeners) notify(modeId);
+        for (const notify of [...this.contextListeners]) notify(modeId);
     }
 
     public updateMode(id: string, updates: { name?: string; templateType?: ModeTemplateType; customContext?: string; intentKeywords?: IntentKeywordConfig[] }): void {
@@ -439,6 +440,7 @@ export class ModesManager {
         const db = ModesManager.getDatabase();
         const result = db.deleteMode(id);
         db.deleteAppState?.(realtimeReplyGrantKey(id));
+        this.unconfirmedRevocations.delete(id);
         this.contextChanged(id);
         return result;
     }
@@ -466,9 +468,19 @@ export class ModesManager {
 
     // ── Reference Files ───────────────────────────────────────────
 
-    public getContextReferenceFiles(mode: Mode): ModeReferenceFile[] {
-        if (mode.templateType !== 'recruiting') return this.getReferenceFiles(mode.id);
-        return ModesManager.getDatabase().getReferenceFiles(mode.id, RECRUITER_EXCLUDED_DOC_SUBTYPES).map(rowToFile);
+    public getContextReferenceFiles(mode: Mode, ids?: readonly string[]): (ModeReferenceFile & { contentVersion?: string })[] {
+        if (!ids && mode.templateType !== 'recruiting') return this.getReferenceFiles(mode.id);
+        const excluded = mode.templateType === 'recruiting' ? RECRUITER_EXCLUDED_DOC_SUBTYPES : [];
+        return ModesManager.getDatabase().getReferenceFiles(mode.id, excluded, ids).map(row => ({
+            ...rowToFile(row), contentVersion: row.content_version,
+        }));
+    }
+
+    public getContextReferenceFileVersions(mode: Mode, ids: readonly string[]): { id: string; contentVersion: string }[] {
+        const excluded = mode.templateType === 'recruiting' ? RECRUITER_EXCLUDED_DOC_SUBTYPES : [];
+        return ModesManager.getDatabase().getReferenceFiles(mode.id, excluded, ids, true).map(row => ({
+            id: row.id, contentVersion: row.content_version,
+        }));
     }
 
     public getReferenceFiles(modeId: string): ModeReferenceFile[] {
@@ -536,7 +548,7 @@ export class ModesManager {
         const db = ModesManager.getDatabase();
         const ownerModes = db.getModes()
             .map((mode: any) => mode.id)
-            .filter((modeId: string) => db.getReferenceFiles(modeId).some((file: any) => file.id === id));
+            .filter((modeId: string) => db.getReferenceFiles(modeId, [], [id]).some((file: any) => file.id === id));
         const result = db.deleteReferenceFile(id);
         for (const modeId of ownerModes) {
             const current = this.getRealtimeReplyGrant(modeId);
@@ -552,13 +564,23 @@ export class ModesManager {
         return result;
     }
 
-    public getRealtimeReplyGrant(modeId: string): RealtimeReplyGrant | undefined {
-        if (typeof modeId !== 'string' || !modeId) return undefined;
-        const raw = ModesManager.getDatabase().getAppState?.(realtimeReplyGrantKey(modeId));
+    private readRealtimeReplyGrant(modeId: string): RealtimeReplyGrant | undefined {
+        const raw = ModesManager.getDatabase().getAppState(realtimeReplyGrantKey(modeId), true);
         if (typeof raw !== 'string') return undefined;
         try {
             const grant: unknown = JSON.parse(raw);
             return isValidRealtimeReplyGrant(grant) && grant.modeId === modeId ? grant : undefined;
+        } catch {
+            return undefined;
+        }
+    }
+
+    public getRealtimeReplyGrant(modeId: string): RealtimeReplyGrant | undefined {
+        if (typeof modeId !== 'string' || !modeId) return undefined;
+        try {
+            const grant = this.readRealtimeReplyGrant(modeId);
+            const blocked = this.unconfirmedRevocations.get(modeId);
+            return grant && blocked ? {...grant, publish: grant.publish.filter(file => !blocked.has(file.id))} : grant;
         } catch {
             return undefined;
         }
@@ -573,31 +595,46 @@ export class ModesManager {
             typeof enabled !== 'boolean') {
             return { success: false, error: 'Invalid reference file publication request.' };
         }
-        const db = ModesManager.getDatabase();
-        if (!db.getModes().some((mode: any) => mode.id === modeId)) {
-            return { success: false, error: 'Mode not found.' };
+        const blocked = this.unconfirmedRevocations.get(modeId) ?? new Set<string>();
+        if (!enabled) {
+            // Block transport before touching storage. A failed write must leave the old grant unusable.
+            blocked.add(fileId);
+            this.unconfirmedRevocations.set(modeId, blocked);
         }
-        const file = db.getReferenceFiles(modeId).map(rowToFile).find((row: ModeReferenceFile) => row.id === fileId);
-        if (!file) {
-            return { success: false, error: 'Reference file not found.' };
+        let written = false;
+        let revoking = !enabled;
+        try {
+            const db = ModesManager.getDatabase();
+            if (enabled && !db.getModes().some((mode: any) => mode.id === modeId)) {
+                return { success: false, error: 'Mode not found.' };
+            }
+            const file = enabled
+                ? db.getReferenceFiles(modeId, [], [fileId]).map(rowToFile).find((row: ModeReferenceFile) => row.id === fileId)
+                : undefined;
+            if (enabled && !file) return { success: false, error: 'Reference file not found.' };
+            const current = this.readRealtimeReplyGrant(modeId);
+            const publish = current?.publish ?? [];
+            const existing = publish.find(item => item.id === fileId);
+            const sha256 = file && enabled ? crypto.createHash('sha256').update(file.content).digest('hex') : undefined;
+            if ((enabled && existing?.sha256 === sha256 && !blocked.size) ||
+                (!enabled && !publish.some(item => blocked.has(item.id)))) {
+                revoking = false;
+                blocked.delete(fileId);
+                if (!blocked.size) this.unconfirmedRevocations.delete(modeId);
+                return { success: true, grant: current };
+            }
+            const nextPublish = publish.filter(item => item.id !== fileId && !blocked.has(item.id));
+            if (sha256) nextPublish.push({id: fileId, sha256});
+            const grant = {modeId, revision: (current?.revision ?? 0) + 1, publish: nextPublish};
+            written = db.setAppState(realtimeReplyGrantKey(modeId), JSON.stringify(grant));
+            if (!written) return {success: false, error: 'Could not save reference file permissions.'};
+            this.unconfirmedRevocations.delete(modeId);
+            return { success: true, grant };
+        } catch {
+            return {success: false, error: 'Could not read reference file permissions.'};
+        } finally {
+            if (revoking || written) this.contextChanged(modeId);
         }
-        const current = this.getRealtimeReplyGrant(modeId);
-        const publish = current?.publish ?? [];
-        const existing = publish.find(item => item.id === fileId);
-        const sha256 = crypto.createHash('sha256').update(file.content ?? '').digest('hex');
-        if ((enabled && existing?.sha256 === sha256) || (!enabled && !existing)) {
-            return { success: true, grant: current };
-        }
-        const nextPublish = publish.filter(item => item.id !== fileId);
-        if (enabled) nextPublish.push({ id: fileId, sha256 });
-        const grant: RealtimeReplyGrant = {
-            modeId,
-            revision: (current?.revision ?? 0) + 1,
-            publish: nextPublish,
-        };
-        db.setAppState(realtimeReplyGrantKey(modeId), JSON.stringify(grant));
-        this.contextChanged(modeId);
-        return { success: true, grant };
     }
 
     // ── Note Sections ─────────────────────────────────────────────

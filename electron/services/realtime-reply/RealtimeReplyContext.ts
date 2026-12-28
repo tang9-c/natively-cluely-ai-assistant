@@ -7,6 +7,7 @@ type ContextInput = {
   current: Turn;
   recent: Turn[];
   history: Turn[];
+  lexicalFirstId?: string;
   materials: Source[];
   allowed: (source: Source) => boolean;
 };
@@ -39,16 +40,30 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   const materials: Record<string,string> = {};
   const scopes: ProviderDataScope[] = ['transcript'];
   const instructions = replyInstructions(input.mode);
-  const serialize = () => instructions + '\n' + JSON.stringify({history,materials,q:q.text,current:{speaker:current.speaker,revision:current.revision}});
+  const wireTurn = (t: Turn) => ({speaker:t.speaker,text:t.text,revision:t.revision});
+  const serialize = (entries = history) => instructions + '\n' + JSON.stringify({
+    history:entries,materials,q:q.text,current:{speaker:current.speaker,revision:current.revision},
+  });
   let prompt: string;
-  let retained = ordered;
+  const retained = ordered;
+  let lexicalFirst = input.lexicalFirstId === undefined ? undefined : turns.get(input.lexicalFirstId);
+  let lexicalFirstFits = false;
   while (true) {
     for (const key of Object.keys(history)) delete history[key];
-    retained.forEach((t,i) => { history['s'+(i+1)] = {speaker:t.speaker,text:t.text,revision:t.revision}; });
+    retained.forEach((t,i) => { history['s'+(i+1)] = wireTurn(t); });
     prompt = serialize();
     if (estimateQCloudInputTokens(prompt) <= budget) break;
     if (!retained.length) return null;
-    retained = retained.slice(1);
+    if (lexicalFirst && !lexicalFirstFits) {
+      lexicalFirstFits = estimateQCloudInputTokens(serialize({s1:wireTurn(lexicalFirst)})) <= budget;
+      if (!lexicalFirstFits) {
+        retained.splice(retained.indexOf(lexicalFirst),1);
+        lexicalFirst = undefined;
+        continue;
+      }
+    }
+    // Keep the lexical leader when it fits alongside the question.
+    retained.splice(retained[0] === lexicalFirst && retained.length > 1 ? 1 : 0,1);
   }
   retained.forEach((t,i) => sent.set('s'+(i+1),{id:t.id,revision:t.revision,text:t.text,speaker:t.speaker,kind:'transcript'}));
   sent.set('q',q);

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { LLMHelper } from '../../LLMHelper';
 import type { IEmbeddingProvider } from '../../rag/providers/IEmbeddingProvider';
-import { afterWithdrawal, endsRequest, isFiller, decodeReply, selectRequest, type Turn, type Source } from './RealtimeReplyPolicy';
+import { decodeReply, type Turn, type Source } from './RealtimeReplyPolicy';
 import { ReplyTrace, type ReplyDiagnosticSink, type ReplyWindowStage } from './RealtimeReplyDiagnostics';
 import { prepareContext, stillAllowed, type Prepared } from './RealtimeReplyContext';
 import { RealtimeReplyRetriever } from './RealtimeReplyRetriever';
@@ -16,12 +16,12 @@ type ReplyDeps = {
   sessionGeneration: string;
   modeId: string;
   valid?: (sources: Iterable<Source>) => boolean;
-  watch?: (invalidate: () => void) => () => void;
+  watch?: (changed: (recheck?: true) => void) => () => void;
+  refreshMaterials?: () => void;
   llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModelExecutionKind' | 'generateContentStructured'> &
     Partial<Pick<LLMHelper, 'onModelChanged'>>;
   allowed: (source: Source) => boolean;
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
-  thirdParties: () => readonly string[];
   emit: (event: ReplyEvent) => void;
   onDiagnostic?: ReplyDiagnosticSink;
   onRetrieval?: (sample: {requestId: string; actualPath: 'bm25' | 'hybrid'; contextDigest: string}) => void;
@@ -50,9 +50,11 @@ export class RealtimeReplyEngine {
   private displayed?: ReplyKey;
   private candidate?: {card: ReplyCard; question: Turn; prepared: Prepared; ids: string[]; visible: boolean};
 
+  private readonly dispatched = new Set<string>();
   private readonly sourceRevisions = new Map<string, number>();
   private missing = new Map<string, Turn>();
   private encoding?: {turn: Turn; task: Promise<number[]>};
+  private queryEncoding?: Promise<number[]>;
 
   private async catchUp() {
     const local = this.deps.local;
@@ -78,10 +80,10 @@ export class RealtimeReplyEngine {
     }
   }
 
-  private async queryVector(question: Turn, text: string, exclude: Set<string>) {
+  private async queryVector(question: Turn, exclude: Set<string>) {
     const local = this.deps.local;
-    if (local?.name !== 'local' || local.isReady?.() === false || !this.index.caughtUp(exclude,question)) return;
-    const same = local.symmetric && question.text === text;
+    if (local?.name !== 'local' || local.isReady?.() === false || !this.index.hasVector(exclude,question)) return;
+    const same = local.symmetric;
     const cached = same && this.index.vector(question);
     if (cached) return cached;
     // Reserve the end of the shared preparation budget for ranking, authorization and serialization.
@@ -89,8 +91,18 @@ export class RealtimeReplyEngine {
     if (wait <= 0) return;
     let timer: NodeJS.Timeout | undefined;
     try {
-      const task = same ? this.encoding?.turn === question ? this.encoding.task : undefined : local.embedQuery(text);
-      if (!task) return;
+      let task = same && this.encoding?.turn === question ? this.encoding.task : undefined;
+      if (!task) {
+        if (this.queryEncoding) return;
+        if (same) this.missing.delete(question.id);
+        task = local.embedQuery(question.text).then(vector => {
+          if (same && !this.stopped && this.index.get(question.id) === question) {
+            this.index.acceptVector(question.id, question.revision, local.space, vector);
+          }
+          return vector;
+        }).finally(() => { this.queryEncoding = undefined; });
+        this.queryEncoding = task;
+      }
       return await Promise.race([task,new Promise<undefined>(resolve=>{ timer=setTimeout(() => resolve(undefined),wait); })]);
     } catch { return; }
     finally { clearTimeout(timer); }
@@ -98,18 +110,29 @@ export class RealtimeReplyEngine {
 
   constructor(private readonly deps: ReplyDeps) {
     if (deps.local?.name === 'local') void deps.local.isAvailable().catch(() => false);
-    this.unwatch = deps.watch?.(() => this.invalidate('access_changed'));
+    this.unwatch = deps.watch?.(this.onAccessChanged);
     this.unsubscribeModel = deps.llm.onModelChanged?.(() => this.invalidate('access_changed'));
     this.index = new RealtimeReplyRetriever(deps.local?.space ?? '');
   }
 
-  changeMode(generation: string, mode: Pick<ReplyDeps,'modeId'|'thirdParties'|'materials'|'allowed'|'valid'|'watch'>): boolean {
+  changeMode(generation: string, mode: Pick<ReplyDeps,'modeId'|'materials'|'allowed'|'valid'|'watch'|'refreshMaterials'>): boolean {
     if (this.stopped || generation !== this.deps.sessionGeneration) return false;
     this.invalidate();
     this.unwatch?.();
     Object.assign(this.deps, mode);
-    this.unwatch = mode.watch?.(() => this.invalidate('access_changed'));
+    this.unwatch = mode.watch?.(this.onAccessChanged);
     return true;
+  }
+
+  private onAccessChanged = (recheck?: true): void => {
+    const prepared = this.request?.prepared;
+    if (!recheck || this.deps.valid?.(prepared?.sent.values() ?? []) === false ||
+        (prepared && !stillAllowed(prepared, this.allowed))) this.invalidate('access_changed');
+  };
+
+  refreshAccess(): void {
+    this.onAccessChanged(true);
+    this.deps.refreshMaterials?.();
   }
 
   private allowed = (source: Source) => this.deps.allowed(source) &&
@@ -152,7 +175,6 @@ export class RealtimeReplyEngine {
     if ((this.sourceRevisions.get(turn.id) ?? -1) > turn.revision) return;
     const original = turn;
     const prior = this.index.get(turn.id);
-    const revised = !!prior;
     if (this.isDuplicate(turn.id, turn.revision) && (!prior ||
         (prior.text === turn.text && prior.speaker === turn.speaker))) return;
     this.sourceRevisions.set(turn.id, turn.revision);
@@ -184,25 +206,14 @@ export class RealtimeReplyEngine {
       void this.catchUp();
     }
     // Keep late turns in history. They cannot answer a question that came later.
-    if (late) {
+    if (late || this.dispatched.has(turn.id)) {
       if (this.affectsRequest(turn)) this.invalidate();
       return;
     }
     if (turn.speaker === 'me') {
       clearTimeout(this.speakingTimeout);
       this.speaking = false;
-      if (!isFiller(turn.text) || revised) this.invalidate();
-      else this.show();
-      return;
-    }
-    const suffix = afterWithdrawal(turn.text);
-    if (suffix !== undefined && (!suffix || isFiller(suffix))) {
       this.invalidate();
-      return;
-    }
-    const q = selectRequest(turn, this.deps.thirdParties());
-    if (!q) {
-      if (revised || endsRequest(turn.text.trim()) || /撤回|不用|先别|跳过|找到了/u.test(turn.text)) this.invalidate();
       return;
     }
     // A delayed final can update history without displacing an unrelated live question.
@@ -258,16 +269,17 @@ export class RealtimeReplyEngine {
     const triggerId = trace?.requestId ?? randomUUID();
     let failure: 'preparation_error' | 'generation_error' | 'show_error' = 'preparation_error';
     try {
+      if (this.dispatched.has(question.id)) return;
+      if (!this.allowed({...question,kind:'transcript'})) return trace?.finish('access_changed');
       if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
-      const query = /^(这个|那个|还有呢)/u.test(question.text)
-        ? [...recent.slice(-2).map(t=>t.text),question.text].join(' ') : question.text;
+      const query = question.text;
       const exclude = new Set([question.id,...recent.map(t=>t.id)]);
       const [materials,vector] = await Promise.all([
         this.deps.materials(query,signal),
-        this.queryVector(question,query,exclude),
+        this.queryVector(question,exclude),
       ]);
       if (signal.aborted) return;
-      const {turns:history,path:actualPath} = this.index.search(query,exclude,vector,question);
+      const {turns:history,path:actualPath,lexicalFirstId} = this.index.search(query,exclude,vector,question);
       // Use spare history slots for recent context, including the turn just
       // before the recent window. Ranked matches keep their slots.
       if (history.length < 6) {
@@ -278,20 +290,13 @@ export class RealtimeReplyEngine {
         }
         this.index.sortChronologically(history);
       }
-      const prepared = prepareContext({mode:modeId,current:question,recent,history,materials,allowed:this.allowed});
+      const prepared = prepareContext({mode:modeId,current:question,recent,history,lexicalFirstId,materials,allowed:this.allowed});
       if (!prepared) return trace?.finish('context_rejected');
       // The provider may wait in its limiter past a withdrawal or the deadline.
       const canSend = () => {
         if (signal.aborted || version !== this.version) return false;
-        if (this.deps.valid?.(prepared.sent.values()) === false || !stillAllowed(prepared,this.allowed)) {
-          trace?.finish('access_changed');
-          return false;
-        }
-        if (this.now() < this.expiresAt) return true;
-        trace?.finish('expired');
-        return false;
+        return this.checkAccess(prepared, this.expiresAt) !== null;
       };
-      if (!canSend()) return;
       if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
       request.prepared = prepared;
       // Bind the observed retrieval to the exact serialized context, without logging raw text.
@@ -303,10 +308,16 @@ export class RealtimeReplyEngine {
       if (signal.aborted || remaining <= 0) return trace?.finish('expired');
       failure = 'generation_error';
       trace?.mark('generationStartMs');
+      // A queued revision has not sent yet. A sent turn can only update evidence.
+      const claimDispatch = () => {
+        if (signal.aborted || version !== this.version || this.dispatched.has(question.id)) return false;
+        this.dispatched.add(question.id);
+        return true;
+      };
       const raw = await llm.generateContentStructured(prepared.prompt, {
         requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
         timingSink:trace?.timingSink,
-        abortSignal:signal,canSend,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
+        abortSignal:signal,canSend,claimDispatch,qcloudRequestClass:'realtime_reply',totalTimeoutMs:remaining,maxOutputTokens:256,
       });
       if (signal.aborted || version !== this.version) return;
       trace?.mark('returnedMs');
@@ -314,7 +325,6 @@ export class RealtimeReplyEngine {
       trace?.mark('validatedMs');
       if (typeof reply === 'string') return trace?.finish('protocol_rejected',reply);
       if (!reply.shouldRespond) return trace?.finish('silent');
-      if (!canSend()) return;
       failure = 'show_error';
       const card = {triggerId,sessionGeneration,version,reply:reply.reply,expiresAt:this.expiresAt};
       this.candidate = {card,question:original,prepared,ids:reply.sourceIds,visible:false};
@@ -332,8 +342,7 @@ export class RealtimeReplyEngine {
     const c = this.candidate;
     if (!c || c.visible || this.speaking) return;
     if (c.card.version !== this.version) return;
-    if (this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) return this.trace?.finish('access_changed');
-    if (this.now() >= c.card.expiresAt) return this.trace?.finish('expired');
+    if (this.checkAccess(c.prepared, c.card.expiresAt) === null) return;
     c.visible = true;
     const {sessionGeneration,triggerId,version} = c.card;
     this.trace?.mark('showMs');
@@ -354,12 +363,16 @@ export class RealtimeReplyEngine {
     const c = this.candidate;
     if (!c || !this.matchesCard(key)) return null;
     this.trace?.mark(stage);
-    if (this.deps.valid?.(c.prepared.sent.values()) === false || !stillAllowed(c.prepared,this.allowed)) {
+    return this.checkAccess(c.prepared, c.card.expiresAt);
+  }
+
+  private checkAccess(prepared: Prepared, expiresAt: number): number | null {
+    if (!stillAllowed(prepared, this.allowed) || this.deps.valid?.(prepared.sent.values()) === false) {
       this.trace?.finish('access_changed');
       return null;
     }
     const now = this.now();
-    if (now >= c.card.expiresAt) {
+    if (now >= expiresAt) {
       this.trace?.finish('expired');
       return null;
     }
@@ -426,6 +439,7 @@ export class RealtimeReplyEngine {
     this.index.clear();
     this.missing.clear();
     this.sourceRevisions.clear();
+    this.dispatched.clear();
     this.deps.local?.release?.();
     this.recent = [];
   }

@@ -402,3 +402,39 @@ test('a failed timing sink cannot break generation, and non-R2 events retain the
   assert.deepEqual(events.map(e => e.stage), ['provider_queue_complete', 'provider_first_byte', 'provider_response_complete']);
   assert.ok(events.every(e => !('r2' in e)));
 });
+
+test('the outbound claim is made after the limiter and authorization and only one transport can succeed', async t => {
+  let transports = 0, claimed = false, allowed = true;
+  let gate = Promise.withResolvers();
+  const {run} = fixture(t, async () => {
+    assert.equal(claimed, true);
+    transports++;
+    return new Response(JSON.stringify({content:'offline result'}));
+  }, () => gate.promise);
+  const claimDispatch = () => {
+    if (claimed) return false;
+    claimed = true;
+    return true;
+  };
+  const options = {claimDispatch, canSend: () => allowed};
+  const abort = new AbortController();
+  const queued = run({...options, abortSignal:abort.signal});
+  assert.equal(claimed, false);
+  abort.abort();
+  gate.resolve();
+  await assert.rejects(queued);
+  assert.equal(claimed, false);
+
+  gate = Promise.withResolvers();
+  const revoked = run(options);
+  allowed = false;
+  gate.resolve();
+  await assert.rejects(revoked);
+  assert.equal(claimed, false);
+  assert.equal(transports, 0);
+
+  allowed = true;
+  assert.equal(await run(options), 'offline result');
+  await assert.rejects(run(options));
+  assert.equal(transports, 1);
+});

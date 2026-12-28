@@ -35,6 +35,17 @@ test('budget removes whole oldest turns and preserves the current utterance and 
   assert.equal(smaller.sent.has('s2'),false);
 });
 
+test('an oversized lexical leader leaves room for shorter history and keeps exact references',()=>{
+  const small={...turn('small','货物周五交付。'),time:1};
+  const huge={...turn('huge','中'.repeat(9000)),time:2};
+  const newest={...turn('newest','以交付单为准。'),time:3};
+  const req={...input,current:turn('q','几点交货？'),recent:[newest],history:[small,huge],materials:[],lexicalFirstId:'huge'};
+  const p=prepareContext(req);
+  assert.deepEqual([...p.sent.values()].map(row=>row.id),['small','newest','q']);
+  assert.equal(p.firstHistoryTime,1);
+  assert.equal(prepareContext({...req,allowed:row=>row.id!=='huge'}),null);
+});
+
 test('same-time turns keep first-index order regardless of input order',()=>{
   const a={...turn('a','甲'),time:5,order:0};
   const b={...turn('b','乙'),time:5,order:1};

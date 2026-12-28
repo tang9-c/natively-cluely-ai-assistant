@@ -2711,7 +2711,7 @@ test('historical edits after rollback update the transcript without repeating le
   const { engine, session } = await makeEngine();
   const calls = [];
   engine._setIntentClassificationOptionsForTest({});
-  engine.realtimeReply = { onFinal() {}, stop() {} };
+  engine.realtimeReply = { onFinal: segment => calls.push('r2-' + segment.id), stop() {} };
   engine.runSkillWatcher = async segment => calls.push('skill-' + segment.segmentId);
   engine.detectConfirmAndEmitDynamicActions = async segment => calls.push('action-' + segment.segmentId);
   engine.observeDynamicActionContinuation = segment => calls.push('continuation-' + segment.segmentId);
@@ -2723,7 +2723,7 @@ test('historical edits after rollback update the transcript without repeating le
   assert.equal(session.getFullTranscript()[0].text, '运费含税吗？');
   engine.handleTranscript({ ...original, segmentId: 'new', timestamp: 8000, text: '谁负责验收？' });
   await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, ['skill-old', 'action-new', 'skill-new', 'continuation-new']);
+  assert.deepEqual(calls, ['r2-old', 'action-new', 'skill-new', 'continuation-new']);
 });
 
 test('deletion via a fragment never compares its raw revision to the primary id on restore',async t=>{
@@ -2820,7 +2820,6 @@ test('R2 ignores internal prompts and repeated source revisions, preserving the 
   deliver({...original,segmentId:'internal',timestamp:1000,text:'CONTEXT: internal synthetic'});
   deliver(original);await wait();
   assert.ok(engine.ackRealtimeReply(events.at(-1).key,()=>true));
-  deliver({...original,segmentId:'gap',timestamp:20000,text:'嗯。'});
   deliver(original);await wait();
   assert.equal(helper.structuredCalls.length,1);
   assert.doesNotMatch(helper.structuredCalls[0].prompt,/internal synthetic/);

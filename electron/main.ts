@@ -3448,17 +3448,17 @@ export class AppState {
       if (activeMode) {
         const sessionId = `session_${crypto.randomUUID()}`;
         _meetingTelemetrySessionId = sessionId;
-        this.intelligenceManager.setDynamicActionContext({
-          sessionId,
-          modeId: activeMode.id,
-          modeTemplateType: activeMode.templateType,
-        });
         if (!app.isPackaged && process.env.ELECTRON_E2E === "1" &&
             process.env.ELECTRON_E2E_SKIP_AUDIO_START === "1" && process.env.CUEUP_R2_ISOLATED === "1") {
           this.intelligenceManager.setRealtimeReplyEnabled(true, row => {
             setImmediate(() => console.info('[R2Diagnostic]', redactArgsForLog([row])));
           });
         }
+        this.intelligenceManager.setDynamicActionContext({
+          sessionId,
+          modeId: activeMode.id,
+          modeTemplateType: activeMode.templateType,
+        });
       }
     } catch (err) {
       // Auxiliary feature — never block meeting start.

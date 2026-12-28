@@ -188,7 +188,7 @@ describe('Mode database migrations', () => {
     assert.match(value('sales-default', 'sales_technical_requirements'), /实施周期通常多久/);
     assert.match(value('sales-default', 'sales_technical_requirements'), /上线和数据迁移有什么风险/);
     assert.equal(value('sales-custom', 'sales_pricing_objection'), '客户自定义价格词');
-    assert.equal(db.pragma('user_version', { simple: true }), 39);
+    assert.equal(db.pragma('user_version', { simple: true }), 41);
   });
 
   test('v38 -> v39 upgrades the unchanged manufacturing FDE default context and keeps custom text', () => {
@@ -236,7 +236,75 @@ describe('Mode database migrations', () => {
     assert.equal(value('team-risk'), current('team-meet', 'capture_risk'));
     assert.equal(value('fde-next'), '用户自定义下一步词');
     assert.doesNotMatch(value('fde-risk'), /(?:^|,)(?:risk|风险|依赖)(?:,|$)/);
-    assert.equal(db.pragma('user_version', { simple: true }), 39);
+    assert.equal(db.pragma('user_version', { simple: true }), 41);
+  });
+
+  test('v39 -> v41 keeps legacy content and changes the version on edit and replacement', t => {
+    const db = new Database(':memory:');
+    t.after(() => db.close());
+    db.exec(`
+      CREATE TABLE mode_reference_files(id TEXT PRIMARY KEY, mode_id TEXT, file_name TEXT, content TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+      CREATE TABLE mode_reference_file_metadata(reference_file_id TEXT PRIMARY KEY, doc_subtype TEXT);
+      CREATE TABLE speaker_profile_stats(profile_id TEXT PRIMARY KEY);
+      CREATE TABLE transcripts(id INTEGER PRIMARY KEY);
+      INSERT INTO mode_reference_files(id, mode_id, file_name, content) VALUES ('a','mode','paper','old');
+      INSERT INTO mode_reference_file_metadata VALUES ('a','private');
+    `);
+    db.pragma('user_version = 39');
+    const manager = Object.assign(Object.create(DatabaseManager.prototype), {db});
+    manager.runMigrations();
+    assert.equal(db.pragma('user_version', {simple:true}),41);
+    const current=()=>manager.getReferenceFiles('mode',[],['a'],true)[0].content_version;
+    assert.equal(manager.getReferenceFiles('mode')[0].content,'old');
+    const original=current();
+    assert.equal(original,'');
+    assert.deepEqual(manager.getReferenceFiles('mode',['private'],['a'],true),[]);
+    assert.deepEqual(manager.getReferenceFiles('other',[],['a'],true),[]);
+    db.prepare("UPDATE mode_reference_files SET content = ? WHERE id = 'a'").run('changed');
+    const edited=current();
+    assert.notEqual(edited,original);
+    db.prepare("INSERT OR REPLACE INTO mode_reference_files(id,mode_id,file_name,content) VALUES ('a','mode','paper',?)").run('old');
+    const replaced=current();
+    assert.notEqual(replaced,original);
+    assert.notEqual(replaced,edited);
+    assert.deepEqual(manager.getReferenceFiles('mode',[],['a'],true),[{id:'a',content_version:replaced}]);
+  });
+
+  test('a skipped version write rolls back reference edits and replacements after the v40 upgrade', t => {
+    const db = new Database(':memory:');
+    t.after(() => db.close());
+    db.exec(`
+      CREATE TABLE mode_reference_files(id TEXT PRIMARY KEY, mode_id TEXT, file_name TEXT, content TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP, content_version TEXT NOT NULL DEFAULT '');
+      CREATE INDEX idx_mode_reference_file_versions ON mode_reference_files(mode_id,id,content_version);
+      INSERT INTO mode_reference_files(id,mode_id,file_name,content,content_version)
+        VALUES ('a','mode','paper','original','v40');
+      CREATE TRIGGER mode_reference_file_version_update AFTER UPDATE OF content ON mode_reference_files
+      BEGIN
+        UPDATE mode_reference_files SET content_version = 'v40-edited' WHERE id = NEW.id;
+      END;
+      CREATE TRIGGER mode_reference_file_version_insert AFTER INSERT ON mode_reference_files
+      BEGIN
+        UPDATE mode_reference_files SET content_version = 'v40-inserted' WHERE id = NEW.id;
+      END;
+    `);
+    db.pragma('user_version = 40');
+    const manager = Object.assign(Object.create(DatabaseManager.prototype), {db});
+    manager.migrateReferenceContentVersions();
+    db.exec(`CREATE TRIGGER skip_content_version BEFORE UPDATE OF content_version ON mode_reference_files
+      BEGIN SELECT RAISE(IGNORE); END;`);
+    const read = () => db.prepare("SELECT content,content_version FROM mode_reference_files WHERE id = 'a'").get();
+    const edit = db.prepare("UPDATE mode_reference_files SET content = ? WHERE id = 'a'");
+    const replace = db.prepare("INSERT OR REPLACE INTO mode_reference_files(id,mode_id,file_name,content) VALUES ('a','mode','paper',?)");
+    const original = read();
+    assert.throws(() => edit.run('uncommitted edit'), /version write failed/i);
+    assert.deepEqual(read(),original);
+    assert.throws(() => replace.run('uncommitted replacement'), /version write failed/i);
+    assert.deepEqual(read(),original);
+    db.exec('DROP TRIGGER skip_content_version');
+    assert.equal(edit.run('new version').changes,1);
+    assert.equal(read().content,'new version');
+    assert.notEqual(read().content_version,original.content_version);
   });
 
   test('v21 -> v22 migration is registered for FDE seed backfill', () => {

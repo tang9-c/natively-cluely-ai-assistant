@@ -5929,7 +5929,15 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle('modes:delete', async (_, id: string) => {
     try {
       const { ModesManager } = require('./services/ModesManager');
-      const deleted = ModesManager.getInstance().deleteMode(id);
+      const manager = ModesManager.getInstance();
+      const wasActive = manager.getActiveMode()?.id === id;
+      const deleted = manager.deleteMode(id);
+      if (wasActive && deleted.modes > 0) {
+        const intelligence = appState.getIntelligenceManager();
+        intelligence?.clearDynamicActionContext();
+        intelligence?.clearSessionContext();
+        broadcast('mode-changed', { id: null, name: null });
+      }
       return { success: true, deleted };
     } catch (e: any) {
       console.error('[IPC] modes:delete error:', e);
@@ -5953,7 +5961,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       // Broadcast mode change to all windows so indicators update immediately
       const activeMode = id ? ModesManager.getInstance().getActiveMode() : null;
       const activeName = activeMode?.name ?? null;
-      broadcast('mode-changed', { id, name: activeName });
+      broadcast('mode-changed', { id: activeMode?.id ?? null, name: activeName });
       // Phase 3 — re-bind dynamic action engine so the new mode's trigger pack
       // takes effect immediately. New (sessionId, modeId) pair flushes the per-
       // session store inside DynamicActionEngine, killing any old-mode candidates.
@@ -5965,7 +5973,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             modeId: activeMode.id,
             modeTemplateType: activeMode.templateType,
           });
-        } else if (appStateIntMgr && !id) {
+        } else if (appStateIntMgr) {
           appStateIntMgr.clearDynamicActionContext();
         }
       } catch {

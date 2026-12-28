@@ -55,6 +55,7 @@ function makeDb({ modes = [], files = [], intentKeywords = [], appState = {} } =
     },
     setAppState(key, value) {
       this.appState[key] = value;
+      return true;
     },
     deleteAppState(key) {
       delete this.appState[key];

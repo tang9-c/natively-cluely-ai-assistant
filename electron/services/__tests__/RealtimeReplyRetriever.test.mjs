@@ -42,6 +42,40 @@ test('lexical ranking only selects matching history and keeps the indexed origin
   assert.equal(index.get('old').text,'甲单报价三万。');
 });
 
+test('partial vectors add semantic candidates without hiding lexical-only history',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  index.upsert(turn('exact','maintenance deadline'));
+  index.upsert(turn('related','service expiration'));
+  index.upsert(turn('stale','service end'));
+  assert.ok(index.acceptVector('related',1,'local',vec));
+  assert.ok(index.acceptVector('stale',1,'local',vec));
+  index.upsert(turn('stale','service start',2));
+  const result=index.search('maintenance deadline',new Set(),vec);
+  assert.equal(result.path,'hybrid');
+  assert.deepEqual(result.turns.map(turn=>turn.id),['exact','related']);
+  assert.equal(index.search('maintenance deadline',new Set(['related']),vec).path,'bm25');
+});
+
+test('partial fusion reserves a slot for the lexical leader when all six other turns have vectors',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  const queryVector=Array.from({length:384},(_,i)=>Number(i===0));
+  const weakVector=Array.from({length:384},(_,i)=>i===0?0.5:i===1?1:0);
+  const correction={...turn('correction','atlas venue red hall cancellation confirmed'),time:1};
+  index.upsert(correction);
+  for(let i=0;i<6;i++) {
+    index.upsert({...turn('d'+i,'atlas venue logistics schedule old proposal memo '+i),time:2+i});
+    assert.equal(index.acceptVector('d'+i,1,'local',weakVector),true);
+  }
+  const query='atlas venue cancellation';
+  assert.ok(index.search(query,new Set()).turns.includes(correction));
+  const partial=index.search(query,new Set(),queryVector);
+  assert.equal(partial.path,'hybrid');
+  assert.equal(partial.turns.length,6);
+  assert.ok(partial.turns.includes(correction));
+  assert.equal(index.acceptVector(correction.id,1,'local',queryVector),true);
+  assert.ok(index.search(query,new Set(),queryVector).turns.includes(correction));
+});
+
 test('a query vector alone cannot provide hybrid retrieval evidence',()=>{
   const r=new RealtimeReplyRetriever('local');
   r.upsert(turn('q','报价多少？'));

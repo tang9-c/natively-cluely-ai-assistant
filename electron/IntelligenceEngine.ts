@@ -29,7 +29,7 @@ import type {
     IntentClassificationOptions,
 } from './llm/IntentClassifier';
 import {
-    DynamicActionEngine, localReminderTriggers, supportsLocalReminders,
+    DynamicActionEngine,
     isDetectorOnlyDynamicActionMode,
 } from './services/dynamic-actions/DynamicActionEngine';
 import type { DetectedSignalCandidate } from './services/dynamic-actions/DynamicActionEngine';
@@ -754,6 +754,7 @@ export class IntelligenceEngine extends EventEmitter {
         if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
         this.speculativeTimer = null;
         this.clearSpeculativeAnswerState();
+        this.setRealtimeReplyEnabled(false);
         this.clearDynamicActionContext();
     }
 
@@ -765,13 +766,15 @@ export class IntelligenceEngine extends EventEmitter {
         this.unsubscribeReply?.();
         this.unsubscribeReply = undefined;
         if (!enabled || this.automationFrozen) return;
+        const generation = this.session.getSessionGeneration();
+        const mode = this.realtimeMode(generation);
         this.session.retainOriginals();
         if (this.speculativeTimer) clearTimeout(this.speculativeTimer);
         this.speculativeTimer = null;
         this.clearSpeculativeAnswerState();
         this.cancelDynamicActionGateRuns('realtime_reply');
         this.dynamicActionContinuationService.cancelForContext(this.currentSessionId ?? undefined);
-        const generation = this.session.getSessionGeneration();
+        this.dynamicActionEngine = null;
         const settings = SettingsManager.getInstance();
         const engine = new RealtimeReplyEngine({
             sessionGeneration: generation,
@@ -779,12 +782,12 @@ export class IntelligenceEngine extends EventEmitter {
             now: () => performance.timeOrigin + performance.now(),
             local: new LocalEmbeddingProvider(),
             llm: this.llmHelper,
-            ...this.realtimeMode(generation),
+            ...mode,
             emit: event => this.emit('realtime_reply', event),
         });
         this.realtimeReply = engine;
         this.unsubscribeReply = settings.onConfigurationChanged(target => {
-            if (target === 'ai') engine.invalidate();
+            if (target === 'ai') engine.refreshAccess();
         });
     }
 
@@ -793,14 +796,16 @@ export class IntelligenceEngine extends EventEmitter {
         const scopes = () => settings.hasLoadError()
             ? {transcript: false, reference_files: false}
             : settings.get('providerDataScopes');
-        const mode = replyMode(this.currentDynamicActionModeId ?? '', this.currentDynamicActionTemplateType ?? 'general',
-            ModesManager.getInstance(), () => scopes()?.reference_files !== false);
+        const modes = ModesManager.getInstance();
+        const active = modes.getActiveMode();
+        const mode = replyMode(active?.id ?? '', active?.templateType ?? 'general', modes, () => scopes()?.reference_files !== false);
         return {
-            modeId: mode.modeId, thirdParties: mode.thirdParties, materials: mode.materials,
+            modeId: mode.modeId, materials: mode.materials,
             allowed: (source: import('./services/realtime-reply/RealtimeReplyPolicy').Source) =>
-                generation === this.session.getSessionGeneration() && scopes()?.[source.kind] !== false,
+                !!active && generation === this.session.getSessionGeneration() && scopes()?.[source.kind] !== false,
             valid: mode.valid,
-            watch: (invalidate: () => void) => mode.watch(invalidate, () => {
+            refreshMaterials: () => { void mode.prepareMaterials(); },
+            watch: (invalidate: (recheck?: true) => void) => mode.watch(invalidate, () => {
                 this.realtimeReply?.changeMode(generation, this.realtimeMode(generation));
             }),
         };
@@ -835,15 +840,15 @@ export class IntelligenceEngine extends EventEmitter {
         skipRefinementCheck: boolean = false,
         onRemoved?: (id: string) => void,
     ): { role: 'interviewer' | 'user' | 'assistant'; segment: TranscriptSegment; mergedIntoPrevious?: boolean; historical?: boolean } | null {
+        const realtime = this.realtimeReply;
         const result = this.session.handleTranscript(segment, (id, revision) => {
-            this.invalidateActionSource({ segmentId: id });
-            this.realtimeReply?.removeSource(id, revision);
+            if (realtime) realtime.removeSource(id, revision);
+            else this.invalidateActionSource({ segmentId: id });
             onRemoved?.(id);
         });
         this.lastTranscriptTime = Date.now();
         if (this.automationFrozen) return result;
         this.canStartRealtime = false;
-        const realtime = this.realtimeReply;
         if (result) {
             result.segment = this.session.applySpeakerVerificationOverride(result.segment);
             if (realtime && segment.final) {
@@ -851,22 +856,19 @@ export class IntelligenceEngine extends EventEmitter {
             }
             // Corrections update history, live indexing and in-flight dependencies only.
             if (result.historical) {
-                this.invalidateActionSource(result.segment);
+                if (!realtime) this.invalidateActionSource(result.segment);
                 return result;
             }
         }
 
         if (realtime) {
-            if (segment.final && result) {
-                if (this.dynamicActionEngine) void this.emitLocalReminders(result.segment)
-                    .catch(() => console.warn('[RealtimeReply] Local assessment failed'));
-                void this.runSkillWatcher(result.segment).catch(() => console.warn('[Skills] Watcher failed'));
-            } else if (!segment.final && resolveSpeakerIdentity(segment).identity === 'me') {
+            if (!segment.final && resolveSpeakerIdentity(segment).identity === 'me') {
                 realtime.onSelfSpeaking(true);
             }
             return result;
         }
 
+        if (!this.dynamicActionEngine && this.currentSessionId) this.dynamicActionEngine = new DynamicActionEngine();
         if (segment.speaker !== 'assistant' && !segment.final) {
             this.maybeSpeculate(segment);
         } else if (segment.final && this.speculativeTimer !== null) {
@@ -1009,30 +1011,21 @@ export class IntelligenceEngine extends EventEmitter {
                 this.currentDynamicActionModeId !== modeId ||
                 this.currentDynamicActionTemplateType !== modeTemplateType)
         );
-        if (!this.dynamicActionEngine) {
-            this.dynamicActionEngine = new DynamicActionEngine();
-        }
-        // If session changed, drop store so we don't bleed actions across meetings.
-        if (this.currentSessionId && this.currentSessionId !== sessionId) {
-            this.dynamicActionEngine = new DynamicActionEngine();
-        }
-        if (contextChanged) {
-            this.dynamicActionContinuationService.cancelForContext(previousSessionId ?? undefined);
-            this.cancelDynamicActionGateRuns('dynamic_action_context_changed');
+        if (!this.realtimeReply) {
+            if (!this.dynamicActionEngine || (previousSessionId && previousSessionId !== sessionId)) {
+                this.dynamicActionEngine = new DynamicActionEngine();
+            }
+            if (contextChanged) {
+                this.dynamicActionContinuationService.cancelForContext(previousSessionId ?? undefined);
+                this.cancelDynamicActionGateRuns('dynamic_action_context_changed');
+            }
         }
         this.currentSessionId = sessionId;
         this.currentDynamicActionModeId = modeId;
         this.currentDynamicActionTemplateType = modeTemplateType;
-        if (this.realtimeReply && contextChanged) {
-            // Dynamic action IDs rotate on mode switches. Only the meeting generation owns transcript history.
-            const generation = this.session.getSessionGeneration();
-            if (!supportsLocalReminders(modeTemplateType) ||
-                !this.realtimeReply.changeMode(generation, this.realtimeMode(generation))) this.setRealtimeReplyEnabled(false);
-        }
     }
 
     clearDynamicActionContext(): void {
-        this.setRealtimeReplyEnabled(false);
         this.dynamicActionContinuationService.cancelForContext(this.currentSessionId ?? undefined);
         this.cancelDynamicActionGateRuns('dynamic_action_context_cleared');
         this.currentSessionId = null;
@@ -1362,25 +1355,6 @@ export class IntelligenceEngine extends EventEmitter {
 
     private shouldSkipDynamicActionForSpeaker(segment: TranscriptSegment): boolean {
         return resolveSpeakerIdentity(segment).identity === 'me';
-    }
-
-    private async emitLocalReminders(segment: TranscriptSegment): Promise<void> {
-        const {dynamicActionEngine: engine, currentSessionId: sessionId, currentDynamicActionModeId: modeId,
-            currentDynamicActionTemplateType: modeTemplateType, dynamicActionGateGeneration: generation} = this;
-        if (!engine || !sessionId || !modeId || !modeTemplateType || this.shouldSkipDynamicActionForSpeaker(segment)) return;
-        const input = {transcript: segment.text, speaker: segment.speaker, modeTemplateType};
-        const detectedTriggers = localReminderTriggers(modeTemplateType, engine.detectSignalCandidates(input));
-        if (!detectedTriggers.length) return;
-        await this.trackActionGate(`local:${segment.segmentId}`, segment, async abortSignal => {
-            const actions = await engine.assessSignals({...input, modeId, sessionId, detectedTriggers, abortSignal,
-                segmentId: segment.segmentId, rawSegmentIds: segment.rawSegmentIds, localRemindersOnly: true});
-            if (abortSignal.aborted || !this.realtimeReply || generation !== this.dynamicActionGateGeneration) return;
-            for (const action of actions) {
-                action.autoTriggerEligible = false;
-                action.speakerConfirmation = buildDynamicActionSpeakerConfirmation({segment, hasConsequentialAction: true});
-                this.emit('dynamic_action_emitted', action);
-            }
-        });
     }
 
     private async detectConfirmAndEmitDynamicActions(

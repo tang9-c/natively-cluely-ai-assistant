@@ -111,16 +111,16 @@ export class RealtimeReplyRetriever {
     return true;
   }
 
-  caughtUp(exclude: ReadonlySet<string>, boundary?: Turn): boolean {
+  hasVector(exclude: ReadonlySet<string>, boundary?: Turn): boolean {
     for (const entry of this.entries.values()) {
-      if (!entry.vector && !exclude.has(entry.turn.id) && this.before(entry,boundary)) return false;
+      if (entry.vector && !exclude.has(entry.turn.id) && this.before(entry,boundary)) return true;
     }
-    return true;
+    return false;
   }
 
   search(query: string, exclude: ReadonlySet<string>, queryVector?: number[], boundary?: Turn) {
     const docs = [...this.entries.values()].filter(e => !exclude.has(e.turn.id) && this.before(e,boundary));
-    const vector = docs.length > 0 && queryVector && docs.every(e => e.vector) ? normalize(queryVector) : undefined;
+    const vector = docs.length > 0 && queryVector && docs.some(e => e.vector) ? normalize(queryVector) : undefined;
     const scores = bm25(docs,query);
     const ranks = new Map<Turn, number[]>();
     function rank(score: (entry: Entry) => number) {
@@ -144,16 +144,25 @@ export class RealtimeReplyRetriever {
         best.splice(lo,0,{turn,score:value});
       }
       best.forEach(({turn},i) => ranks.set(turn,[...(ranks.get(turn) ?? []), i+1]));
+      return best[0]?.turn;
     }
-    rank(doc=>scores.get(doc.turn.text)!.score);
+    const lexicalFirst = rank(doc=>scores.get(doc.turn.text)!.score);
     if (vector) rank(doc => {
-      const item = doc.vector!;
+      const item = doc.vector;
+      if (!item) return 0;
       let sum = 0;
       for (let i=0; i<vector.length; i++) sum += vector[i] * item[i];
       return sum;
     });
     const top = [...ranks].sort(([a,x],[b,y]) => rrfScore(y)-rrfScore(x) || b.time-a.time).slice(0,HISTORY_LIMIT);
+    const turns = top.map(([turn])=>turn);
+    // With incomplete vectors, a lexical leader must survive the extra rank votes.
+    if (vector && lexicalFirst && docs.some(doc => !doc.vector) && !turns.includes(lexicalFirst)) {
+      turns.pop();
+      turns.push(lexicalFirst);
+    }
     const path = vector ? 'hybrid' as const : 'bm25' as const;
-    return {path,turns:this.sortChronologically(top.map(([turn])=>turn))};
+    const lexicalFirstId = lexicalFirst && turns.includes(lexicalFirst) ? lexicalFirst.id : undefined;
+    return {path,turns:this.sortChronologically(turns),lexicalFirstId};
   }
 }

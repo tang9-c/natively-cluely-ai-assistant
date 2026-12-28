@@ -288,14 +288,31 @@ export class MaterialRagRetriever {
         });
     }
 
+    private featureCache(chunks: readonly string[]): Map<string, LexicalFeatures> {
+        let cache = this.lexicalFeatures.get(chunks);
+        if (!cache) {
+            cache = new Map();
+            this.lexicalFeatures.set(chunks, cache);
+        }
+        return cache;
+    }
+
+    async prepareLexicalChunks(chunks: readonly string[], signal: AbortSignal): Promise<void> {
+        const cache = this.featureCache(chunks);
+        for (const [index, text] of chunks.entries()) {
+            if (index && index % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+            if (signal.aborted) return;
+            if (!cache.has(text)) cache.set(text, lexicalFeaturesOf(text));
+        }
+    }
+
     private buildCandidates(sources: MaterialRagSource[]): Candidate[] {
         const candidates: Candidate[] = [];
         for (const source of sources) {
             const chunks = source.parentText ? [source.text] : source.chunks ?? chunkText(source.text);
             const featureCache = !source.parentText && source.chunks
-                ? this.lexicalFeatures.get(source.chunks) ?? new Map<string, LexicalFeatures>()
+                ? this.featureCache(source.chunks)
                 : undefined;
-            if (featureCache) this.lexicalFeatures.set(source.chunks!, featureCache);
             chunks.forEach((text, index) => {
                 candidates.push({
                     source,
@@ -370,8 +387,12 @@ export class MaterialRagRetriever {
         signal?: AbortSignal,
     ): Promise<Candidate[]> {
         const results: Candidate[] = [];
+        let sliceStartedAt = signal ? performance.now() : 0;
         for (const [i, candidate] of candidates.entries()) {
-            if (signal && i && i % 32 === 0) await new Promise<void>(resolve => setImmediate(resolve));
+            if (signal && i && i % 32 === 0 && performance.now() - sliceStartedAt >= 2) {
+                await new Promise<void>(resolve => setImmediate(resolve));
+                sliceStartedAt = performance.now();
+            }
             if (signal?.aborted) return [];
             let features: LexicalFeatures | undefined;
             if (candidate.featureCache) {

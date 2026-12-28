@@ -37,15 +37,21 @@ async function run(){
   LocalEmbeddingProvider.prototype.embed=async()=>{throw Error('lexical fixture')};
   let legacy=0,calls=0;
   const actions=[],diagnostics=[];
-  let pendingIntent,pendingMaterial;
+  let pendingIntent,pendingMaterial,lastAutomaticPrompt;
+  let silent=false;
   const reply='现场可容忍的停机时间是多少？';
   let body=reply;
   const manager=new IntelligenceManager({
     setNegotiationCoachingHandler(){},isLocalOnly:()=>false,getCurrentModelExecutionKind:()=> 'cloud',
     generateMeetingSummary:async()=>null,
+    getPromptTier:()=> 'standard', fitContextForCurrentModel:context=>context, async *streamChat(){},
     generateContentStructured:async(prompt,opts)=>{
       if(opts.taskLabel==='intent-classification'){
         return new Promise(resolve=>{pendingIntent={signal:opts.abortSignal,resolve};});
+      }
+      if(opts.claimDispatch){
+        assert.equal(opts.canSend(),true);
+        assert.equal(opts.claimDispatch(),true);
       }
       if(opts.qcloudRequestClass==='dynamic_action'){
         legacy++;
@@ -54,6 +60,8 @@ async function run(){
           decision:'pass',confidence:0.92,reasons:['offline'],rejectedCandidates:[]}))});
       }
       calls++;assert.equal(opts.qcloudRequestClass,'realtime_reply');
+      lastAutomaticPrompt=prompt;
+      if(silent)return '{"shouldRespond":false,"evidence":"not_required","reply":"","sourceIds":[]}';
       if(opts.dataScopes.includes('reference_files')){
         return new Promise(resolve=>{pendingMaterial={prompt,resolve};});
       }
@@ -78,6 +86,7 @@ async function run(){
   helper.switchToLauncher=()=>{};
   ipcMain.handle('get-verbose-logging',()=>false);
   for(const channel of ['read-realtime-reply','ack-realtime-reply'])ipcMain.handle(channel,ipcHandler(channel,{appState}));
+  ipcMain.handle('modes:set-reference-file-publish',ipcHandler('modes:set-reference-file-publish',{require:fromMain}));
   helper.createWindow();
   const win=helper.getOverlayWindow();
   win.setSize(440,210);win.showInactive();
@@ -124,11 +133,11 @@ async function run(){
   const content='产品报价三万元。';
   const approved=modes.addReferenceFile({modeId,fileName:'公开信息',content});
   modes.addReferenceFile({modeId,fileName:'保密信息',content:'内部报价底线两万。'});
-  const grants=path.join(temp,'grants.json');
-  fs.writeFileSync(grants,JSON.stringify([{modeId,revision:3,thirdParties:['小周'],role:'展会顾问',terms:['样品'],
-    publish:[{id:approved.id,sha256:require('node:crypto').createHash('sha256').update(content).digest('hex')}]}]));
-  Object.assign(process.env,{CUEUP_R2_GRANTS_FILE:grants,CUEUP_R2_ISOLATED:'1',
-    ELECTRON_E2E:'1',ELECTRON_E2E_SKIP_AUDIO_START:'1'});
+  const publish=(file,enabled)=>js('window.electronAPI.modesSetReferenceFilePublish('+JSON.stringify(modeId)+','+
+    JSON.stringify(file.id)+','+enabled+')');
+  const published=await publish(approved,true);
+  assert.equal(published.success,true);
+  assert.deepEqual(modes.getRealtimeReplyGrant(modeId),published.grant);
   manager.setDynamicActionContext({sessionId:'general',modeId,modeTemplateType});
   turn('这个项目下一步怎么做？');
   await until(()=>pendingIntent,'legacy intent');
@@ -136,13 +145,12 @@ async function run(){
   manager.setRealtimeReplyEnabled(true,sample=>diagnostics.push(sample));
   pendingIntent.resolve('{"intent":"general","confidence":0.9}');
   assert.ok(pendingIntent.signal?.aborted,'old classification must be cancelled on switching to R2');
-  turn('小周，请确认库存。');await sleep(420);assert.equal(calls,0);
   turn('产品报价多少？');
   await until(()=>pendingMaterial,'approved lexical match');
-  assert.match(pendingMaterial.prompt,/展会顾问.*样品/);
   assert.doesNotMatch(pendingMaterial.prompt,/内部报价底线/);
   assert.equal(JSON.parse(pendingMaterial.prompt.split('\n').at(-1)).materials.m1,content);
-  modes.deleteReferenceFile(approved.id);
+  assert.equal((await publish(approved,false)).success,true);
+  assert.deepEqual(modes.getRealtimeReplyGrant(modeId).publish,[]);
   pendingMaterial.resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:content,sourceIds:['m1']}));
   await sleep(170);assert.equal(history().length,0);assert.equal(key,undefined);
   const expectCard=async outcome=>{
@@ -183,7 +191,6 @@ async function run(){
   manager.handleTranscript({...original});
   await until(()=>history().length===2,'second painted ack');
   assert.equal(legacy,1);
-  turn('嗯。');
   manager.handleTranscript({...original});
   await sleep(450);
   assert.equal(calls,5);
@@ -299,13 +306,12 @@ async function run(){
   });
 
   // Large authorized reference file (over 4 MB) through the full R2 path.
-  const crypto=require('node:crypto');
   const bigMarker='蓝鲸方案验收标准';
   const bigContent=bigMarker+'由实施团队在第三阶段完成。'+'常规条款说明。'.repeat(Math.ceil(4*1024*1024/7));
   assert.ok(Buffer.byteLength(bigContent)>4*1024*1024);
   const bigFile=modes.addReferenceFile({modeId,fileName:'大型方案',content:bigContent});
-  fs.writeFileSync(grants,JSON.stringify([{modeId,revision:4,thirdParties:['小周'],role:'展会顾问',terms:['样品'],
-    publish:[{id:bigFile.id,sha256:crypto.createHash('sha256').update(bigContent).digest('hex')}]}]));
+  const bigGrant=await publish(bigFile,true);
+  assert.equal(bigGrant.success,true);
   pendingMaterial=undefined;key=undefined;body=reply;
   manager.session.sessionStartTime=Date.now()-60000;time=manager.session.sessionStartTime;
   manager.setDynamicActionContext({sessionId:'large',modeId,modeTemplateType});
@@ -313,7 +319,6 @@ async function run(){
   manager.setRealtimeReplyEnabled(true,sample=>diagnostics.push(sample));
   turn('蓝鲸方案验收标准是什么？');
   await until(()=>pendingMaterial,'large authorized lexical match');
-  assert.match(pendingMaterial.prompt,/展会顾问.*样品/);
   assert.doesNotMatch(pendingMaterial.prompt,/内部报价底线/);
   const bigMaterials=JSON.parse(pendingMaterial.prompt.split('\n').at(-1)).materials;
   assert.ok(Object.keys(bigMaterials).length>0);
@@ -339,12 +344,52 @@ async function run(){
       metadata:JSON.parse(row.metadata_json)}));
     assert.equal(records.length,1);
     assert.equal(records.filter(r=>matchesReceipt({...bigReceipts[0],meetingId:bigId},r)).length,1);
-    assert.ok(records[0].metadata.sources.some(s=>s.kind==='reference_files'&&s.id===bigFile.id&&s.revision===4));
+    assert.ok(records[0].metadata.sources.some(s=>s.kind==='reference_files'&&s.id===bigFile.id&&s.revision===bigGrant.grant.revision));
   });
   assert.equal(receipts.length,7);
   assert.equal(diagnostics.filter(d=>d.outcome==='acknowledged').length,receipts.length+1);
   assert.equal(new Set(diagnostics.map(d=>d.requestId)).size,diagnostics.length);
-  console.log('R2_OFFLINE_PASS legacy=2 automatic=11 revoked=1 acknowledged=8 sqlite=6 matched=6 do_not_persist=1 compacted=1 large_material=1');
+  // All these utterances use the same automatic entry, including after
+  // switching templates and activating an instance with custom intent keywords.
+  const sales=modes.createMode({name:'销售回归',templateType:'sales'});
+  const fde=modes.createMode({name:'交付回归',templateType:'fde'});
+  const custom=modes.createMode({name:'自定义销售回归',templateType:'sales'});
+  const privateRole='私有演示角色定义';
+  modes.updateMode(custom.id,{customContext:privateRole,
+    intentKeywords:[{intent:'sales_quote_request',keywordsCsv:'蓝鲸单'}]});
+  const bind=mode=>{
+    modes.setActiveMode(mode.id);
+    manager.setDynamicActionContext({sessionId:mode.id,modeId:mode.id,modeTemplateType:mode.templateType});
+  };
+  manager.session.sessionStartTime=Date.now()-60000;time=manager.session.sessionStartTime;
+  bind(sales);
+  manager.beginMeetingAutomation();
+  manager.setRealtimeReplyEnabled(true);
+  assert.ok(manager.engine.realtimeReply);
+  silent=true;
+  const priorActions=actions.length;
+  for(const [mode,text] of [
+    [sales,'请给我发一份报价单。'],
+    [sales,'技术要求和部署环境有哪些？'],
+    [fde,'QMS 的审计和权限要怎么做安全评审？'],
+    [custom,'请提供蓝鲸单。'],
+    [custom,'小周，请确认库存。'],
+    [custom,'我先念一下评分标准，再请贵方说明交付日期。'],
+  ]){
+    if(modes.getActiveMode().id!==mode.id)bind(mode);
+    const expected=calls+1;
+    turn(text);
+    await until(()=>calls===expected,'automatic reply in '+mode.templateType);
+    assert.ok(manager.engine.realtimeReply);
+    assert.equal(manager.engine.dynamicActionEngine,null);
+    assert.equal(JSON.parse(lastAutomaticPrompt.split('\n').at(-1)).q,text);
+    assert.doesNotMatch(lastAutomaticPrompt,new RegExp(privateRole));
+    assert.equal(actions.length,priorActions);
+  }
+  assert.equal(legacy,2);
+  assert.equal(calls,17);
+  manager.freezeMeetingAutomation();
+  console.log('R2_OFFLINE_PASS legacy=2 automatic=17 revoked=1 acknowledged=8 sqlite=6 matched=6 do_not_persist=1 compacted=1 large_material=1 cross_mode_questions=6');
 }
 const timeout=setTimeout(()=>app.exit(2),120000);
 run().then(()=>app.exit(0),err=>{console.error(err);app.exit(1)}).finally(()=>clearTimeout(timeout));

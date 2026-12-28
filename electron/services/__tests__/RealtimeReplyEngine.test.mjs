@@ -6,15 +6,20 @@ import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
 const turn = (text,id=text) => ({text,id,time:Date.now(),speaker:'other',revision:1});
 const answer = JSON.stringify({shouldRespond:true,evidence:'not_required',reply:'最多能放多少箱？',sourceIds:[]});
+const silence = JSON.stringify({shouldRespond:false,evidence:'not_required',reply:'',sourceIds:[]});
 function fixture(t) {
   t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
   const requests=[], events=[];
   let allowed=true;
   const engine=new RealtimeReplyEngine({
-    modeId:'sales',sessionGeneration:'one',thirdParties:()=>[],allowed:()=>allowed,
+    modeId:'sales',sessionGeneration:'one',allowed:()=>allowed,
     emit:event=>events.push(event),materials:async()=>[],
     llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',
-      generateContentStructured:(prompt,opts)=>new Promise((resolve,reject)=>requests.push({prompt,opts,resolve,reject}))},
+      generateContentStructured:(prompt,opts)=>{
+        if (!opts.canSend()) return Promise.reject(new Error('send denied'));
+        assert.ok(opts.claimDispatch());
+        return new Promise((resolve,reject)=>requests.push({prompt,opts,resolve,reject}));
+      }},
   });
   return {engine,requests,events,revoke(){allowed=false},async tick(ms){t.mock.timers.tick(ms);await setImmediate()}};
 }
@@ -168,26 +173,22 @@ test('record the actual retrieval path and digest of the context sent under the 
   engine.stop();
 });
 
-test('unrelated navigation does not reset the debounce or replace the in-flight question',async t=>{
+test('a newer final replaces the pending turn and the model can stay silent',async t=>{
   const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
   engine.onFinal(turn('仓库能放多少箱？'));
   await tick(200);
   engine.onFinal(turn('请看下一页。'));
-  await tick(149);
+  await tick(349);
   assert.equal(requests.length,0);
   await tick(1);
-  assert.equal(requests.length,1);
-  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'仓库能放多少箱？');
-  engine.onFinal(turn('我们先翻到第三页。'));
-  assert.equal(requests[0].opts.abortSignal.aborted,false);
-  requests[0].resolve(answer);
+  const sent=JSON.parse(requests[0].prompt.split('\n').at(-1));
+  assert.equal(sent.q,'请看下一页。');
+  assert.equal(sent.history.s1.text,'仓库能放多少箱？');
+  requests[0].resolve(silence);
   await tick(350);
+  assert.deepEqual(events,[]);
   assert.equal(requests.length,1);
-  assert.equal(engine.ack(events[0].key).question.text,'仓库能放多少箱？');
-  engine.onFinal(turn('请看下一页，运费怎么算？'));
-  await tick(350);
-  assert.equal(requests.length,2);
-  engine.stop();
 });
 
 test('keep both historical turns; a newly received retraction of sent context cancels stale output',async t=>{
@@ -211,56 +212,31 @@ test('keep both historical turns; a newly received retraction of sent context ca
   engine.stop();
 });
 
-test('presentation instructions cannot replace the active request',async t=>{
-  const {engine,requests,events,tick}=fixture(t);
-  engine.onFinal(turn('库房要预留多少箱？'));
-  await tick(350);
-  for(const text of ['我们先把投影调亮一点。','大家先看这张曲线图。','请把屏幕调暗一些。']){
-    engine.onFinal(turn(text));
-    assert.equal(requests[0].opts.abortSignal.aborted,false,text);
-  }
-  requests[0].resolve(answer);
+test('presentation instructions containing an implicit request reach the model intact',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const text='我先念一下评分标准，再请贵方说明交付日期。';
+  engine.onFinal(turn(text));
   await tick(350);
   assert.equal(requests.length,1);
-  assert.ok(engine.ack(events[0].key));
-  engine.onFinal(turn('看这张曲线图，最高值是多少？'));
-  await tick(350);
-  assert.equal(requests.length,2);
-  engine.stop();
+  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,text);
 });
 
-test('meeting navigation and late self speech preserve the current question',async t=>{
+test('late self speech preserves the current question while a live self final retracts it',async t=>{
   const {engine,requests,events,tick}=fixture(t);
-  // A genuinely unrelated backfill falls outside the six-turn input window.
-  for(let i=0;i<6;i++)engine.onFinal({...turn('先前说明'+i),speaker:'me',time:500+i});
-  const q=turn('上车时间确定了吗？');
-  engine.onFinal(q);
-  await tick(150);
-  engine.onFinal(turn('请大家先看图表。'));
-  await tick(200);
-  assert.equal(requests.length,1);
-  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,q.text);
-  for(const text of ['大家先看这张图。','我们先暂停五分钟。','请大家看一下屏幕。']){
-    engine.onFinal(turn(text));
-    assert.equal(requests[0].opts.abortSignal.aborted,false,text);
-  }
-  engine.onFinal({...turn('上一轮已经说过了。'),speaker:'me',time:Date.now()-4800});
+  t.after(()=>engine.stop());
+  for(let i=0;i<6;i++) engine.onFinal({...turn('先前说明'+i),speaker:'me',time:500+i});
+  engine.onFinal(turn('上车时间确定了吗？'));
+  await tick(350);
+  engine.onFinal({...turn('上一轮已经说过了。'),speaker:'me',time:100});
   assert.equal(requests[0].opts.abortSignal.aborted,false);
-  engine.onFinal({...turn('早先的说明。'),speaker:'me',finalizedAt:q.time-100});
-  assert.equal(requests[0].opts.abortSignal.aborted,false);
-  engine.onFinal({...turn('好的。'),speaker:'me'});
   requests[0].resolve(answer);
+  await tick(0);
+  assert.ok(engine.ack(events[0].key));
+  engine.onFinal({...turn('好的。'),speaker:'me'});
+  assert.deepEqual(events.map(event=>event.type),['show','retract']);
   await tick(350);
   assert.equal(requests.length,1);
-  assert.ok(engine.ack(events[0].key));
-  engine.onFinal({...turn('早先的发言。'),speaker:'me',time:q.time-4000});
-  assert.equal(events.length,1);
-  engine.onFinal({...turn('我已经找到答案了。'),speaker:'me'});
-  assert.deepEqual(events.map(e=>e.type),['show','retract']);
-  engine.onFinal(turn('请大家先看图表，入场费是多少？'));
-  await tick(350);
-  assert.equal(requests.length,2);
-  engine.stop();
 });
 
 test('late self identity revisions still invalidate the original question',async t=>{
@@ -305,13 +281,13 @@ test('an old final is indexed but cannot replace a live request or renew its dea
   engine.stop();
 });
 
-test('late unrelated revisions and named withdrawals keep the current question and its deadline',async t=>{
+test('late unrelated edits keep the current question and its original deadline',async t=>{
   const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
   engine.onFinal({...turn('彩排在午后。','old'),time:100});
   for(let i=0;i<12;i++) engine.onFinal({...turn('休息。','h'+i),speaker:'me'});
   engine.onFinal(turn('仓库能放几箱？','live'));
   await tick(180);
-  engine.onFinal(turn('先等一下，我把话筒挪一下。'));
   engine.onFinal({...turn('把刚才的彩排取消了。'),time:101});
   await tick(169);
   assert.equal(requests.length,0);
@@ -319,19 +295,13 @@ test('late unrelated revisions and named withdrawals keep the current question a
   assert.equal(requests.length,1);
   assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'仓库能放几箱？');
   engine.onFinal({...turn('场地布置完成。','old'),revision:2,time:100,finalizedAt:Date.now()});
-  for(const text of ['各位请切到第六页。','各位先看这张示意图。','今天展馆里有点冷。']){
-    engine.onFinal(turn(text));
-    assert.equal(requests[0].opts.abortSignal.aborted,false,text);
-  }
+  assert.equal(requests[0].opts.abortSignal.aborted,false);
   requests[0].resolve(answer);
-  await tick(350);
-  assert.equal(requests.length,1);
+  await tick(0);
   assert.equal(engine.ack(events[0].key).question.id,'live');
-  engine.onFinal(turn('先撤回之前的问题。'));
-  assert.equal(events.at(-1).type,'retract');
-  await tick(350);
+  await tick(2650);
+  assert.deepEqual(events.map(event=>event.type),['show','retract']);
   assert.equal(requests.length,1);
-  engine.stop();
 });
 
 test('late revisions to sent evidence still cancel the request',async t=>{
@@ -475,7 +445,7 @@ test('a stale candidate is never shown after its version changed while waiting',
 test('self-answer cancels the pending question but a new question still waits 350 ms',async t=>{
   const {engine,requests,tick}=fixture(t);
   engine.onFinal(turn('几号发货？'));await tick(349);
-  engine.onFinal(turn('单子上写着，我看到了。'));await tick(351);
+  engine.onFinal({...turn('单子上写着，我看到了。'),speaker:'me'});await tick(351);
   assert.equal(requests.length,0);
   engine.onFinal(turn('我看到了新报价，运费怎么算？'));await tick(349);
   assert.equal(requests.length,0);await tick(1);
@@ -502,7 +472,7 @@ test('self-answer clears a held reply and retracts a visible or acknowledged car
     requests.at(-1).resolve(answer);await tick(0);
     const key=events[0]?.key;
     if(state==='acknowledged') assert.ok(engine.ack(key));
-    engine.onFinal(turn('我看到了。','resolved-'+state));
+    engine.onFinal({...turn('我看到了。','resolved-'+state),speaker:'me'});
     engine.onSelfSpeaking(false);await tick(350);
     if(state==='held') assert.deepEqual(events,[]);
     else {
@@ -516,33 +486,31 @@ test('self-answer clears a held reply and retracts a visible or acknowledged car
   engine.stop();
 });
 
-test('ordinary acknowledgments keep pending work, explicit dismissal cancels it',async t=>{
-  const {engine,requests,tick}=fixture(t);
-  engine.onFinal(turn('剩余库存多少？'));engine.onFinal(turn('嗯。'));await tick(350);
-  assert.equal(requests.length,1);
-  engine.onFinal(turn('这题不必回应。'));
-  assert.ok(requests[0].opts.abortSignal.aborted);
-  engine.stop();
+test('an acknowledgment is interpreted by the model even without a question mark',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  engine.onFinal(turn('嗯。'));
+  await tick(350);
+  assert.equal(JSON.parse(requests[0].prompt.split('\n').at(-1)).q,'嗯。');
+  requests[0].resolve(silence);
+  await tick(0);
+  assert.deepEqual(events,[]);
 });
 
-test('a withdrawal cancels pending, in-flight and displayed replies without becoming a question',async t=>{
+test('a new final aborts stale generation and the model can decline the withdrawal',async t=>{
   const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
   engine.onFinal(turn('预计何时到货？'));
-  engine.onFinal(turn('撤回刚才的问题。'));await tick(350);
-  assert.equal(requests.length,0);
-  engine.onFinal(turn('那库存多少？'));await tick(350);
+  await tick(350);
   engine.onFinal(turn('刚才那句作废。'));
   assert.ok(requests[0].opts.abortSignal.aborted);
-  requests[0].resolve(answer);await tick(350);
-  assert.equal(requests.length,1);
-  assert.deepEqual(events,[]);
-  engine.onFinal(turn('包装尺寸呢？'));await tick(350);
-  requests[1].resolve(answer);await tick(0);
-  assert.ok(engine.ack(events[0].key));
-  engine.onFinal(turn('撤回上一条。'));await tick(350);
-  assert.deepEqual(events.map(e=>e.type),['show','retract']);
+  requests[0].resolve(answer);
+  await tick(350);
   assert.equal(requests.length,2);
-  engine.stop();
+  assert.equal(JSON.parse(requests[1].prompt.split('\n').at(-1)).q,'刚才那句作废。');
+  requests[1].resolve(silence);
+  await tick(0);
+  assert.deepEqual(events,[]);
 });
 
 test('withdrawal followed by a new question sends both clauses intact',async t=>{
@@ -580,26 +548,20 @@ test('a valid silent decision produces no display or retry',async t=>{
   engine.stop();
 });
 
-test('only unambiguous dismissals suppress generation, never a new question or request',async t=>{
-  const {engine,requests,tick}=fixture(t);
+test('dismissals, business cancellations and questions are passed through unchanged',async t=>{
+  const {engine,requests,events,tick}=fixture(t);
   t.after(()=>engine.stop());
-  for(const text of ['找到了。','我看到了。','我已经找到了，不用再查了。','报告上写着，我们已经找到了。','撤回刚才的请求。']){
+  const finals=['报告上写着，我们已经找到了。','撤回刚才的请求。','把刚才那批订单的退款取消了。',
+    '你们找到了几处问题','撤回上一条改为确认新的截止日期。','请确认到货时间。上一个问题不必回应。'];
+  for(const [i,text] of finals.entries()) {
     engine.onFinal(turn(text));
     await tick(350);
-  }
-  assert.equal(requests.length,0);
-  for(const text of ['你们找到了几处问题？','你们排查后找到了什么原因？','你们找到了几处问题',
-    '撤回刚才的请求后请确认新的交付日期。','撤回上一条并告诉我交货时间。','撤回上一条请确认新时间。',
-    '撤回上一条改为确认新的截止日期。','撤回刚才的请求还需要什么材料',
-    '请确认本周能否交货，上一题不用回答了。','请报价，上一题跳过。','请确认到货时间。上一个问题不必回应。']){
-    const before=requests.length;
-    engine.onFinal(turn(text));
-    await tick(350);
-    assert.equal(requests.length,before+1);
+    assert.equal(requests.length,i+1);
     assert.equal(JSON.parse(requests.at(-1).prompt.split('\n').at(-1)).q,text);
-    requests.at(-1).resolve(answer);
+    requests.at(-1).resolve(silence);
     await tick(0);
   }
+  assert.deepEqual(events,[]);
 });
 
 for (const text of ['明天可以交货吗？上一题我看到了，不用了。','报价多少？运费我找到了，不用了。',
@@ -723,27 +685,24 @@ test('consecutive source removals refill the six most recent valid turns',async 
   assert.deepEqual(Object.values(data.history).map(t=>t.text),[1,2,3,4,5,6].map(i=>'先前说明'+i));
 });
 
-test('withdrawal on shared microphones cancels a hidden candidate and preserves other speakers',async t=>{
+test('a final from an unidentified speaker invalidates the held card and reaches the model',async t=>{
   const {engine,requests,events,tick}=fixture(t);
+  t.after(()=>engine.stop());
   engine.onFinal({...turn('库存三箱。'),speaker:'me'});
-  engine.onFinal({...turn('撤回上一条。'),speaker:'unknown'});
-  await tick(350);
-  assert.equal(requests.length,0);
   engine.onFinal({...turn('现场能放几箱？'),speaker:'unknown'});
   await tick(350);
-  assert.match(requests[0].prompt,/库存三箱/);
   engine.onSelfSpeaking(true);
-  requests[0].resolve(answer);await tick(0);
+  requests[0].resolve(answer);
+  await tick(0);
   engine.onFinal({...turn('刚才那句作废。'),speaker:'unknown'});
   engine.onSelfSpeaking(false);
   await tick(350);
+  const sent=JSON.parse(requests[1].prompt.split('\n').at(-1));
+  assert.equal(sent.q,'刚才那句作废。');
+  assert.equal(sent.history.s1.text,'库存三箱。');
+  requests[1].resolve(silence);
+  await tick(0);
   assert.deepEqual(events,[]);
-  assert.equal(requests.length,1);
-  engine.onFinal(turn('怎么撤回申请？'));
-  await tick(350);
-  assert.equal(requests.length,2);
-  assert.match(requests[1].prompt,/现场能放几箱.*刚才那句作废/);
-  engine.stop();
 });
 
 test('unauthorized and non-transmitted source identifiers never surface',async t=>{
@@ -773,43 +732,41 @@ test('a repeated withdrawal cannot delete another turn or let an old result thro
   engine.onFinal(turn('撤回刚才的问题，嗯。'));
   assert.ok(requests[1].opts.abortSignal.aborted);
   requests[1].resolve(answer);await tick(350);
-  assert.equal(requests.length,2);
+  assert.equal(requests.length,3);
+  requests[2].resolve(silence);await tick(0);
   assert.deepEqual(events,[]);
   engine.stop();
 });
 
-test('mode switch preserves only same-meeting turns, aborts old work and refreshes addressees',async t=>{
+test('mode switch preserves same-meeting turns and aborts old work',async t=>{
   const {engine,requests,events,tick}=fixture(t);
   engine.onFinal({...turn('乙单报价三万。'),speaker:'me'});
   engine.onFinal(turn('旧问题？'));await tick(350);
   assert.equal(engine.changeMode('another',{modeId:'wrong'}),false);
-  assert.ok(engine.changeMode('one',{modeId:'custom',thirdParties:()=>['小李'],materials:async()=>[],allowed:()=>true}));
+  assert.ok(engine.changeMode('one',{modeId:'custom',materials:async()=>[],allowed:()=>true}));
   assert.ok(requests[0].opts.abortSignal.aborted);
   requests[0].resolve(answer);await tick(0);
   engine.onFinal(turn('小李，请报库存。'));await tick(350);
-  assert.equal(requests.length,1);
+  assert.equal(requests.length,2);
+  requests[1].resolve(silence);await tick(0);
   for(let i=0;i<8;i++)engine.onFinal({...turn('无关包装'+i),speaker:'me'});
   engine.onFinal(turn('乙单报价多少？'));await tick(350);
-  assert.match(requests[1].prompt,/乙单报价三万/);
-  assert.match(requests[1].prompt,/custom/);
+  assert.match(requests[2].prompt,/乙单报价三万/);
+  assert.match(requests[2].prompt,/custom/);
   assert.deepEqual(events,[]);
   engine.stop();
 });
 
-test('a withdrawal targets the substantive turn across filler and cannot create a card',async t=>{
+test('the model receives the complete discussion around a withdrawal',async t=>{
   const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
   engine.onFinal(turn('乙单报价三万。'));
   engine.onFinal(turn('嗯。'));
   engine.onFinal(turn('撤回刚才的报价。'));
   await tick(350);
-  assert.equal(requests.length,0);
-  engine.onFinal(turn('乙单报价多少？'));await tick(350);
-  assert.match(requests[0].prompt,/三万.*撤回刚才的报价/);
-  engine.onFinal(turn('刚刚的问题我撤回。'));await tick(350);
-  assert.ok(requests[0].opts.abortSignal.aborted);
-  requests[0].resolve(answer);await tick(350);
-  assert.equal(requests.length,1);
-  engine.stop();
+  const sent=JSON.parse(requests[0].prompt.split('\n').at(-1));
+  assert.equal(sent.q,'撤回刚才的报价。');
+  assert.deepEqual(Object.values(sent.history).map(turn=>turn.text),['乙单报价三万。','嗯。']);
 });
 
 test('the question focus is separate from the original turn stored on acknowledgement',async t=>{
@@ -822,20 +779,34 @@ test('the question focus is separate from the original turn stored on acknowledg
   engine.stop();
 });
 
-test('a merged turn invalidates its prior request and deduplicates the constituent finals',async t=>{
+test('a merge before dispatch sends only the combined question and deduplicates the raw finals',async t=>{
   const {engine,requests,tick,events}=fixture(t);
+  t.after(()=>engine.stop());
+  const old=turn('运费多少？','a');
+  engine.onFinal(old);await tick(100);
+  const merged={...old,text:'运费多少？含税吗？',rawSegmentIds:['a','b'],finalizedAt:Date.now()};
+  engine.onFinal(merged);
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.equal(engine.isDuplicate('b',0),true);
+  engine.onFinal(merged);
+  requests[0].resolve(answer);await tick(0);
+  assert.deepEqual(engine.ack(events[0].key).question,merged);
+});
+
+test('a merge after dispatch invalidates the reply without spending a second request',async t=>{
+  const {engine,requests,tick,events}=fixture(t);
+  t.after(()=>engine.stop());
   const old=turn('运费多少？','a');
   engine.onFinal(old);await tick(350);
   const merged={...old,text:'运费多少？含税吗？',rawSegmentIds:['a','b']};
   engine.onFinal(merged);
   assert.ok(requests[0].opts.abortSignal.aborted);
   requests[0].resolve(answer);await tick(350);
-  assert.equal(requests.length,2);
+  assert.equal(requests.length,1);
   assert.equal(engine.isDuplicate('b',0),true);
-  engine.onFinal(merged);
-  requests[1].resolve(answer);await tick(0);
-  assert.deepEqual(engine.ack(events[0].key).question,merged);
-  engine.stop();
+  assert.equal(engine.index.get('a').text,merged.text);
+  assert.deepEqual(events,[]);
 });
 
 test('a named approval withdrawal invalidates the matching decision before or during generation',async t=>{
@@ -896,7 +867,9 @@ test('withdrawal retains both subjects rather than rewriting history',async t=>{
     engine.onFinal(turn(text));
     assert.ok(engine.index.get(text+'q'));
     await tick(350);
-    assert.equal(requests.length,0);
+    assert.equal(JSON.parse(requests.at(-1).prompt.split('\n').at(-1)).q,text);
+    requests.at(-1).resolve(silence);
+    await tick(0);
   }
   engine.stop();
 });
@@ -938,13 +911,108 @@ test('one symmetric encoding per revision, absolute deadline, no post-question l
   const q=turn('本页的费率是多少？');
   engine.onFinal({...q,finalizedAt:Date.now()-25});
   await tick(200);
-  engine.onFinal(turn('请看下一页。'));
+  engine.onFinal({...turn('请看下一页。'),historical:true});
   await tick(124);assert.equal(requests.length,0);
   await tick(1);assert.equal(requests.length,1);
   assert.doesNotMatch(requests[0].prompt,/请看下一页/);
   assert.deepEqual(paths,['hybrid']);
   assert.equal(calls.filter(x=>x===q.text).length,1);
   engine.stop();
+});
+
+test('pending historical encoding cannot block mixed retrieval from ready history',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const pending=Promise.withResolvers();
+  const vector=Array(384).fill(1), queries=[], paths=[];
+  engine.deps.local={name:'local',space:'',symmetric:true,isReady:()=>true,
+    embed:async text=>text==='older vector pending' ? pending.promise : vector,
+    embedQuery:async text=>{queries.push(text);return vector;}};
+  engine.deps.onRetrieval=row=>paths.push(row.actualPath);
+  engine.onFinal({...turn('service expiration','ready'),time:100,historical:true});
+  await tick(0);
+  engine.onFinal({...turn('older vector pending','pending'),time:101,historical:true});
+  engine.onFinal({...turn('maintenance deadline','exact'),time:102,historical:true});
+  for(let i=0;i<6;i++) engine.onFinal({...turn('recent '+i),time:200+i,historical:true});
+  engine.onFinal(turn('maintenance deadline?','q'));
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.deepEqual(queries,['maintenance deadline?']);
+  assert.deepEqual(paths,['hybrid']);
+  const history=Object.values(JSON.parse(requests[0].prompt.split('\n').at(-1)).history).map(row=>row.text);
+  assert.ok(history.includes('service expiration'));
+  assert.ok(history.includes('maintenance deadline'));
+  assert.ok(engine.index.vector(engine.index.get('q')));
+  pending.resolve(vector);
+  requests[0].resolve(silence);
+  await tick(0);
+  assert.equal(requests.length,1);
+});
+
+test('the lexical leader stays in the serialized hybrid prompt under budget pressure',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const queryVector=Array.from({length:384},(_,i)=>Number(i===0));
+  const weakVector=Array.from({length:384},(_,i)=>i===0?0.5:i===1?1:0);
+  const correction='atlas venue red hall cancellation confirmed';
+  const longMatch='atlas venue '+'物流排期与现场准备。'.repeat(440);
+  const record=(id,text,time)=>engine.onFinal({...turn(text,id),time,historical:true});
+  record('correction',correction,1);
+  record('large',longMatch,2);
+  assert.ok(engine.index.acceptVector('large',1,'',queryVector));
+  for(let i=0;i<5;i++) {
+    record('d'+i,'atlas venue logistics schedule old proposal memo '+i,3+i);
+    assert.ok(engine.index.acceptVector('d'+i,1,'',weakVector));
+  }
+  for(let i=0;i<6;i++) record('r'+i,'近期工作进度记录。'.repeat(100)+i,20+i);
+  engine.deps.local={name:'local',space:'',symmetric:true,isReady:()=>true,embed:async()=>queryVector};
+  const paths=[];
+  engine.deps.onRetrieval=sample=>paths.push(sample.actualPath);
+  engine.onFinal(turn('atlas venue cancellation','q'));
+  await tick(350);
+  assert.equal(requests.length,1);
+  assert.deepEqual(paths,['hybrid']);
+  const {estimateQCloudInputTokens}=loadReplyModule('electron/llm/QCloudRequestPolicy.ts');
+  const {prompt}=requests[0];
+  assert.ok(estimateQCloudInputTokens(prompt)<=8000);
+  const payload=JSON.parse(prompt.split('\n').at(-1));
+  const texts=Object.values(payload.history).map(row=>row.text);
+  assert.equal(payload.q,'atlas venue cancellation');
+  assert.equal(texts[0],correction);
+  assert.ok(!texts.includes(longMatch));
+  assert.match(texts.at(-1),/5$/);
+});
+
+test('a timed-out vector stays the only queued query until the worker responds',async t=>{
+  const {engine,requests,tick}=fixture(t);
+  t.after(()=>engine.stop());
+  const historyJob=Promise.withResolvers();
+  const queryJob=Promise.withResolvers();
+  const vec=Array.from({length:384},(_,i)=>Number(i===0));
+  const paths=[];
+  let queries=0;
+  engine.deps.local={name:'local',space:'',symmetric:true,isReady:()=>true,
+    embed:async text=>text==='blocked' ? historyJob.promise : vec,
+    embedQuery:async()=>{queries++;return queryJob.promise;}};
+  engine.deps.onRetrieval=sample=>paths.push(sample.actualPath);
+  engine.onFinal({...turn('historic venue','older'),time:100,historical:true});
+  await tick(0);
+  engine.onFinal({...turn('blocked','blocked'),time:101,historical:true});
+  for(let i=0;i<6;i++) engine.onFinal({...turn('recent '+i),time:200+i,historical:true});
+  for(let i=0;i<30;i++) {
+    engine.onFinal(turn('venue question '+i,'q'+i));
+    await tick(350);await tick(16);
+    assert.equal(requests.length,i+1);
+    requests.at(-1).resolve(silence);await tick(0);
+  }
+  assert.equal(queries,1);
+  assert.deepEqual(paths,Array(30).fill('bm25'));
+  queryJob.resolve(vec);await tick(0);
+  engine.onFinal(turn('venue question after query resumes','resumed'));
+  await tick(350);
+  assert.equal(queries,2);
+  assert.equal(paths.at(-1),'hybrid');
+  historyJob.resolve(vec);
 });
 
 test('a pending shared vector never extends the 370ms cutoff and can still populate the index',async t=>{
@@ -956,7 +1024,7 @@ test('a pending shared vector never extends the 370ms cutoff and can still popul
   await tick(350);await tick(20);
   assert.equal(requests.length,1);assert.equal(calls,1);
   work.resolve(Array(384).fill(1));await tick(10);
-  assert.equal(engine.index.caughtUp(new Set()),true);
+  assert.equal(engine.index.hasVector(new Set()),true);
   assert.equal(requests.length,1);engine.stop();
 });
 

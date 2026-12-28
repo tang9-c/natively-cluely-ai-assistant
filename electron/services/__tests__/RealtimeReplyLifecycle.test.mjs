@@ -60,9 +60,9 @@ test('stop freezes both inference paths while draining tail finals into the sess
   const Engine=new Function(ts.transpileModule('class Engine {'+body+'}',{compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';return Engine')();
   let drained=0,stopped=0;const controller=new AbortController();
   const e=Object.assign(new Engine(),{activeWhatToSayAbortController:controller,session:{retainOriginals(){},handleTranscript:x=>{drained++;return {segment:x}}},
-    clearDynamicActionContext(){stopped++},clearSpeculativeAnswerState(){},speculativeTimer:null});
+    setRealtimeReplyEnabled(value){assert.equal(value,false);stopped++},clearDynamicActionContext(){stopped++},clearSpeculativeAnswerState(){},speculativeTimer:null});
   e.freezeMeetingAutomation();e.handleTranscript(make(1));
-  assert.deepEqual([stopped,drained],[1,1]);assert.ok(controller.signal.aborted);
+  assert.deepEqual([stopped,drained],[2,1]);assert.ok(controller.signal.aborted);
 });
 
 test('real transcript route skips all history scans on append and suppresses live indexing during drain',()=>{

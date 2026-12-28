@@ -79,6 +79,7 @@ function isElectronNodeTestRuntime(): boolean {
 
 interface StructuredGenerationOptions {
   canSend?: () => boolean;
+  claimDispatch?: () => boolean;
   taskLabel?: string;
   perProviderTimeoutMs?: number;
   totalTimeoutMs?: number;
@@ -129,6 +130,7 @@ export interface R2ProviderTiming {
 
 interface ProviderRequestOptions {
   canSend?: () => boolean;
+  claimDispatch?: () => boolean;
   transcriptOnly?: boolean;
   structuredOutput?: boolean;
   maxOutputTokens?: number;
@@ -154,9 +156,15 @@ function assertCanSend(options: ProviderRequestOptions) {
   if (options.canSend?.() === false) throw new Error('Request no longer current');
 }
 
+// R2 claims its turn after queueing and the final permission check.
+function assertDispatch(options: ProviderRequestOptions) {
+  assertCanSend(options);
+  if (options.claimDispatch?.() === false) throw new Error('Request already sent');
+}
+
 // Guarded vision retries must return through assertCanSend before another attempt.
 function sdkRequestOptions(options: ProviderRequestOptions) {
-  assertCanSend(options);
+  assertDispatch(options);
   const { timeoutMs, abortSignal, qcloudRequestClass } = options;
   const singleAttempt = qcloudRequestClass === 'realtime_reply' ||
     (options.canSend && options.dataScopes?.includes('screenshots'));
@@ -2055,7 +2063,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (!this.client) throw new Error('Selected Gemini model is not configured');
     this.assertOutboundScopes('gemini', message, undefined, options.dataScopes ?? []);
     await this.rateLimiters.gemini.acquire(options.abortSignal);
-    assertCanSend(options);
+    assertDispatch(options);
     // @ts-ignore
     const response = await this.client.models.generateContent({
       model: modelId,
@@ -2094,6 +2102,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       disableRetries: true,
       abortSignal: requestController.signal,
       canSend: options.canSend,
+      claimDispatch: options.claimDispatch,
       requestId: options.requestId,
       timingSink: options.timingSink,
       qcloudRequestClass: options.qcloudRequestClass,
@@ -2746,7 +2755,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       }
 
       const requestBody = JSON.stringify(body);
-      assertCanSend(_options);
+      assertDispatch(_options);
       if (r2) r2.fetchAt = performance.now();
       const response = await llmFetch(endpointUrl, {
         method: 'POST',
