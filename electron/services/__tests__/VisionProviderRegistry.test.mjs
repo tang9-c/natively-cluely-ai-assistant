@@ -43,8 +43,10 @@ test('processing startup connects the active helper to vision before the first s
     const processing = new ProcessingHelper({});
     assert.equal(globalThis.__nativelyGetLLMHelper?.(), processing.getLLMHelper());
     const provider = buildVisionProviders(inputs).find(p => p.id === 'natively');
-    const result = await provider.invoke({ optimized: { path: 'fixture.png' }, userPrompt: 'q', systemPrompt: 's' });
-    assert.deepEqual(result, ['natively', 'q', 's', 'fixture.png']);
+    const signal = new AbortController().signal;
+    const result = await provider.invoke({ optimized: { path: 'fixture.png' }, userPrompt: 'q', systemPrompt: 's', signal });
+    assert.deepEqual(result, ['natively', 'q', 's', 'fixture.png', signal]);
+    assert.equal(result[4], signal);
   } finally {
     if (previous) globalThis.__nativelyGetLLMHelper = previous;
     else delete globalThis.__nativelyGetLLMHelper;

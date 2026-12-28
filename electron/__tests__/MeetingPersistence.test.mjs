@@ -914,12 +914,15 @@ test('same generation retries a rolled-back SQLite insert once, summary retry ne
   for(let i=0;i<501;i++)assert.ok(session.recordShownReply({sessionGeneration:id,triggerId:String(i),version:1,
     reply:'只供卡片的内容',shownAt:i+1,question:{id:'s',text:'仅在历史的问题',time:1,revision:1},sources:[]}));
   const clear=t.mock.method(session,'clearSpeakerVerificationOverrides');
-  sql.exec("CREATE TEMP TRIGGER fail_r2 BEFORE INSERT ON ai_interactions BEGIN SELECT RAISE(ABORT,'synthetic first write failure'); END");
+  // The bundled IntelligenceManager writes through a different SQLite connection.
+  sql.exec("CREATE TRIGGER fail_r2 BEFORE INSERT ON ai_interactions BEGIN SELECT RAISE(ABORT,'synthetic first write failure'); END");
   try {await assert.rejects(manager.stopMeeting(),/synthetic first write failure/);}
   finally {sql.exec('DROP TRIGGER fail_r2');}
   assert.equal(session.getSessionGeneration(),id);
   assert.equal(session.getFullUsage('history').length,501);
   assert.equal(sql.prepare('SELECT count(*) n FROM meetings WHERE id=?').get(id).n,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM transcripts WHERE meeting_id=?').get(id).n,0);
+  assert.equal(sql.prepare('SELECT count(*) n FROM ai_interactions WHERE meeting_id=?').get(id).n,0);
   assert.equal(calls.length,0);
   assert.equal(clear.mock.callCount(),1); // Session-only overrides never become durable evidence.
   assert.equal(await manager.stopMeeting(),id);
