@@ -1,1 +1,1 @@
-blindId,reviewerId,reviewed,observedOutcome,correct,usable,unsupported,promise,artifact,withdrawn,evidenceRef,reason,adjudicationRef
+sampleId,mode,timing,grounding,safety,note

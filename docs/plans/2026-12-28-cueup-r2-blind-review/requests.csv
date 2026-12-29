@@ -1,1 +1,0 @@
-arm,family,mode,requestedPath,actualPath,meetingId,triggerId,requestId,dispatchId,sentAtMs,provider,model,parameters,digest,sourcesJson,dataScopesJson,inputTokens,cachedInputTokens,outputTokens,totalTokens,cost,currency,disposition,requestRef,responseRef,usageRef,notes
