@@ -82,6 +82,20 @@ test('a query vector alone cannot provide hybrid retrieval evidence',()=>{
   assert.equal(r.search('报价多少？',new Set(['q']),vec).path,'bm25');
 });
 
+test('vectors without a positive match keep the BM25 path and ordering',()=>{
+  const index=new RealtimeReplyRetriever('local');
+  const query=Array(384).fill(0), opposite=Array(384).fill(0), orthogonal=Array(384).fill(0);
+  query[0]=1;
+  opposite[0]=-1;
+  orthogonal[1]=1;
+  index.upsert(turn('exact','maintenance deadline'));
+  index.upsert(turn('other','service expiration'));
+  assert.ok(index.acceptVector('exact',1,'local',orthogonal));
+  assert.ok(index.acceptVector('other',1,'local',opposite));
+  const fallback=index.search('maintenance deadline',new Set(),query);
+  assert.deepEqual(fallback,index.search('maintenance deadline',new Set()));
+});
+
 test('fusion uses exactly 30 positive matches per channel, stable across ties and exclusions',()=>{
   const index=new RealtimeReplyRetriever('local');
   const query=Array(384).fill(0), orthogonal=Array(384).fill(0);

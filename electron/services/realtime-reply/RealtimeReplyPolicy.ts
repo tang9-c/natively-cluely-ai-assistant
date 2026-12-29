@@ -1,5 +1,8 @@
 export type Turn = { historical?: boolean; rawSegmentIds?: string[]; order?: number; id: string; revision: number; time: number; finalizedAt?: number; text: string; speaker: 'me' | 'other' | 'unknown' };
-export type Source = Pick<Turn, 'id' | 'revision' | 'text'> & { speaker?: Turn['speaker']; chunkIndex?: number; fingerprint?: string; contentVersion?: string; kind: 'transcript' | 'reference_files' };
+export type Source = Pick<Turn, 'id' | 'text'> & (
+  { kind: 'transcript'; revision: number; speaker?: Turn['speaker']; chunkIndex?: never } |
+  { kind: 'reference_files'; revision: string; chunkIndex: number }
+);
 
 export type RealtimeReplyResult = {
   shouldRespond: true;

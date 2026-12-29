@@ -1422,15 +1422,24 @@ export function initializeIpcHandlers(appState: AppState): void {
       || (options !== undefined && options?.mode !== 'replace' && options?.mode !== 'patch')) {
       return { success: false, error: 'invalid_scopes' };
     }
+    let change: ReturnType<SettingsManager['saveProviderDataScopes']>;
     try {
-      const settings = SettingsManager.getInstance();
-      settings.setProviderDataScopes(scopes, options);
-      const saved = settings.get('providerDataScopes') ?? {};
-      appState.getRAGManager()?.initializeEmbeddings(buildEmbeddingRuntimeConfig());
-      broadcast('provider-data-scopes-changed', saved);
-      return { success: true };
+      change = SettingsManager.getInstance().saveProviderDataScopes(scopes, options);
     } catch {
       return { success: false, error: 'storage_failed' };
+    }
+    const { saved, notify } = change;
+    broadcast('provider-data-scopes-changed', saved);
+    try {
+      try {
+        notify();
+      } finally {
+        appState.getRAGManager()?.initializeEmbeddings(buildEmbeddingRuntimeConfig());
+      }
+      return { success: true };
+    } catch (error) {
+      console.warn('[IPC] Configuration update after saving provider data scopes failed:', redactForLog([error]));
+      return { success: true, warning: 'configuration_update_failed' };
     }
   });
   safeHandle('get-screen-understanding-mode', async () =>
@@ -6194,16 +6203,6 @@ export function initializeIpcHandlers(appState: AppState): void {
       return { success: true, deleted };
     } catch (e: any) {
       console.error('[IPC] modes:delete-reference-file error:', e);
-      return { success: false, error: e.message };
-    }
-  });
-
-  safeHandle('modes:set-reference-file-publish', async (_, modeId: string, fileId: string, enabled: boolean) => {
-    try {
-      const { ModesManager } = require('./services/ModesManager');
-      return ModesManager.getInstance().setRealtimeReplyPublish(modeId, fileId, enabled);
-    } catch (e: any) {
-      console.error('[IPC] modes:set-reference-file-publish error:', e);
       return { success: false, error: e.message };
     }
   });

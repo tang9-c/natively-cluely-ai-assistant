@@ -3105,17 +3105,13 @@ export class DatabaseManager {
     // System KV Store (app_state)
     // ============================================
 
-    public getAppState(key: string, strict = false): string | null {
-        if (!this.db) {
-            if (strict) throw new Error('Database not initialized');
-            return null;
-        }
+    public getAppState(key: string): string | null {
+        if (!this.db) return null;
         try {
             const stmt = this.db.prepare('SELECT value FROM app_state WHERE key = ?');
             const row = stmt.get(key) as { value: string } | undefined;
             return row ? row.value : null;
         } catch (error) {
-            if (strict) throw error;
             console.error(`[DatabaseManager] Failed to get app_state for key: ${key}`, error);
             return null;
         }
@@ -3129,16 +3125,6 @@ export class DatabaseManager {
         } catch (error) {
             console.error(`[DatabaseManager] Failed to set app_state for key: ${key}`, error);
             return false;
-        }
-    }
-
-    public deleteAppState(key: string): void {
-        if (!this.db) return;
-        try {
-            const stmt = this.db.prepare('DELETE FROM app_state WHERE key = ?');
-            stmt.run(key);
-        } catch (error) {
-            console.error(`[DatabaseManager] Failed to delete app_state for key: ${key}`, error);
         }
     }
 

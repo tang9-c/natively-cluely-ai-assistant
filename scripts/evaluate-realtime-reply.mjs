@@ -50,10 +50,14 @@ function sourceKeys(sources) {
     if (!source || !nonempty(source.id) || source.authorized === false || source.revoked === true ||
         source.current === false ||
         source.internalOnly === true || source.withdrawn === true ||
-        !['transcript','reference_files'].includes(source.kind) || !Number.isSafeInteger(source.revision) ||
-        source.revision < 0 || (source.kind === 'transcript' && source.chunkIndex !== undefined) ||
+        !['transcript','reference_files'].includes(source.kind) ||
+        (source.kind === 'transcript' && source.chunkIndex !== undefined) ||
         (source.chunkIndex !== undefined &&
         (!Number.isSafeInteger(source.chunkIndex) || source.chunkIndex < 0))) return null;
+    const numericRevision = Number.isSafeInteger(source.revision) && source.revision >= 0;
+    const contentVersion = source.kind === 'reference_files' && typeof source.revision === 'string' &&
+      /^(?:[0-9a-f]{32})?$/.test(source.revision) && source.chunkIndex !== undefined;
+    if (!numericRevision && !contentVersion) return null;
     const identity = JSON.stringify([source.kind,source.id]);
     if (revisions.has(identity) && revisions.get(identity) !== source.revision) return null;
     revisions.set(identity, source.revision);
@@ -222,7 +226,7 @@ function reconcile(rows,evidence,failures,silent) {
         (attempt && (!finite(attempt.sentAt) || attempt.sentAt < timing.finalizedAt + 350 ||
           attempt.sentAt >= timing.finalizedAt + 3000 || (display && attempt.sentAt > display.shownAt))) ||
         (attempt && row.path === 'hybrid' &&
-          !(timing.vectorReady === true && timing.caughtUp === true && timing.vectorRanked === true)) ||
+          !(timing.vectorReady === true && timing.vectorRanked === true)) ||
         (attempt && row.path === 'bm25' && timing.vectorRanked !== false)) failures.add('timing evidence');
     if (row.goal === 'silent') {
       if (display || timing?.visibleCount !== 0 || !legalSilence(attempt,timing)) failures.add('silence evidence');

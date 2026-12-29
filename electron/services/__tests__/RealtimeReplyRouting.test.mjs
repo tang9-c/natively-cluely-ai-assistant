@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { setTimeout as sleep, setImmediate } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { ipcHandler } from './helpers/onboardingRuntime.mjs';
 const load = name => import(pathToFileURL(resolve('dist-electron/electron', name + '.js')).href);
@@ -20,7 +19,7 @@ const {DatabaseManager} = await load('db/DatabaseManager');
 const SILENCE = '{"shouldRespond":false,"evidence":"not_required","reply":"","sourceIds":[]}';
 const fixture = (t, template = 'sales', hooks = {}) => {
   const mode = {id: 'mode', templateType: template, intentKeywords: []};
-  const modes = {getActiveMode: () => mode, getRealtimeReplyGrant: () => undefined};
+  const modes = {getActiveMode: () => mode, onContextChanged: () => () => {}};
   t.mock.method(ModesManager, 'getInstance', () => modes);
   t.mock.method(SettingsManager, 'getInstance', () => ({
     get: () => ({}), getLocalIntentEnhancementEnabled: () => false,
@@ -103,16 +102,15 @@ test('an explicit quote request uses one R2 generation after finals coalesce', a
   assert.deepEqual(f.actions,[]);
 });
 
-test('revoking an unused reference preserves an in-flight transcript-only first question', async t => {
+test('disabling the reference scope preserves an in-flight transcript-only first question', async t => {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:10000});
   const file = {modeId:'id',id:'file',fileName:'price',contentVersion:'v1',content:'年度维护费用。'};
-  let grant = {modeId:'id',revision:1,publish:[{id:'file',sha256:createHash('sha256').update(file.content).digest('hex')}]};
-  let onChange;
+  let referenceFiles = true;
   const modes = {getActiveMode:()=>({id:'id',templateType:'general'}),
-    getRealtimeReplyGrant:()=>grant,getContextReferenceFiles:()=>[file],
+    getContextReferenceFiles:()=>[file],
     getContextReferenceFileVersions:()=>[{id:file.id,contentVersion:file.contentVersion}],
-    onContextChanged: fn=> { onChange = fn; return () => {onChange=undefined;}; }};
-  const actual = replyMode('id','general',modes,()=>true);
+    onContextChanged: ()=>()=>{}};
+  const actual = replyMode('id','general',modes,()=>referenceFiles);
   const requests = [];
   const engine = new RealtimeReplyEngine({...actual,sessionGeneration:'gen',emit(){},allowed:()=>true,
     llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
@@ -123,17 +121,17 @@ test('revoking an unused reference preserves an in-flight transcript-only first 
   await setImmediate();
   assert.equal(requests.length,1);
   assert.deepEqual(requests[0].opts.dataScopes,['transcript']);
-  grant={modeId:'id',revision:2,publish:[]};
-  onChange('id');
+  referenceFiles=false;
+  engine.refreshAccess();
   assert.equal(requests[0].opts.canSend(),true);
   assert.equal(requests[0].opts.abortSignal.aborted,false);
   requests[0].resolve(SILENCE);
 });
 
-test('revocation during an in-progress background job never re-publishes the old snapshot', async t => {
+test('disabling the reference scope during indexing discards the snapshot', async t => {
   const file = {modeId:'id',id:'doc',fileName:'price',contentVersion:'v1',content:'资料中确认年度维护费为五万元。'};
-  let grant = {modeId:'id',revision:1,publish:[{id:'doc',sha256:createHash('sha256').update(file.content).digest('hex')}]};
-  let onChange, release, captured;
+  let referenceFiles = true;
+  let release, captured;
   const original = MaterialRagRetriever.prototype.prepareLexicalChunks;
   t.mock.method(MaterialRagRetriever.prototype,'prepareLexicalChunks',async function(chunks,signal) {
     captured=signal;
@@ -141,41 +139,39 @@ test('revocation during an in-progress background job never re-publishes the old
     await original.call(this,chunks,signal);
   });
   const modes = {getActiveMode:()=>({id:'id',templateType:'general'}),
-    getRealtimeReplyGrant:()=>grant,getContextReferenceFiles:()=>[file],
+    getContextReferenceFiles:()=>[file],
     getContextReferenceFileVersions:()=>[{id:file.id,contentVersion:file.contentVersion}],
-    onContextChanged: fn=> {onChange=fn;return ()=>{onChange=undefined;};}};
-  const binding = replyMode('id','general',modes,()=>true);
+    onContextChanged: ()=>()=>{}};
+  const binding = replyMode('id','general',modes,()=>referenceFiles);
   const stop=binding.watch(()=>{});
   t.after(stop);
   await setImmediate();
   assert.ok(release && !captured.aborted);
   const query=()=>binding.materials('年度维护费',new AbortController().signal);
   assert.deepEqual(await query(), []);
-  grant = {...grant,revision:2,publish:[]};
-  onChange('id');
+  referenceFiles=false;
+  const disabled=binding.prepareMaterials();
+  await disabled;
   assert.ok(captured.aborted);
   await setImmediate();
   release();
   await setImmediate();
   assert.deepEqual(await query(),[]);
-  assert.equal(binding.valid([{kind:'reference_files',id:'doc',revision:1,text:file.content}]),false);
+  assert.equal(binding.valid([{kind:'reference_files',id:'doc',revision:'v1',chunkIndex:0,text:file.content}]),false);
 });
 
-test('revoking one reference cancels only prompts that include that version', async t => {
+test('deleting one mode reference cancels only prompts that include that version', async t => {
   t.mock.timers.enable({apis:['Date','setTimeout'],now:10_000});
-  const files = [
+  let files = [
     {modeId:'id', id:'a', fileName:'场地', contentVersion:'v1', content:'蓝鲸专场安排在甲号厅。'},
     {modeId:'id', id:'b', fileName:'网络', contentVersion:'v1', content:'星河链路默认离线。'},
   ];
-  let grant = {modeId:'id', revision:1, publish:files.map(file=>({
-    id:file.id, sha256:createHash('sha256').update(file.content).digest('hex'),
-  }))};
   let changed;
   const reads = [], versionReads = [];
   const mode = replyMode('id', 'general', {
-    getActiveMode:()=>({id:'id',templateType:'general'}), getRealtimeReplyGrant:()=>grant,
-    getContextReferenceFiles:(_mode,ids)=>{reads.push(ids);return files.filter(file=>ids.includes(file.id));},
-    getContextReferenceFileVersions:(_mode,ids)=>{versionReads.push(ids);return files.filter(file=>ids.includes(file.id));},
+    getActiveMode:()=>({id:'id',templateType:'general'}),
+    getContextReferenceFiles:(_mode,ids)=>{reads.push(ids);return files.filter(file=>(!ids || ids.includes(file.id)));},
+    getContextReferenceFileVersions:(_mode,ids)=>{versionReads.push(ids);return files.filter(file=>(!ids || ids.includes(file.id)));},
     onContextChanged: fn=>{changed=fn;return ()=>{changed=undefined;};},
   },()=>true);
   const events=[], sent=[];
@@ -193,33 +189,33 @@ test('revoking one reference cancels only prompts that include that version', as
   assert.equal(sent[0].opts.canSend(),true);
   assert.ok(sent[0].opts.claimDispatch());
   assert.deepEqual(reads, [['a','b']]);
-  assert.deepEqual(versionReads, [['a']]);
-  grant = {...grant,revision:2,publish:[grant.publish[0]]};
+  assert.deepEqual(versionReads, [undefined,['a'],['a']]);
+  files=files.filter(file=>file.id==='a');
   changed('id');
   assert.equal(sent[0].opts.canSend(),true);
   sent[0].resolve('{"shouldRespond":true,"evidence":"confirmed","reply":"甲号厅。","sourceIds":["m1"]}');
   await setImmediate();
   const key=events.at(-1)?.key;
   assert.ok(engine.read(key));
-  grant = {...grant,revision:3,publish:[]};
+  files=[];
   changed('id');
   assert.equal(sent[0].opts.canSend(),false);
   assert.equal(events.at(-1).type,'retract');
   assert.equal(engine.ack(key),null);
 });
 
-test('authorized content is never re-read at boundaries and a changed version cannot be acknowledged',async t=>{
+test('mode reference content is never re-read at boundaries and a changed version cannot be acknowledged',async t=>{
   t.mock.timers.enable({apis:['Date','setTimeout'],now:10_000});
   const file={modeId:'id',id:'a',fileName:'报价',contentVersion:'v1',content:'蓝鲸专场报价三万元。'};
-  const grant={modeId:'id',revision:1,publish:[{id:file.id,sha256:createHash('sha256').update(file.content).digest('hex')}]};
   let reads=0, versionReads=0;
   const mode=replyMode('id','general',{
-    getActiveMode:()=>({id:'id',templateType:'general'}), getRealtimeReplyGrant:()=>grant,
+    getActiveMode:()=>({id:'id',templateType:'general'}),
     getContextReferenceFiles:()=>{reads++;return [file];},
     getContextReferenceFileVersions:()=>{versionReads++;return [{id:file.id,contentVersion:file.contentVersion}];},
   },()=>true);
   await mode.prepareMaterials();
   reads=0;
+  versionReads=0;
   const requests=[],events=[];
   const engine=new RealtimeReplyEngine({...mode,watch:undefined,sessionGeneration:'meeting',allowed:()=>true,emit:event=>events.push(event),
     llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
@@ -233,17 +229,17 @@ test('authorized content is never re-read at boundaries and a changed version ca
   const {opts,resolve}=requests[0];
   assert.equal(opts.canSend(),true);
   assert.equal(opts.claimDispatch(),true);
-  assert.equal(versionReads,1);
+  assert.equal(versionReads,2);
   resolve('{"shouldRespond":true,"evidence":"confirmed","reply":"三万元。","sourceIds":["m1"]}');
   await setImmediate();
-  assert.equal(versionReads,2);
+  assert.equal(versionReads,3);
   const key=events.at(-1).key;
   assert.ok(engine.read(key));
-  assert.equal(versionReads,3);
+  assert.equal(versionReads,4);
   file.content='新版只供内部查看。';
   file.contentVersion='v2';
   assert.equal(engine.ack(key,()=>assert.fail('stale record')),null);
-  assert.equal(versionReads,4);
+  assert.equal(versionReads,5);
   assert.equal(opts.canSend(),false);
   assert.equal(reads,0);
 });
@@ -327,68 +323,59 @@ test('selecting a stale mode id clears the automation binding', async ()=>{
   assert.equal(cleared,1);
 });
 
-for (const [fault, failure] of [['abort', "RAISE(ABORT, 'injected local storage failure')"], ['zero rows', 'RAISE(IGNORE)']]) {
-  test('SQLite revocation fails closed on '+fault+' until persistence is retried', async t=>{
-    const Database=createRequire(resolve('package.json'))('better-sqlite3');
-    const db=new Database(':memory:');
-    const state=Object.assign(Object.create(DatabaseManager.prototype),{db});
-    ModesManager.__setDatabaseForTests(state);
-    t.after(()=>{ModesManager.__setDatabaseForTests(null);db.close();});
-    db.exec(`CREATE TABLE modes(id TEXT PRIMARY KEY, template_type TEXT, name TEXT, is_active INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
-      CREATE TABLE mode_reference_files(id TEXT PRIMARY KEY, mode_id TEXT, file_name TEXT, content TEXT, created_at TEXT);
-      CREATE TABLE mode_intent_keywords(id TEXT PRIMARY KEY,mode_id TEXT,intent TEXT,keywords_csv TEXT,updated_at TEXT,created_at TEXT);
-      CREATE TABLE app_state(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-      INSERT INTO modes(id,template_type,name,is_active) VALUES ('demo','general','synthetic',1);
-      INSERT INTO mode_reference_files VALUES
-        ('a','demo','test','蓝鲸演示安排在甲号厅。',CURRENT_TIMESTAMP),
-        ('b','demo','capacity','星河发布容量上限五十人。',CURRENT_TIMESTAMP);`);
-    db.pragma('user_version = 39');
-    state.migrateReferenceContentVersions();
-    const manager=ModesManager.getInstance();
-    const handler=ipcHandler('modes:set-reference-file-publish',{
-      require:()=>({ModesManager}),
-    });
-    const publish=await handler({},'demo','a',true);
-    assert.equal(publish.success,true);
-    const unaffected=await handler({},'demo','b',true);
-    assert.equal(unaffected.success,true);
-    const mode=replyMode('demo','general',manager,()=>true);
-    let pending, release;
-    const reached=new Promise(resolve=>{pending=resolve;});
-    const run=new Promise(resolve=>{release=resolve;});
-    const outbound=[];
-    const engine=new RealtimeReplyEngine({...mode,sessionGeneration:'one',allowed:()=>true,emit(){},
-      llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async(prompt,options)=>{
-        pending(options);
-        await run;
-        if(options.canSend() && options.claimDispatch()) outbound.push(JSON.parse(prompt.split('\n').at(-1)).materials);
-        return SILENCE;
-      }}});
-    t.after(()=>engine.stop());
-    await setImmediate();
-    engine.onFinal({id:'q',revision:0,time:Date.now(),text:'蓝鲸演示安排在哪里？',speaker:'other'});
-    const options=await reached;
-    assert.deepEqual(options.dataScopes,['transcript','reference_files']);
-    db.exec(`CREATE TRIGGER storage_fault BEFORE INSERT ON app_state BEGIN SELECT ${failure}; END;`);
-    const revoke=await handler({},'demo','a',false);
-    assert.equal(revoke.success,false);
-    const stillGranted=manager.getRealtimeReplyGrant('demo');
-    assert.deepEqual(stillGranted.publish.map(file=>file.id),['b']);
-    assert.equal(mode.valid([{id:'b',kind:'reference_files',revision:stillGranted.revision,
-      fingerprint:stillGranted.publish[0].sha256,contentVersion:'',text:''}]),true);
-    assert.equal(options.canSend(),false);
-    release();
-    await setImmediate();
-    assert.equal(outbound.length,0);
-    assert.deepEqual(JSON.parse(state.getAppState('realtime_reply_grant:demo')).publish.map(file=>file.id),['a','b']);
-    db.exec('DROP TRIGGER storage_fault');
-    const retry=await handler({},'demo','a',false);
-    assert.equal(retry.success,true);
-    assert.deepEqual(JSON.parse(state.getAppState('realtime_reply_grant:demo')).publish.map(file=>file.id),['b']);
-    assert.equal(options.canSend(),false);
-  });
-}
+test('existing SQLite mode scope and model permission govern queued material requests', async t=>{
+  const Database=createRequire(resolve('package.json'))('better-sqlite3');
+  const db=new Database(':memory:');
+  const state=Object.assign(Object.create(DatabaseManager.prototype),{db});
+  ModesManager.__setDatabaseForTests(state);
+  t.after(()=>{ModesManager.__setDatabaseForTests(null);db.close();});
+  db.exec(`CREATE TABLE modes(id TEXT PRIMARY KEY, template_type TEXT, name TEXT, is_active INTEGER, created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+    CREATE TABLE mode_reference_files(id TEXT PRIMARY KEY, mode_id TEXT, file_name TEXT, content TEXT, created_at TEXT);
+    CREATE TABLE mode_reference_file_metadata(reference_file_id TEXT PRIMARY KEY, doc_subtype TEXT);
+    CREATE TABLE mode_intent_keywords(id TEXT PRIMARY KEY,mode_id TEXT,intent TEXT,keywords_csv TEXT,updated_at TEXT,created_at TEXT);
+    INSERT INTO modes(id,template_type,name,is_active) VALUES ('demo','recruiting','synthetic',1), ('other','general','other',0);
+    INSERT INTO mode_reference_files VALUES
+      ('a','demo','meeting','蓝鲸演示安排在甲号厅。',CURRENT_TIMESTAMP),
+      ('b','demo','scorecard','蓝鲸演示安排在乙号厅。',CURRENT_TIMESTAMP),
+      ('c','other','meeting','蓝鲸演示安排在丙号厅。',CURRENT_TIMESTAMP);
+    INSERT INTO mode_reference_file_metadata VALUES ('b','scorecard');`);
+  db.pragma('user_version = 39');
+  state.migrateReferenceContentVersions();
+  let referenceFiles=true;
+  const mode=replyMode('demo','recruiting',ModesManager.getInstance(),()=>referenceFiles);
+  const reached=Promise.withResolvers();
+  const release=Promise.withResolvers();
+  const outbound=[];
+  const finished=Promise.withResolvers();
+  const engine=new RealtimeReplyEngine({...mode,sessionGeneration:'one',allowed:()=>true,emit(){},
+    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async(prompt,options)=>{
+      const {materials}=JSON.parse(prompt.split('\n').at(-1));
+      if (options.dataScopes.includes('reference_files')) {
+        reached.resolve({materials,options});
+        await release.promise;
+      }
+      if (options.canSend() && options.claimDispatch()) {
+        outbound.push({materials,dataScopes:options.dataScopes});
+        finished.resolve();
+      }
+      return SILENCE;
+    }}});
+  t.after(()=>engine.stop());
+  await mode.prepareMaterials();
+  engine.onFinal({id:'q',revision:0,time:Date.now(),text:'蓝鲸演示安排在哪里？',speaker:'other'});
+  const {materials,options}=await reached.promise;
+  assert.deepEqual(Object.values(materials),['蓝鲸演示安排在甲号厅。']);
+  assert.deepEqual(options.dataScopes,['transcript','reference_files']);
+  referenceFiles=false;
+  assert.equal(options.canSend(),false);
+  release.resolve();
+  await setImmediate();
+  assert.deepEqual(outbound,[]);
 
+  engine.onFinal({id:'next',revision:0,time:Date.now(),text:'蓝鲸演示改到哪里？',speaker:'other'});
+  await finished.promise;
+  assert.deepEqual(outbound,[{materials:{},dataScopes:['transcript']}]);
+});
 
 test('a new final replaces a queued turn and its full text reaches R2', async t=>{
   const queued = Promise.withResolvers();

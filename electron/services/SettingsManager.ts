@@ -117,6 +117,10 @@ export class SettingsManager {
     }
 
     public setProviderDataScopes(scopes: AppSettings['providerDataScopes'], options?: { mode: 'replace' | 'patch' }): void {
+        this.saveProviderDataScopes(scopes, options).notify();
+    }
+
+    public saveProviderDataScopes(scopes: AppSettings['providerDataScopes'], options?: { mode: 'replace' | 'patch' }) {
         if (!scopes || typeof scopes !== 'object' || Array.isArray(scopes)
             || (options !== undefined && options?.mode !== 'replace' && options?.mode !== 'patch')) {
             throw new Error('invalid_scopes');
@@ -125,10 +129,15 @@ export class SettingsManager {
         for (const key of ['transcript', 'screenshots', 'reference_files', 'profile_history', 'embeddings', 'post_call_summary'] as const) {
             if (typeof scopes[key] === 'boolean') sanitized[key] = scopes[key];
         }
-        this.set('providerDataScopes', options?.mode === 'patch'
-            ? { ...this.get('providerDataScopes'), ...sanitized } : sanitized);
+        const saved = options?.mode === 'patch' ? { ...this.get('providerDataScopes'), ...sanitized } : sanitized;
+        const previous = this.writeSetting('providerDataScopes', saved);
+        return { saved, notify: () => this.notifyProviderScopeChange(previous, saved) };
     }
 
+    private notifyProviderScopeChange(before: AppSettings['providerDataScopes'], after: AppSettings['providerDataScopes']): void {
+        if ((before?.transcript !== false) !== (after?.transcript !== false) ||
+            (before?.reference_files !== false) !== (after?.reference_files !== false)) this.notifyConfigurationChanged('ai');
+    }
 
     private constructor() {
         if (!app.isReady()) {
@@ -150,6 +159,18 @@ export class SettingsManager {
     }
 
     public set<K extends keyof AppSettings>(key: K, value: AppSettings[K]): void {
+        const previousValue = this.writeSetting(key, value);
+        if (key === 'meetingRetention' && previousValue !== value) this.retentionListener?.();
+        if (key === 'providerDataScopes') {
+            this.notifyProviderScopeChange(previousValue as AppSettings['providerDataScopes'], value as AppSettings['providerDataScopes']);
+        } else if (previousValue !== value) {
+            if (['localWhisperModel', 'localWhisperPerChannelEnabled', 'localWhisperModelMic', 'localWhisperModelSystem'].includes(key)) {
+                this.notifyConfigurationChanged('stt');
+            } else if (key.startsWith('codexCli')) this.notifyConfigurationChanged('ai');
+        }
+    }
+
+    private writeSetting<K extends keyof AppSettings>(key: K, value: AppSettings[K]): AppSettings[K] {
         const hadPreviousValue = Object.prototype.hasOwnProperty.call(this.settings, key);
         const previousValue = this.settings[key];
         this.settings[key] = value;
@@ -163,16 +184,7 @@ export class SettingsManager {
             }
             throw error;
         }
-        if (key === 'meetingRetention' && previousValue !== value) this.retentionListener?.();
-        if (key === 'providerDataScopes') {
-            const before = previousValue as AppSettings['providerDataScopes'];
-            const after = value as AppSettings['providerDataScopes'];
-            if ((before?.transcript !== false) !== (after?.transcript !== false) ||                (before?.reference_files !== false) !== (after?.reference_files !== false)) this.notifyConfigurationChanged('ai');
-        } else if (previousValue !== value) {
-            if (['localWhisperModel', 'localWhisperPerChannelEnabled', 'localWhisperModelMic', 'localWhisperModelSystem'].includes(key)) {
-                this.notifyConfigurationChanged('stt');
-            } else if (key.startsWith('codexCli')) this.notifyConfigurationChanged('ai');
-        }
+        return previousValue;
     }
 
     // Resolved screen-understanding mode with default and runtime validation.

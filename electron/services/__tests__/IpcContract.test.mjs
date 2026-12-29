@@ -215,7 +215,12 @@ test('set-provider-data-scopes IPC preserves optional patch contract and rejects
   const { ipcHandler } = await import('./helpers/onboardingRuntime.mjs');
   const messages = []; let saved = { screenshots: false, transcript: true };
   const handler = ipcHandler('set-provider-data-scopes', {
-    SettingsManager: { getInstance: () => ({ get: () => saved, setProviderDataScopes: (patch, options) => { saved = options?.mode === 'patch' ? { ...saved, ...patch } : { ...patch }; } }) },
+    SettingsManager: { getInstance: () => ({
+      saveProviderDataScopes: (patch, options) => {
+        saved = options?.mode === 'patch' ? { ...saved, ...patch } : { ...patch };
+        return { saved, notify() {} };
+      },
+    }) },
     appState: { getRAGManager: () => null }, broadcast: (...args) => messages.push(args),
   });
   for (const input of [null, false, [], 'invalid']) assert.equal((await handler({}, input)).success, false);
@@ -224,7 +229,7 @@ test('set-provider-data-scopes IPC preserves optional patch contract and rejects
   assert.deepEqual(messages.at(-1), ['provider-data-scopes-changed', saved]);
   const preload = read('electron/preload.ts'), types = read('src/types/electron.d.ts');
   assert.match(preload, /ipcRenderer\.invoke\('set-provider-data-scopes', scopes, options\)/);
-  assert.match(types, /setProviderDataScopes:[^\n]+options\?:[^\n]+Promise<\{ success: boolean; error\?: string \}>/);
+  assert.match(types, /setProviderDataScopes:[^\n]+options\?:[^\n]+Promise<\{ success: boolean; error\?: string; warning\?: 'configuration_update_failed' \}>/);
 });
 
 test('get-screen-understanding-mode IPC channel is wired through main, preload, and renderer types', () => {
@@ -634,23 +639,4 @@ test('meeting audio levels and session output switching are restricted to the ov
   assert.equal(read({ sender }).epoch, 7);
   assert.equal(change({ sender }, 7, 'default'), true);
   assert.deepEqual(calls, [[7, 'default']]);
-});
-
-test('reference file publication IPC is wired through main, preload, and renderer types', () => {
-  const ipc = read('electron/ipcHandlers.ts');
-  const preload = read('electron/preload.ts');
-  const types = read('src/types/electron.d.ts');
-  assert.match(
-    ipc,
-    /safeHandle\(\s*['"]modes:set-reference-file-publish['"]\s*,\s*async\s*\(\s*_,\s*modeId:\s*string,\s*fileId:\s*string,\s*enabled:\s*boolean\s*\)\s*=>/,
-  );
-  assert.match(
-    preload,
-    /modesSetReferenceFilePublish:\s*\(\s*modeId:\s*string,\s*fileId:\s*string,\s*enabled:\s*boolean,?\s*\)\s*=>\s*ipcRenderer\.invoke\(\s*['"]modes:set-reference-file-publish['"]\s*,\s*modeId\s*,\s*fileId\s*,\s*enabled\s*\)/,
-  );
-  assert.match(types, /@ipc-channel modes:set-reference-file-publish/);
-  assert.match(
-    types,
-    /modesSetReferenceFilePublish:\s*\(\s*modeId:\s*string,\s*fileId:\s*string,\s*enabled:\s*boolean,?\s*\)\s*=>\s*Promise<\{\s*success:\s*boolean;\s*grant\?:/,
-  );
 });

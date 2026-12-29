@@ -86,7 +86,6 @@ async function run(){
   helper.switchToLauncher=()=>{};
   ipcMain.handle('get-verbose-logging',()=>false);
   for(const channel of ['read-realtime-reply','ack-realtime-reply'])ipcMain.handle(channel,ipcHandler(channel,{appState}));
-  ipcMain.handle('modes:set-reference-file-publish',ipcHandler('modes:set-reference-file-publish',{require:fromMain}));
   helper.createWindow();
   const win=helper.getOverlayWindow();
   win.setSize(440,210);win.showInactive();
@@ -131,13 +130,10 @@ async function run(){
   const modes=fromMain('./services/ModesManager').ModesManager.getInstance();
   const {id:modeId,templateType:modeTemplateType}=modes.getActiveMode();
   const content='产品报价三万元。';
-  const approved=modes.addReferenceFile({modeId,fileName:'公开信息',content});
-  modes.addReferenceFile({modeId,fileName:'保密信息',content:'内部报价底线两万。'});
-  const publish=(file,enabled)=>js('window.electronAPI.modesSetReferenceFilePublish('+JSON.stringify(modeId)+','+
-    JSON.stringify(file.id)+','+enabled+')');
-  const published=await publish(approved,true);
-  assert.equal(published.success,true);
-  assert.deepEqual(modes.getRealtimeReplyGrant(modeId),published.grant);
+  const settings=fromMain('./services/SettingsManager').SettingsManager.getInstance();
+  modes.addReferenceFile({modeId,fileName:'模式资料',content});
+  const other=modes.createMode({name:'其他会议资料',templateType:'sales'});
+  modes.addReferenceFile({modeId:other.id,fileName:'另一场会议',content:'内部报价底线两万。'});
   manager.setDynamicActionContext({sessionId:'general',modeId,modeTemplateType});
   turn('这个项目下一步怎么做？');
   await until(()=>pendingIntent,'legacy intent');
@@ -146,11 +142,10 @@ async function run(){
   pendingIntent.resolve('{"intent":"general","confidence":0.9}');
   assert.ok(pendingIntent.signal?.aborted,'old classification must be cancelled on switching to R2');
   turn('产品报价多少？');
-  await until(()=>pendingMaterial,'approved lexical match');
+  await until(()=>pendingMaterial,'mode reference lexical match');
   assert.doesNotMatch(pendingMaterial.prompt,/内部报价底线/);
   assert.equal(JSON.parse(pendingMaterial.prompt.split('\n').at(-1)).materials.m1,content);
-  assert.equal((await publish(approved,false)).success,true);
-  assert.deepEqual(modes.getRealtimeReplyGrant(modeId).publish,[]);
+  settings.patchProviderDataScopes({reference_files:false});
   pendingMaterial.resolve(JSON.stringify({shouldRespond:true,evidence:'confirmed',reply:content,sourceIds:['m1']}));
   await sleep(170);assert.equal(history().length,0);assert.equal(key,undefined);
   const expectCard=async outcome=>{
@@ -305,20 +300,20 @@ async function run(){
     assert.equal(c.prepare('SELECT COUNT(*) AS n FROM transcripts WHERE meeting_id=?').get(longId).n,longSaved.transcript.length);
   });
 
-  // Large authorized reference file (over 4 MB) through the full R2 path.
+  // Large mode reference file (over 4 MB) through the full R2 path.
   const bigMarker='蓝鲸方案验收标准';
   const bigContent=bigMarker+'由实施团队在第三阶段完成。'+'常规条款说明。'.repeat(Math.ceil(4*1024*1024/7));
   assert.ok(Buffer.byteLength(bigContent)>4*1024*1024);
   const bigFile=modes.addReferenceFile({modeId,fileName:'大型方案',content:bigContent});
-  const bigGrant=await publish(bigFile,true);
-  assert.equal(bigGrant.success,true);
+  const [{contentVersion}]=modes.getContextReferenceFileVersions(modes.getActiveMode(),[bigFile.id]);
+  settings.patchProviderDataScopes({reference_files:true});
   pendingMaterial=undefined;key=undefined;body=reply;
   manager.session.sessionStartTime=Date.now()-60000;time=manager.session.sessionStartTime;
   manager.setDynamicActionContext({sessionId:'large',modeId,modeTemplateType});
   manager.beginMeetingAutomation();
   manager.setRealtimeReplyEnabled(true,sample=>diagnostics.push(sample));
   turn('蓝鲸方案验收标准是什么？');
-  await until(()=>pendingMaterial,'large authorized lexical match');
+  await until(()=>pendingMaterial,'large mode reference lexical match');
   assert.doesNotMatch(pendingMaterial.prompt,/内部报价底线/);
   const bigMaterials=JSON.parse(pendingMaterial.prompt.split('\n').at(-1)).materials;
   assert.ok(Object.keys(bigMaterials).length>0);
@@ -344,7 +339,7 @@ async function run(){
       metadata:JSON.parse(row.metadata_json)}));
     assert.equal(records.length,1);
     assert.equal(records.filter(r=>matchesReceipt({...bigReceipts[0],meetingId:bigId},r)).length,1);
-    assert.ok(records[0].metadata.sources.some(s=>s.kind==='reference_files'&&s.id===bigFile.id&&s.revision===bigGrant.grant.revision));
+    assert.ok(records[0].metadata.sources.some(s=>s.kind==='reference_files'&&s.id===bigFile.id&&s.revision===contentVersion));
   });
   assert.equal(receipts.length,7);
   assert.equal(diagnostics.filter(d=>d.outcome==='acknowledged').length,receipts.length+1);

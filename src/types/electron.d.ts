@@ -912,8 +912,6 @@ export interface ElectronAPI extends OnboardingAPI {
   modesUploadReferenceFile: (modeId: string) => Promise<{ success: boolean; file?: any; cancelled?: boolean; error?: string }>
   // @ipc-channel modes:delete-reference-file
   modesDeleteReferenceFile: (id: string) => Promise<{ success: boolean; error?: string }>
-  // @ipc-channel modes:set-reference-file-publish
-  modesSetReferenceFilePublish: (modeId: string, fileId: string, enabled: boolean) => Promise<{ success: boolean; grant?: { modeId: string; revision: number; publish: Array<{ id: string; sha256: string }> }; error?: string }>
   // @ipc-channel modes:get-note-sections
   modesGetNoteSections: (modeId: string) => Promise<Array<{ id: string; modeId: string; title: string; description: string; sortOrder: number }>>
   // @ipc-channel modes:add-note-section
@@ -1259,7 +1257,7 @@ export interface ElectronAPI extends OnboardingAPI {
   // @ipc-channel get-provider-data-scopes
   getProviderDataScopes: () => Promise<{ transcript?: boolean; screenshots?: boolean; reference_files?: boolean; profile_history?: boolean; embeddings?: boolean; post_call_summary?: boolean }>;
   // @ipc-channel set-provider-data-scopes
-  setProviderDataScopes: (scopes: { transcript?: boolean; screenshots?: boolean; reference_files?: boolean; profile_history?: boolean; embeddings?: boolean; post_call_summary?: boolean }, options?: { mode: 'replace' | 'patch' }) => Promise<{ success: boolean; error?: string }>;
+  setProviderDataScopes: (scopes: { transcript?: boolean; screenshots?: boolean; reference_files?: boolean; profile_history?: boolean; embeddings?: boolean; post_call_summary?: boolean }, options?: { mode: 'replace' | 'patch' }) => Promise<{ success: boolean; error?: string; warning?: 'configuration_update_failed' }>;
   onProviderDataScopesChanged: (callback: (scopes: { transcript?: boolean; screenshots?: boolean; reference_files?: boolean; profile_history?: boolean; embeddings?: boolean; post_call_summary?: boolean }) => void) => () => void;
   // @ipc-channel get-screen-understanding-mode
   getScreenUnderstandingMode: () => Promise<'vision_first' | 'vision_only' | 'private_vision'>;

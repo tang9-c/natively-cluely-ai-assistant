@@ -57,6 +57,7 @@ export default function AiServiceStep({ snapshot, refresh, registerFormGuard, on
         const result = await api.setProviderDataScopes({ transcript: scope !== false }, { mode: 'patch' });
         if (!result.success) { setError(onboardingErrorText('storage_failed')); return false; }
         setSavedScope(scope);
+        if (result.warning) { setError('数据权限已保存，引导状态更新失败。'); return false; }
       }
       if (provider === 'doubao') {
         if (key) {

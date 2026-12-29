@@ -5,11 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
 import Module, { createRequire } from 'node:module';
+import { ipcHandler } from './helpers/onboardingRuntime.mjs';
 const require = createRequire(import.meta.url);
 const root = path.resolve(import.meta.dirname, '../../..');
 const dist = name => path.join(root, 'dist-electron', name);
 let dir;
-function reload(name) { const p = dist(name); delete require.cache[p]; return require(p); }
+function reload(name) { const p = require.resolve(dist(name)); delete require.cache[p]; return require(p); }
 beforeEach(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'onboarding-config-'));
   const stub = new Module('electron'); stub.loaded = true;
@@ -159,28 +160,66 @@ test('preload forwards scope patch options and preserves legacy single argument 
 });
 test('scope IPC executes patch/replace and broadcasts merged settings while keeping embeddings refresh', async () => {
   const { settings } = managers(); settings.set('providerDataScopes', { screenshots: false });
-  // Execute the actual built handler with a minimal Electron host, not a duplicate implementation.
-  const ts = require('typescript'); const source = fs.readFileSync(dist('electron/ipcHandlers.js'), 'utf8');
-  const ast = ts.createSourceFile('ipcHandlers.js', source, ts.ScriptTarget.Latest, true);
-  let statement;
-  function visit(node) {
-    if (ts.isExpressionStatement(node) && ts.isCallExpression(node.expression)
-      && node.expression.expression.getText(ast) === 'safeHandle'
-      && node.expression.arguments[0]?.text === 'set-provider-data-scopes') statement = node.getText(ast);
-    ts.forEachChild(node, visit);
-  }
-  visit(ast); assert.ok(statement, 'scope handler registration must exist');
-  let handler; let refreshes = 0; const broadcasts = [];
-  vm.runInNewContext(statement, { safeHandle: (_, callback) => handler = callback,
+  let refreshes = 0;
+  const broadcasts = [];
+  const handler = ipcHandler('set-provider-data-scopes', {
     SettingsManager: { getInstance: () => settings },
     appState: { getRAGManager: () => ({ initializeEmbeddings: () => refreshes++ }) },
-    buildEmbeddingRuntimeConfig: () => ({}), broadcast: (...args) => broadcasts.push(args) });
+    buildEmbeddingRuntimeConfig: () => ({}),
+    broadcast: (...args) => broadcasts.push(args),
+  });
   assert.equal((await handler({}, { transcript: false }, { mode: 'patch' })).success, true);
   assert.equal(settings.get('providerDataScopes').screenshots, false);
   assert.equal(broadcasts.at(-1)[1].screenshots, false); assert.equal(refreshes, 1);
   assert.equal((await handler({}, { transcript: true })).success, true);
   assert.deepEqual(settings.get('providerDataScopes'), { transcript: true });
   assert.equal((await handler({}, {}, { mode: 'bogus' })).success, false);
+});
+
+test('scopes broadcast from disk before onboarding save, with independent failures', async t => {
+  const { settings, service } = setup();
+  settings.patchProviderDataScopes({ reference_files: false });
+  service.initialize(legacy);
+  const storedScopes = () => JSON.parse(fs.readFileSync(settings.settingsPath, 'utf8')).providerDataScopes;
+  const events = [];
+  settings.onConfigurationChanged(() => events.push('refresh-access'));
+  const handler = ipcHandler('set-provider-data-scopes', {
+    SettingsManager: { getInstance: () => settings },
+    appState: { getRAGManager: () => ({ initializeEmbeddings: () => events.push('refresh-embeddings') }) },
+    buildEmbeddingRuntimeConfig: () => ({}),
+    broadcast: (channel, scopes) => {
+      assert.equal(channel, 'provider-data-scopes-changed');
+      assert.deepEqual(scopes, storedScopes());
+      events.push('broadcast');
+    },
+    redactForLog: () => [],
+  });
+
+  let attempt = 0, failAt = 1;
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (...args) => {
+    events.push(++attempt === 1 ? 'scope-write' : 'onboarding-write');
+    if (attempt === failAt) throw new Error('injected rename failure');
+    return rename(...args);
+  });
+
+  const enable = () => handler({}, { reference_files: true }, { mode: 'patch' });
+  const denied = await enable();
+  assert.equal(denied.success, false);
+  assert.equal(denied.error, 'storage_failed');
+  assert.equal(storedScopes().reference_files, false);
+  assert.equal(settings.get('providerDataScopes').reference_files, false);
+  assert.deepEqual(events.splice(0), ['scope-write']);
+
+  attempt = 0;
+  failAt = 2;
+  const saved = await enable();
+  assert.equal(saved.success, true);
+  assert.equal(saved.warning, 'configuration_update_failed');
+  assert.equal(storedScopes().reference_files, true);
+  assert.equal(settings.get('providerDataScopes').reference_files, true);
+  assert.equal(service.getSnapshot().diagnostics?.[0]?.errorCode, 'storage_failed');
+  assert.deepEqual(events, ['scope-write', 'broadcast', 'onboarding-write', 'refresh-access', 'refresh-embeddings']);
 });
 
 test('default model constants and passive legacy STT normalization do not create migration writes', () => {

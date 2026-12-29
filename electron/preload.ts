@@ -900,7 +900,7 @@ interface ElectronAPI extends OnboardingAPI {
     profile_history?: boolean;
     embeddings?: boolean;
     post_call_summary?: boolean;
-  }, options?: { mode: 'replace' | 'patch' }) => Promise<{ success: boolean; error?: string }>;
+  }, options?: { mode: 'replace' | 'patch' }) => Promise<{ success: boolean; error?: string; warning?: 'configuration_update_failed' }>;
   onProviderDataScopesChanged: (
     callback: (scopes: {
       transcript?: boolean;
@@ -997,15 +997,6 @@ interface ElectronAPI extends OnboardingAPI {
     modeId: string,
   ) => Promise<{ success: boolean; cancelled?: boolean; file?: any; error?: string }>;
   modesDeleteReferenceFile: (id: string) => Promise<{ success: boolean; error?: string }>;
-  modesSetReferenceFilePublish: (
-    modeId: string,
-    fileId: string,
-    enabled: boolean,
-  ) => Promise<{
-    success: boolean;
-    grant?: { modeId: string; revision: number; publish: Array<{ id: string; sha256: string }> };
-    error?: string;
-  }>;
   modesGetNoteSections: (modeId: string) => Promise<
     Array<{
       id: string;
@@ -2444,7 +2435,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   modesUploadReferenceFile: (modeId: string) =>
     ipcRenderer.invoke('modes:upload-reference-file', modeId),
   modesDeleteReferenceFile: (id: string) => ipcRenderer.invoke('modes:delete-reference-file', id),
-  modesSetReferenceFilePublish: (modeId: string, fileId: string, enabled: boolean) => ipcRenderer.invoke('modes:set-reference-file-publish', modeId, fileId, enabled),
   modesGetNoteSections: (modeId: string) => ipcRenderer.invoke('modes:get-note-sections', modeId),
   modesAddNoteSection: (modeId: string, title: string, description: string) =>
     ipcRenderer.invoke('modes:add-note-section', modeId, title, description),

@@ -174,6 +174,7 @@ export const AIProvidersSettings: React.FC = () => {
 
     // --- Cloud Provider Data Scopes (fail-closed cloud share controls) ---
     const [providerDataScopes, setProviderDataScopes] = useState<{ transcript?: boolean; screenshots?: boolean; reference_files?: boolean; profile_history?: boolean; embeddings?: boolean; post_call_summary?: boolean }>({});
+    const [providerScopeSave, setProviderScopeSave] = useState<'idle' | 'saving' | 'error' | 'configuration-error'>('idle');
 
     const reloadStoredCredentials = async () => {
         try {
@@ -317,18 +318,6 @@ export const AIProvidersSettings: React.FC = () => {
             unsub1?.();
             unsub2?.();
         };
-    }, []);
-
-    // Load Cloud Provider Data Scopes and subscribe to cross-window changes
-    useEffect(() => {
-        window.electronAPI?.getProviderDataScopes?.().then(setProviderDataScopes).catch(() => { });
-    }, []);
-
-    useEffect(() => {
-        if (window.electronAPI?.onProviderDataScopesChanged) {
-            const unsubscribe = window.electronAPI.onProviderDataScopesChanged(setProviderDataScopes);
-            return () => unsubscribe();
-        }
     }, []);
 
     const ensureOllamaStartup = async () => {
@@ -1180,22 +1169,37 @@ export const AIProvidersSettings: React.FC = () => {
                         return (
                             <div key={key} className="flex items-center justify-between">
                                 <span className="text-xs text-text-secondary">{label}</span>
-                                <div
-                                    onClick={() => {
-                                        const next = { ...providerDataScopes, [key]: !allowed };
-                                        setProviderDataScopes(next);
-                                        window.electronAPI?.setProviderDataScopes?.(next);
+                                <button
+                                    type="button"
+                                    disabled={providerScopeSave === 'saving'}
+                                    onClick={async () => {
+                                        setProviderScopeSave('saving');
+                                        try {
+                                            const result = await window.electronAPI?.setProviderDataScopes?.({ [key]: !allowed }, { mode: 'patch' });
+                                            if (!result?.success) {
+                                                setProviderScopeSave('error');
+                                            } else {
+                                                setProviderScopeSave(result.warning ? 'configuration-error' : 'idle');
+                                            }
+                                        } catch {
+                                            setProviderScopeSave('error');
+                                        }
                                     }}
-                                    className={`w-9 h-5 rounded-full relative transition-colors cursor-pointer ${allowed ? 'bg-emerald-500' : 'bg-bg-toggle-switch border border-border-muted'}`}
+                                    className={`w-9 h-5 rounded-full relative cursor-pointer transition-colors disabled:cursor-wait ${allowed ? 'bg-emerald-500' : 'bg-bg-toggle-switch border border-border-muted'}`}
                                     role="switch"
                                     aria-checked={allowed}
                                     aria-label={key === 'transcript' ? TRANSCRIPT_SCOPE_LABEL : `允许云端提供商访问${label}`}
                                 >
-                                    <div className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${allowed ? 'translate-x-4' : 'translate-x-0'}`} />
-                                </div>
+                                    <span className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${allowed ? 'translate-x-4' : 'translate-x-0'}`} />
+                                </button>
                             </div>
                         );
                     })}
+                    {(providerScopeSave === 'error' || providerScopeSave === 'configuration-error') && (
+                        <p role="alert" className="text-xs text-status-error">
+                            {providerScopeSave === 'error' ? '数据权限设置未保存，请重试。' : '数据权限已保存，配置状态更新失败。'}
+                        </p>
+                    )}
                     <div className="flex items-start gap-2 mt-1 pt-3 border-t border-border-subtle">
                         <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-text-tertiary shrink-0 mt-0.5"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
                         <p className="text-[11px] text-text-tertiary leading-relaxed">{TRANSCRIPT_SCOPE_DESCRIPTION}</p>

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {baselineSummary, evaluate as score, interval, registrationDigest} from '../evaluate-realtime-reply.mjs';
+import {baselineSummary, evaluate as score, interval, matchesReceipt, registrationDigest} from '../evaluate-realtime-reply.mjs';
 
 const rows=[];
 for(const mode of ['sales','fde','general','custom']) for(const path of ['hybrid','bm25'])
@@ -63,6 +63,18 @@ function evidence(data){
     displays,records,transports,reviews,verifiedSources,measurements};
 }
 const evaluate=data=>score(data,evidence(data));
+
+test('saved and displayed material receipts require identical file versions',()=>{
+  const {displays:[display],records:[record]}=evidence([rows[0]]);
+  const source={kind:'reference_files',id:'document',revision:'1'.repeat(32),chunkIndex:0};
+  display.sources.push({...source});
+  record.metadata.sources.push({...source});
+  assert.equal(matchesReceipt(display,record),true);
+  record.metadata.sources.at(-1).revision='2'.repeat(32);
+  assert.equal(matchesReceipt(display,record),false);
+  display.sources.at(-1).revision=record.metadata.sources.at(-1).revision='';
+  assert.equal(matchesReceipt(display,record),true);
+});
 
 test('exact one sided lower bounds',()=>{
   for(const [n,p] of [[59,.95],[29,.90],[19,.85]]){
@@ -406,7 +418,6 @@ test('independent path payloads must match frozen ordered sources, clock and vec
     x=>x.measurements[0].visibleCount=2,
     x=>x.measurements[0].prepareIntervals=[[1000,1004],[1000,1008]],
     x=>x.measurements[0].vectorRanked=false,
-    x=>x.measurements[0].caughtUp=false,
     x=>x.measurements[0].vectorReady=false,
   ]){
     const copy=structuredClone(e);change(copy);
@@ -414,6 +425,14 @@ test('independent path payloads must match frozen ordered sources, clock and vec
   }
   e.measurements[0].prepareIntervals=[[1000,1006],[1004,1012]];
   assert.equal(score(rows,e).pass,true);
+});
+
+test('partial vector coverage qualifies when vectors participate in ranking',()=>{
+  const inputs=evidence(rows);
+  inputs.measurements[0].caughtUp=false;
+  assert.equal(score(rows,inputs).pass,true);
+  delete inputs.measurements[0].caughtUp;
+  assert.equal(score(rows,inputs).pass,true);
 });
 
 test('coverage and independent timing evidence cannot be replaced by perfect labels',()=>{

@@ -149,23 +149,20 @@ test('unreadable settings cannot grant R2 transcript or reference-file access',(
   assert.equal(mode.allowed({kind:'transcript'}),true);
 });
 
-test('production grant changes retract the shown card and next question stops using the prior file',async t=>{
+test('the provider reference setting retracts a shown card and controls subsequent questions',async t=>{
   t.mock.timers.enable({apis:['setTimeout','Date'],now:10000});
   const {replyMode}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyMode.ts');
   const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
-  const {createHash}=await import('node:crypto');
   const approved={modeId:'a',id:'f',fileName:'报价单',content:'甲单报价三万元。',contentVersion:'v1'};
-  const sha=createHash('sha256').update(approved.content).digest('hex');
-  let grant={modeId:'a',revision:1,publish:[{id:'f',sha256:sha}]};
+  let scopes={reference_files:true};
   const listeners=new Set();
   const modes={
     getActiveMode:()=>({id:'a',templateType:'sales'}),
     getContextReferenceFiles:()=>[approved],
     getContextReferenceFileVersions:()=>[{id:approved.id,contentVersion:approved.contentVersion}],
-    getRealtimeReplyGrant:modeId=>modeId==='a'?grant:undefined,
     onContextChanged:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},
   };
-  const settings={getInstance:()=>({get:key=>key==='providerDataScopes'?{reference_files:true}:undefined,hasLoadError:()=>false})};
+  const settings={getInstance:()=>({get:key=>key==='providerDataScopes'?scopes:undefined,hasLoadError:()=>false})};
   const owner=modeEngine(settings,modes,replyMode);
   const events=[],prompts=[];
   const engine=owner.realtimeReply=new RealtimeReplyEngine({...owner.realtimeMode(1),sessionGeneration:1,emit:e=>events.push(e),
@@ -186,34 +183,17 @@ test('production grant changes retract the shown card and next question stops us
   let key=await ask();
   assert.match(prompts.at(-1),/甲单报价三万元/);
 
-  grant={modeId:'a',revision:2,publish:[]};
-  for(const listener of listeners) listener('a');
+  scopes={reference_files:false};
+  engine.refreshAccess();
   assert.equal(events.at(-1).type,'retract');
   assert.equal(engine.read(key),null);
   key=await ask();
   assert.doesNotMatch(prompts.at(-1),/甲单报价三万元/);
 
-  grant={modeId:'a',revision:3,publish:[{id:'f',sha256:sha}]};
-  for(const listener of listeners) listener('a');
+  scopes={reference_files:true};
+  engine.refreshAccess();
   key=await ask();
   assert.match(prompts.at(-1),/甲单报价三万元/);
-});
-
-test('reference file publication IPC only forwards identifiers to the main-process manager',async()=>{
-  const calls=[];
-  const manager={setRealtimeReplyPublish:(modeId,fileId,enabled)=>{calls.push([modeId,fileId,enabled]);
-    return {success:true,grant:{modeId,revision:1,publish:[]}};}};
-  const handler=ipcHandler('modes:set-reference-file-publish',{
-    require:()=>({ModesManager:{getInstance:()=>manager}}),
-  });
-  assert.deepEqual(await handler({},'a','f',true),{success:true,grant:{modeId:'a',revision:1,publish:[]}});
-  assert.deepEqual(calls,[['a','f',true]]);
-  const failing=ipcHandler('modes:set-reference-file-publish',{
-    require:()=>{throw new Error('boom');},
-  });
-  const failed=await failing({},'a','f',false);
-  assert.equal(failed.success,false);
-  assert.equal(failed.error,'boom');
 });
 
 const routing = loadReplyModule('electron/services/dynamic-actions/DynamicActionEngine.ts');
@@ -257,7 +237,6 @@ for (const [label, template, meetingTurns] of [
 ]) for (const path of ['bm25', 'hybrid']) {
   test(label + ' / ' + path + ' uses only R2 and switches evidence by mode ID', async t => {
     t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 10_000});
-    const {createHash} = await import('node:crypto');
     const realMode = {id: 'mode-a', templateType: template, customContext: '本地私有角色',
       intentKeywords: label === '自定义' ? [{intent: 'sales_quote_request', keywordsCsv: '蓝鲸单'}] : []};
     const newMode = {...realMode, id: 'mode-b', intentKeywords: []};
@@ -265,12 +244,10 @@ for (const [label, template, meetingTurns] of [
     const files = [realMode, newMode].map((mode, i) => ({
       id: 'file-' + i, modeId: mode.id, fileName: '日程', contentVersion: 'v1', content: '现场演示场地在' + (i ? '乙会议室。' : '甲会议室。'),
     }));
-    const grants = new Map(files.map(file => [file.modeId, {modeId: file.modeId, revision: 1,
-      publish: [{id: file.id, sha256: createHash('sha256').update(file.content).digest('hex')}]}]));
     const listeners = new Set();
-    const modes = {getActiveMode: () => active, getContextReferenceFiles: () => files,
-      getContextReferenceFileVersions: (mode, ids) => files.filter(file => file.modeId === mode.id && ids.includes(file.id)),
-      getRealtimeReplyGrant: id => grants.get(id),
+    const modeFiles = (mode, ids) => files.filter(file => file.modeId === mode.id && (!ids || ids.includes(file.id)));
+    const modes = {getActiveMode: () => active, getContextReferenceFiles: modeFiles,
+      getContextReferenceFileVersions: modeFiles,
       onContextChanged: listener => {listeners.add(listener); return () => listeners.delete(listener);}};
     let settingsChanged, scopes = {};
     const settings = {get: () => scopes, hasLoadError: () => false,
@@ -287,7 +264,10 @@ for (const [label, template, meetingTurns] of [
           assert.equal(options.canSend(), true);
           assert.equal(options.claimDispatch(), true);
           assert.doesNotMatch(prompt, /本地私有角色/);
-          requests.push(JSON.parse(prompt.split('\n').at(-1)));
+          const data = JSON.parse(prompt.split('\n').at(-1));
+          const hasFiles = Object.keys(data.materials).length > 0;
+          assert.deepEqual(options.dataScopes, hasFiles ? ['transcript', 'reference_files'] : ['transcript']);
+          requests.push(data);
           return '{"shouldRespond":false,"evidence":"not_required","reply":"","sourceIds":[]}';
         }},
       cancelDynamicActionGateRuns() {}, clearSpeculativeAnswerState() {},

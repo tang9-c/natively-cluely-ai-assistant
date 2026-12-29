@@ -42,24 +42,13 @@ function referenceRow({ id, mode_id, file_name, content, created_at = BASE_TIME 
   return { id, mode_id, file_name, content, created_at };
 }
 
-function makeDb({ modes = [], files = [], intentKeywords = [], appState = {} } = {}) {
+function makeDb({ modes = [], files = [], intentKeywords = [] } = {}) {
   return {
     modes: [...modes],
     files: [...files],
     intentKeywords: [...intentKeywords],
-    appState: { ...appState },
     sections: [],
     seedDefaultIntentKeywordsCalls: [],
-    getAppState(key) {
-      return Object.prototype.hasOwnProperty.call(this.appState, key) ? this.appState[key] : null;
-    },
-    setAppState(key, value) {
-      this.appState[key] = value;
-      return true;
-    },
-    deleteAppState(key) {
-      delete this.appState[key];
-    },
     getModes() {
       return this.modes;
     },
@@ -589,90 +578,4 @@ test('template edits preserve custom keywords unless replacements are supplied',
   const replacements = [{ intent: 'explain_concept', keywordsCsv: '解释术语' }];
   manager.updateMode(id, { templateType: 'lecture', intentKeywords: replacements });
   assert.deepEqual(manager.getIntentKeywords(id), replacements);
-});
-
-test('realtime reply publication is granted in the main process by file hash and bumps revision on every change', async () => {
-  const { createHash } = await import('node:crypto');
-  const sha = content => createHash('sha256').update(content).digest('hex');
-  const content = '产品报价三万元。';
-  installDb(makeDb({
-    modes: [modeRow({ id: 'mode-a', template_type: 'sales', is_active: 1 }), modeRow({ id: 'mode-b', template_type: 'sales' })],
-    files: [
-      referenceRow({ id: 'file-a', mode_id: 'mode-a', file_name: '报价.md', content }),
-      referenceRow({ id: 'file-b', mode_id: 'mode-b', file_name: '其他.md', content: '内部资料' }),
-    ],
-  }));
-  const manager = ModesManager.getInstance();
-  const changes = [];
-  const off = manager.onContextChanged(modeId => changes.push(modeId));
-
-  assert.equal(manager.getRealtimeReplyGrant('mode-a'), undefined);
-  assert.equal(manager.setRealtimeReplyPublish('missing', 'file-a', true).success, false);
-  assert.equal(manager.setRealtimeReplyPublish('mode-a', 'missing', true).success, false);
-  assert.equal(manager.setRealtimeReplyPublish('mode-a', 'file-b', true).success, false, 'file must belong to the mode');
-  assert.equal(manager.setRealtimeReplyPublish('', 'file-a', true).success, false);
-  assert.equal(changes.length, 0);
-
-  const first = manager.setRealtimeReplyPublish('mode-a', 'file-a', true);
-  assert.deepEqual(first, {
-    success: true,
-    grant: { modeId: 'mode-a', revision: 1, publish: [{ id: 'file-a', sha256: sha(content) }] },
-  });
-  assert.deepEqual(manager.getRealtimeReplyGrant('mode-a'), first.grant);
-  assert.deepEqual(changes, ['mode-a']);
-
-  // Repeated enable with unchanged content is a no-op.
-  assert.deepEqual(manager.setRealtimeReplyPublish('mode-a', 'file-a', true), first);
-  assert.deepEqual(changes, ['mode-a']);
-
-  // File content change requires a new publication revision.
-  db.files.find(file => file.id === 'file-a').content = '产品报价四万元。';
-  assert.equal(manager.getRealtimeReplyGrant('mode-a').revision, 1);
-  const republished = manager.setRealtimeReplyPublish('mode-a', 'file-a', true);
-  assert.equal(republished.grant.revision, 2);
-  assert.equal(republished.grant.publish[0].sha256, sha('产品报价四万元。'));
-  assert.deepEqual(changes, ['mode-a', 'mode-a']);
-
-  // Revoking leaves an empty record so older revisions cannot revive.
-  const revoked = manager.setRealtimeReplyPublish('mode-a', 'file-a', false);
-  assert.deepEqual(revoked, { success: true, grant: { modeId: 'mode-a', revision: 3, publish: [] } });
-  assert.deepEqual(manager.getRealtimeReplyGrant('mode-a'), revoked.grant);
-  assert.deepEqual(manager.setRealtimeReplyPublish('mode-a', 'file-a', false), revoked);
-  assert.deepEqual(changes, ['mode-a', 'mode-a', 'mode-a']);
-  off();
-});
-
-test('realtime reply grants reject corrupt state and are cleaned up when files or modes are deleted', async () => {
-  const { createHash } = await import('node:crypto');
-  const content = '交付周期两周。';
-  const sha = createHash('sha256').update(content).digest('hex');
-  installDb(makeDb({
-    modes: [modeRow({ id: 'mode-a', template_type: 'sales', is_active: 1 })],
-    files: [referenceRow({ id: 'file-a', mode_id: 'mode-a', file_name: '交期.md', content })],
-  }));
-  const manager = ModesManager.getInstance();
-  const key = 'realtime_reply_grant:mode-a';
-  for (const raw of [
-    '{',
-    JSON.stringify({ modeId: 'mode-b', revision: 1, publish: [] }),
-    JSON.stringify({ modeId: 'mode-a', revision: 0, publish: [] }),
-    JSON.stringify({ modeId: 'mode-a', revision: 1.5, publish: [] }),
-    JSON.stringify({ modeId: 'mode-a', revision: 1, publish: [{ id: 'file-a', sha256: sha }, { id: 'file-a', sha256: sha }] }),
-    JSON.stringify({ modeId: 'mode-a', revision: 1 }),
-  ]) {
-    db.appState[key] = raw;
-    assert.equal(manager.getRealtimeReplyGrant('mode-a'), undefined, `rejected ${raw}`);
-  }
-  db.appState[key] = JSON.stringify({ modeId: 'mode-a', revision: 5, publish: [{ id: 'file-a', sha256: sha }] });
-  const changes = [];
-  const off = manager.onContextChanged(modeId => changes.push(modeId));
-  manager.deleteReferenceFile('file-a');
-  assert.deepEqual(manager.getRealtimeReplyGrant('mode-a'), { modeId: 'mode-a', revision: 6, publish: [] });
-  assert.deepEqual(changes, [undefined]);
-
-  db.appState[key] = JSON.stringify({ modeId: 'mode-a', revision: 6, publish: [] });
-  manager.deleteMode('mode-a');
-  assert.equal(db.appState[key], undefined);
-  assert.deepEqual(changes, [undefined, 'mode-a']);
-  off();
 });

@@ -147,7 +147,7 @@ export class RealtimeReplyRetriever {
       return best[0]?.turn;
     }
     const lexicalFirst = rank(doc=>scores.get(doc.turn.text)!.score);
-    if (vector) rank(doc => {
+    const vectorFirst = vector && rank(doc => {
       const item = doc.vector;
       if (!item) return 0;
       let sum = 0;
@@ -157,11 +157,11 @@ export class RealtimeReplyRetriever {
     const top = [...ranks].sort(([a,x],[b,y]) => rrfScore(y)-rrfScore(x) || b.time-a.time).slice(0,HISTORY_LIMIT);
     const turns = top.map(([turn])=>turn);
     // With incomplete vectors, a lexical leader must survive the extra rank votes.
-    if (vector && lexicalFirst && docs.some(doc => !doc.vector) && !turns.includes(lexicalFirst)) {
+    if (vectorFirst && lexicalFirst && docs.some(doc => !doc.vector) && !turns.includes(lexicalFirst)) {
       turns.pop();
       turns.push(lexicalFirst);
     }
-    const path = vector ? 'hybrid' as const : 'bm25' as const;
+    const path = vectorFirst ? 'hybrid' as const : 'bm25' as const;
     const lexicalFirstId = lexicalFirst && turns.includes(lexicalFirst) ? lexicalFirst.id : undefined;
     return {path,turns:this.sortChronologically(turns),lexicalFirstId};
   }

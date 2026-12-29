@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import vm from 'node:vm';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../../..');
@@ -163,7 +165,7 @@ test('IPC handlers expose get/set provider-data-scopes and broadcast updates', (
   assert.match(ipc, /safeHandle\(['"]get-provider-data-scopes['"]/);
   assert.match(ipc, /safeHandle\(['"]set-provider-data-scopes['"]/);
   assert.match(scopeHandler, /broadcast\('provider-data-scopes-changed', saved\)/);
-  assert.match(scopeHandler, /settings\.setProviderDataScopes\(scopes, options\)/);
+  assert.match(scopeHandler, /saveProviderDataScopes\(scopes, options\)/);
   assert.match(scopeHandler, /initializeEmbeddings\(buildEmbeddingRuntimeConfig\(\)\)/);
 });
 
@@ -187,8 +189,59 @@ test('AIProvidersSettings renders cloud provider data scope controls wired to re
   // Stable i18n-safe anchor: data-testid survives translation.
   assert.match(src, /data-testid="cloud-provider-data-scopes"/);
   assert.match(src, /getProviderDataScopes\?\.\(\)\.then\(setProviderDataScopes\)/);
-  assert.match(src, /setProviderDataScopes\?\.\(next\)/);
   assert.match(src, /onProviderDataScopesChanged\(setProviderDataScopes\)/);
+});
+
+test('scope switches patch one field and keep the displayed permission on save failure', async () => {
+  const ts = createRequire(import.meta.url)('typescript');
+  const file = 'src/components/settings/AIProvidersSettings.tsx';
+  const ast = ts.createSourceFile(file, read(file), ts.ScriptTarget.Latest, true);
+  let click;
+  function visit(node) {
+    if (ts.isJsxAttribute(node) && node.name.getText(ast) === 'onClick' &&
+        node.getText(ast).includes('window.electronAPI?.setProviderDataScopes')) {
+      click = node.initializer.expression.getText(ast);
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(ast);
+  assert.ok(click);
+  assert.match(read(file), /aria-checked=\{allowed\}/);
+
+  const saved = { reference_files: false, screenshots: true };
+  const stale = { reference_files: true, screenshots: true };
+  let displayed = stale, saveStatus;
+  const toggle = (key, save) => vm.runInNewContext(`(${click})()`, {
+    key, allowed: displayed[key], providerDataScopes: displayed,
+    setProviderDataScopes: scopes => { displayed = scopes; },
+    setProviderScopeSave: status => { saveStatus = status; },
+    window: { electronAPI: { setProviderDataScopes: save } },
+  });
+
+  let payload;
+  await toggle('screenshots', async (patch, options) => {
+    payload = [Object.keys(patch), options?.mode];
+    Object.assign(saved, patch);
+    displayed = {...saved}; // The main process broadcasts the persisted scopes.
+    return {success:true};
+  });
+  assert.deepEqual(payload, [['screenshots'], 'patch']);
+  assert.deepEqual(displayed, {reference_files:false, screenshots:false});
+  assert.equal(saveStatus, 'idle');
+
+  await toggle('reference_files', async patch => {
+    Object.assign(saved, patch);
+    displayed = {...saved};
+    return {success:true, warning:'configuration_update_failed'};
+  });
+  assert.equal(displayed.reference_files, true);
+  assert.equal(saveStatus, 'configuration-error');
+
+  for (const save of [async () => ({success:false}), async () => {throw Error('IPC failed');}]) {
+    await toggle('reference_files', save);
+    assert.equal(displayed.reference_files, true);
+    assert.equal(saveStatus, 'error');
+  }
 });
 
 test('AIProvidersSettings hides legacy cloud API key provider cards', () => {

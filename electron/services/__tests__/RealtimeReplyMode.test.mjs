@@ -1,10 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
 import { loadReplyModule } from './helpers/realtimeReplyRuntime.mjs';
 const {replyMode}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyMode.ts');
-const grantFor=(file,revision=1)=>({modeId:file.modeId,revision,
-  publish:[{id:file.id,sha256:createHash('sha256').update(file.content).digest('hex')}]});
+const modeFiles = (files, template='sales') => {
+  const find = (mode, ids) => files.filter(file => file.modeId === mode.id && (!ids || ids.includes(file.id)));
+  return {
+    getActiveMode: () => ({id:'a',templateType:template}),
+    getContextReferenceFiles: find,
+    getContextReferenceFileVersions: find,
+  };
+};
 
 test('lexical ranking yields after its time slice and stops when aborted',async t=>{
   const {MaterialRagRetriever}=loadReplyModule('electron/services/knowledge/MaterialRagRetriever.ts');
@@ -21,12 +26,10 @@ test('lexical ranking yields after its time slice and stops when aborted',async 
   assert.deepEqual(result.chunks,[]);
 });
 
-test('authorization does not change the lexical search or promote an unmatched statement',async ()=>{
+test('lexical search keeps its existing ranking and real chunk references',async ()=>{
   const content='甲单报价三万。'+'其他说明。'.repeat(210)+'\n更正，甲单报价五万。';
   const source={modeId:'a',id:'f',fileName:'报价',content,contentVersion:'v1'};
-  const modes={getActiveMode:()=>({id:'a',templateType:'sales'}),getContextReferenceFiles:()=>[source],
-    getContextReferenceFileVersions:()=>[{id:source.id,contentVersion:source.contentVersion}],
-    getRealtimeReplyGrant:()=>grantFor(source)};
+  const modes=modeFiles([source]);
   const mode=replyMode('a','sales',modes,()=>true);
   await mode.prepareMaterials();
   const results=await mode.materials('三万',new AbortController().signal);
@@ -40,13 +43,10 @@ test('authorization does not change the lexical search or promote an unmatched s
     reply:results[0].text,sourceIds:['m1']}),sent)?.sourceIds,['m1']);
 });
 
-test('long authorized files remain cancellable and each returned chunk can be retrieved by its text',async t=>{
+test('long files remain cancellable and each returned chunk can be retrieved by its text',async t=>{
   const content='甲单报价三万。'+'其他说明及注意事项。'.repeat(5000)+'更正，甲单报价五万。';
   const source={modeId:'a',id:'f',fileName:'报价',content,contentVersion:'v1'};
-  const grant=grantFor(source);
-  const modes={getActiveMode:()=>({id:'a',templateType:'sales'}),getContextReferenceFiles:()=>[source],
-    getContextReferenceFileVersions:()=>[{id:source.id,contentVersion:source.contentVersion}],
-    getRealtimeReplyGrant:()=>grant};
+  const modes=modeFiles([source]);
   const mode=replyMode('a','sales',modes,()=>true);
   await mode.prepareMaterials();
   const controller=new AbortController();
@@ -64,15 +64,13 @@ test('long authorized files remain cancellable and each returned chunk can be re
   assert.equal(mode.valid(results),false);
 });
 
-test('large authorized files reuse a per-version local index and recheck authorization before sending and receipt',async t=>{
+test('large files reuse their index and honor model scope and file version',async ()=>{
   const unit='甲单报价三万元，交期两周，含税含运。其他说明及注意事项。';
   const content=unit.repeat(Math.ceil(4*1024*1024/unit.length/3));
   assert.ok(Buffer.byteLength(content)>4*1024*1024);
   const source={modeId:'a',id:'f',fileName:'报价',content,contentVersion:'v1'};
-  let grant=grantFor(source), allowed=true;
-  const modes={getActiveMode:()=>({id:'a',templateType:'sales'}),getContextReferenceFiles:()=>[source],
-    getContextReferenceFileVersions:()=>[{id:source.id,contentVersion:source.contentVersion}],
-    getRealtimeReplyGrant:()=>grant};
+  let allowed=true;
+  const modes=modeFiles([source]);
   const mode=replyMode('a','sales',modes,()=>allowed);
   await mode.prepareMaterials();
   const durations=[];
@@ -94,95 +92,59 @@ test('large authorized files reuse a per-version local index and recheck authori
   assert.deepEqual(await mode.materials('甲单报价',new AbortController().signal),[]);
   assert.equal(mode.valid([first[0]]),false);
   allowed=true;
-  // A new published version replaces the cached chunks instead of serving the old text.
+  // A changed row version suppresses the old chunks and refreshes the same index.
   source.content='新版报价四万元。';
   source.contentVersion='v2';
-  grant=grantFor(source,2);
   assert.deepEqual(await mode.materials('甲单报价',new AbortController().signal),[]);
-  const updated=replyMode('a','sales',modes,()=>true);
-  await updated.prepareMaterials();
-  const next=await updated.materials('新版报价',new AbortController().signal);
+  await mode.prepareMaterials();
+  const next=await mode.materials('新版报价',new AbortController().signal);
   assert.deepEqual(next.map(s=>s.text),['新版报价四万元。']);
-  assert.equal(next[0].revision,2);
-  assert.deepEqual(await updated.materials('三万',new AbortController().signal),[]);
+  assert.equal(next[0].revision,'v2');
+  assert.deepEqual(await mode.materials('三万',new AbortController().signal),[]);
 });
 
-test('production grants authorize only the current main-process published file version and follow revocations',async ()=>{
-  const approved={modeId:'a',id:'f',fileName:'产品',content:'产品报价三万元。',contentVersion:'v1'};
-  const secret={modeId:'a',id:'secret',fileName:'内部',content:'内部报价底线两万。',contentVersion:'v1'};
-  const sha=content=>createHash('sha256').update(content).digest('hex');
-  let grant,activeId='a';
-  const listeners=new Set();
-  const modes={
-    getActiveMode:()=>({id:activeId,templateType:'sales'}),
-    getContextReferenceFiles:()=>[approved,secret],
-    getContextReferenceFileVersions:(_mode,ids)=>[approved,secret].filter(file=>ids.includes(file.id)),
-    getRealtimeReplyGrant:modeId=>modeId==='a'?grant:undefined,
-    onContextChanged:listener=>{listeners.add(listener);return ()=>listeners.delete(listener);},
-  };
-  const mode=replyMode('a','sales',modes,()=>true);
+test('snapshot versions, mode scope, and settings are checked without reading unchanged bodies',async t=>{
+  const file={modeId:'a',id:'f',fileName:'产品',content:'产品报价三万元。',contentVersion:''};
+  const other={...file,modeId:'b',id:'other',content:'产品报价底线两万。'};
+  const modes=modeFiles([file,other]);
+  let allowed=true;
+  const read=t.mock.method(modes,'getContextReferenceFiles');
+  const mode=replyMode('a','sales',modes,()=>allowed);
   const query=()=>mode.materials('产品报价',new AbortController().signal);
-  assert.deepEqual(await query(),[]);
-  assert.equal(mode.valid([{kind:'reference_files',id:'f',revision:1,text:''}]),false);
-  assert.equal(mode.valid(),true);
-  activeId='b';assert.equal(mode.valid(),false);activeId='a';
-
-  grant={modeId:'a',revision:1,publish:[{id:'f',sha256:sha(approved.content)}]};
   await mode.prepareMaterials();
-  const results=await query();
-  assert.deepEqual(results.map(s=>s.id),['f']);
-  assert.equal(results[0].revision,1);
-  assert.equal(mode.valid([results[0]]),true);
-  assert.equal(mode.valid([{...results[0],revision:2}]),false);
-
-  // A changed document no longer matches the fingerprinted publication.
-  approved.content+='已更新。';
-  approved.contentVersion='v2';
-  assert.equal(mode.valid([results[0]]),false);
-  assert.deepEqual((await query()).map(row=>row.id),['f']);
-  approved.content='产品报价三万元。';
-  approved.contentVersion='v3';
-
-  grant={modeId:'a',revision:2,publish:[{id:'f',sha256:sha(approved.content)}]};
-  assert.equal(mode.valid([results[0]]),false);
-  assert.equal(mode.valid([{...results[0],fingerprint:sha(secret.content)}]),false);
+  const [first]=await query();
+  assert.equal(first.id,'f');
+  assert.equal(first.revision,'');
+  assert.equal(mode.valid([first]),true);
+  assert.equal(mode.valid([{...first,id:'other'}]),false);
+  assert.equal(mode.valid([first,{...first,revision:'stale'}]),false);
   await mode.prepareMaterials();
-  const updated=await query();
-  assert.equal(updated[0].revision,2);
-  assert.equal(mode.valid([updated[0]]),true);
+  assert.equal(read.mock.callCount(),1);
 
-  // Revoking leaves no authorized source and rejects the previous revision.
-  grant={modeId:'a',revision:3,publish:[]};
-  assert.equal(mode.valid([updated[0]]),false);
+  file.content='产品报价四万元。';
+  file.contentVersion='v2';
+  assert.equal(mode.valid([first]),false);
   assert.deepEqual(await query(),[]);
-
-  let invalidated=0;
-  const stop=mode.watch(()=>invalidated++);
-  for(const listener of listeners) listener('b');
-  assert.equal(invalidated,0);
-  for(const listener of listeners) listener('a');
-  assert.equal(invalidated,1);
-  for(const listener of listeners) listener();
-  assert.equal(invalidated,2);
-  stop();
-  for(const listener of listeners) listener('a');
-  assert.equal(invalidated,2);
-
-  grant={...grantFor(approved),modeId:'b'};
-  assert.equal(mode.valid(results),false);
+  await mode.prepareMaterials();
+  assert.equal(read.mock.callCount(),2);
+  const [next]=await query();
+  assert.equal(next.revision,'v2');
+  assert.equal(next.text,file.content);
+  assert.ok(mode.valid([next]));
+  allowed=false;
+  assert.equal(mode.valid([next]),false);
   assert.deepEqual(await query(),[]);
 });
 
 test('a cold query never starts or awaits indexing, and mode disposal cancels queued work', async t => {
   const content = '涉水测试上限五米。';
   const file = {modeId: 'a', id: 'f', fileName: '验证资料', content, contentVersion: 'v1'};
-  const sha256 = createHash('sha256').update(content).digest('hex');
   const listeners = new Set();
   let reads = 0;
   const modes = {
     getActiveMode: () => ({id: 'a', templateType: 'general'}),
     getContextReferenceFiles: () => { reads++; return [file]; },
-    getRealtimeReplyGrant: () => ({modeId: 'a', revision: 1, publish: [{id: 'f', sha256}]}),
+    getContextReferenceFileVersions: () => [file],
     onContextChanged: callback => { listeners.add(callback); return () => listeners.delete(callback); },
   };
   const mode = replyMode('a', 'general', modes, () => true);
