@@ -88,7 +88,7 @@ test('deferral closes immediately, even with a pending IPC, and reports late fai
   assert.match(values[2], /未能读取或保存/);
 });
 
-test('summary calls the meeting entry once even with missing services, denied scope or an active download', async () => {
+function loadFlow() {
   const flow = fs.readFileSync(path.resolve(import.meta.dirname, '../../../src/components/onboarding/OnboardingFlow.tsx'), 'utf8');
   const code = ts.transpileModule(flow, { compilerOptions: { module: ts.ModuleKind.CommonJS,
     target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
@@ -101,6 +101,30 @@ test('summary calls the meeting entry once even with missing services, denied sc
     './PreparationOverview': { onboardingLabels: {} },
   };
   new Function('require', 'module', 'exports', code)(name => deps[name] ?? {}, component, component.exports);
+  return component.exports.default;
+}
+
+test('pending navigation cannot disable exit choices or Escape, but active form saving prevents duplicates', () => {
+  const flow = loadFlow();
+  const snapshot = { ...freshState(false, { lastStep: 'ai' }), devices: {} };
+  function nodes(item) {
+    if (Array.isArray(item)) return item.flatMap(nodes);
+    return item?.props ? [item, ...nodes(item.props.children)] : [];
+  }
+  for (const saving of [false, true]) {
+    const choices = [];
+    const root = flow({ snapshot, pending: true, saving, confirmLeave: true, onResolveLeave: choice => choices.push(choice) });
+    const dialog = nodes(root).find(node => node.props.role === 'alertdialog');
+    const buttons = nodes(dialog).filter(node => node.type === 'button');
+    assert.equal(buttons.length, 3);
+    for (const button of buttons) assert.equal(button.props.disabled, saving);
+    dialog.props.onKeyDown({ key: 'Escape', preventDefault() {} });
+    assert.deepEqual(choices, saving ? [] : ['stay']);
+  }
+});
+
+test('summary calls the meeting entry once even with missing services, denied scope or an active download', async () => {
+  const flow = loadFlow();
   function primary(node) {
     if (Array.isArray(node)) return node.map(primary).find(Boolean);
     if (node?.props) return node.props['data-testid'] === 'onboarding-primary' ? node.props : primary(node.props.children);
@@ -115,7 +139,7 @@ test('summary calls the meeting entry once even with missing services, denied sc
       snapshot.downloads = [{ modelId: 'local', status: 'running' }];
     }
     let starts = 0;
-    const button = primary(component.exports.default({ snapshot, pending: scenario === 'download',
+    const button = primary(flow({ snapshot, pending: scenario === 'download',
       onNavigate: () => assert.fail('unexpected redirect: ' + scenario),
       onStartMeeting: async () => { starts++; return { success: true }; } }));
     assert.equal(button.disabled, false);
@@ -144,8 +168,10 @@ test('stalled form save unlocks discard, and a late success cannot reopen the wi
   hook.registerFormGuard({ isDirty: () => true, save: abort => new Promise(resolve => { signal = abort; finish = resolve; }), discard: () => discarded++ });
   await hook.defer();
   const saving = hook.resolveLeave('save');
+  assert.equal(values[8], true);
   t.mock.timers.tick(10000);
   await new Promise(setImmediate);
+  assert.equal(values[8], false);
   assert.equal(values[5], false);
   assert.equal(values[7], true);
   await saving;
@@ -199,4 +225,50 @@ test('device guard persists the selection and exits while its passive refresh is
   assert.equal(values[7], false);
   finish({ success: true, snapshot });
   await leaving;
+});
+
+test('discard exits during a stalled navigation and ignores its late failure', async () => {
+  const { hook, api, values } = await initializeHook(freshState(false), true);
+  let dirty = false, finish, discarded = 0;
+  hook.registerFormGuard({ isDirty: () => dirty, save: async () => true, discard: () => discarded++ });
+  api.updateOnboardingProgress = input => input.type === 'defer'
+    ? Promise.resolve({ success: true, snapshot: freshState(false) })
+    : new Promise(resolve => { finish = resolve; });
+  const navigation = hook.navigate('speech');
+  dirty = true;
+  await hook.defer();
+  assert.equal(values[7], true);
+  assert.equal(values[5], false);
+  await hook.resolveLeave('discard');
+  assert.equal(discarded, 1);
+  assert.equal(values[3], false);
+  finish({ success: false, errorCode: 'storage_failed' });
+  await navigation;
+  assert.equal(values[2], null);
+});
+test('only retrying the failed dismissal clears its warning, not a late or newer passive read', async () => {
+  const state = freshState(false);
+  const { hook, api, values } = await initializeHook(state, true);
+  let finish;
+  api.getOnboardingState = () => new Promise(resolve => { finish = resolve; });
+  const read = hook.refresh();
+  const writes = [];
+  api.updateOnboardingProgress = async input => {
+    writes.push(input.type);
+    return writes.length === 1 ? { success: false, errorCode: 'storage_failed' }
+      : { success: true, snapshot: { ...state, stateRevision: 3 } };
+  };
+  await hook.defer();
+  await new Promise(setImmediate);
+  assert.match(values[2], /未能读取或保存/);
+  finish({ success: true, snapshot: state });
+  await read;
+  api.getOnboardingState = async () => ({ success: true, snapshot: { ...state, stateRevision: 2 } });
+  await hook.refresh();
+  assert.match(values[2], /未能读取或保存/);
+  hook.retry();
+  await new Promise(setImmediate);
+  assert.deepEqual(writes, ['defer', 'defer']);
+  assert.equal(values[2], null);
+  assert.equal(values[3], false);
 });

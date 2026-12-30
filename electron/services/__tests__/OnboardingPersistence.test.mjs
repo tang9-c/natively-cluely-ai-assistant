@@ -254,10 +254,27 @@ test('early lifecycle keeps prior milestones, ignores stale events and does not 
 test('summary and deferral do not depend on a new device probe', async () => {
   const { service } = harness();
   service.initialize(legacy);
-  service.setCheckReader(async () => assert.fail('unexpected probe'));
+  service.setCheckReader(() => new Promise(() => {}));
   const ready = await service.applyAction({ type: 'navigate', step: 'ready' });
   assert.equal(ready.progress.lastStep, 'ready');
   const deferred = await service.applyAction({ type: 'defer' });
   assert.equal(deferred.progress.deferredAt, 100);
   assert.equal(deferred.progress.configurationCompletedAt, undefined);
+});
+
+test('ready checks a reconnected device even with cached failure and refreshes an already completed summary', async () => {
+  const h = await prepared();
+  h.state.checks.inputDevice = { status: 'missing', errorCode: 'device_missing' };
+  await h.service.refreshChecks();
+  h.state.checks.inputDevice = { status: 'verified' };
+  await h.service.applyAction({ type: 'navigate', step: 'ready' });
+  await new Promise(setImmediate);
+  const completed = h.state.stored.configurationCompletedAt;
+  assert.equal(h.service.getSnapshot().checks.inputDevice.status, 'verified');
+  assert.equal(typeof completed, 'number');
+  h.state.checks.inputDevice = { status: 'missing', errorCode: 'device_missing' };
+  await h.service.applyAction({ type: 'navigate', step: 'ready' });
+  await new Promise(setImmediate);
+  assert.equal(h.service.getSnapshot().checks.inputDevice.errorCode, 'device_missing');
+  assert.equal(h.state.stored.configurationCompletedAt, completed);
 });

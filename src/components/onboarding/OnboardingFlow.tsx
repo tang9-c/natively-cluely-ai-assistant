@@ -11,9 +11,9 @@ import type { OnboardingFormGuard } from '../../hooks/useOnboarding';
 import { onboardingErrorText } from '../../utils/onboardingActions';
 import PreparationOverview, { onboardingLabels } from './PreparationOverview';
 const steps = ['overview', 'permissions', 'speech', 'ai', 'ready'] as const;
-export default function OnboardingFlow({ snapshot, pending, error, confirmLeave, onNavigate, onDefer, onOpenSettings, onResolveLeave, refresh, registerFormGuard, onStartMeeting, renderStep }: {
+export default function OnboardingFlow({ snapshot, pending, saving, error, confirmLeave, onNavigate, onDefer, onOpenSettings, onResolveLeave, refresh, registerFormGuard, onStartMeeting, renderStep }: {
   refresh(): Promise<OnboardingStateResult>; registerFormGuard(form: OnboardingFormGuard): () => void; onStartMeeting(): Promise<MeetingStartResult>;
-  snapshot: OnboardingSnapshot; pending: boolean; error: string | null; confirmLeave: boolean;
+  snapshot: OnboardingSnapshot; pending: boolean; saving: boolean; error: string | null; confirmLeave: boolean;
   onNavigate(step: OnboardingStep): unknown; onDefer(): unknown; onOpenSettings(tab: string): void;
   onResolveLeave(choice: 'save' | 'discard' | 'stay'): unknown; renderStep?(step: OnboardingStep): React.ReactNode;
 }) {
@@ -131,7 +131,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
       </div>
     </div>
     {confirmLeave && <div ref={dialogRef} onKeyDown={event => {
-      if (event.key === 'Escape' && !pending) { event.preventDefault(); void onResolveLeave('stay'); }
+      if (event.key === 'Escape' && !saving) { event.preventDefault(); void onResolveLeave('stay'); }
       if (event.key !== 'Tab') return;
       const buttons = dialogRef.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)');
       if (!buttons?.length) { event.preventDefault(); return; }
@@ -142,7 +142,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
       <div className="w-full max-w-sm space-y-4 rounded-xl border border-border-muted bg-bg-primary p-5 shadow-xl">
         <h2 id="onboarding-dirty-title" className="text-base font-semibold">有尚未保存的修改</h2><p className="text-sm text-text-secondary">离开前保存这些修改？</p>
         {error && <p role="alert" className="mt-2 text-sm text-status-error">{error}</p>}
-        <div className="flex flex-wrap gap-2">{([['save', '保存并离开'], ['discard', '放弃修改'], ['stay', '留在这里']] as const).map(([choice, label]) => <button key={choice} disabled={busy} onClick={() => void onResolveLeave(choice)} className="rounded-lg border border-border-muted px-3 py-2 text-xs hover:bg-bg-item-active">{label}</button>)}</div>
+        <div className="flex flex-wrap gap-2">{([['save', '保存并离开'], ['discard', '放弃修改'], ['stay', '留在这里']] as const).map(([choice, label]) => <button key={choice} disabled={saving} onClick={() => void onResolveLeave(choice)} className="rounded-lg border border-border-muted px-3 py-2 text-xs hover:bg-bg-item-active">{label}</button>)}</div>
       </div>
     </div>}
   </div>;

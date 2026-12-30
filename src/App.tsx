@@ -485,7 +485,7 @@ const App: React.FC = () => {
                     ollamaPullMessage={ollamaPullMessage}
                   />
                 </div>
-                {onboarding.isOpen && !isSettingsOpen && onboarding.snapshot && <OnboardingFlow snapshot={onboarding.snapshot} pending={onboarding.pending} error={onboarding.error}
+                {onboarding.isOpen && !isSettingsOpen && onboarding.snapshot && <OnboardingFlow snapshot={onboarding.snapshot} pending={onboarding.pending} saving={onboarding.saving} error={onboarding.error}
                   refresh={onboarding.refresh} registerFormGuard={onboarding.registerFormGuard} onStartMeeting={handleStartMeeting}
                   confirmLeave={onboarding.confirmLeave} onResolveLeave={onboarding.resolveLeave} onNavigate={onboarding.navigate} onDefer={onboarding.defer}
                   onOpenSettings={tab => { void onboarding.openSettings(() => openSettingsExclusive(tab)); }} />}

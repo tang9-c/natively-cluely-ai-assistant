@@ -257,9 +257,10 @@ export class OnboardingService {
         return this.getSnapshot();
     }
 
-    private async verifyCompletion(revision: number): Promise<void> {
+    private async refreshSummary(revision: number): Promise<void> {
         const checked = await this.refresh(undefined, revision);
-        if (checked.stateRevision !== this.snapshot!.stateRevision || !derivePreparationDecision(checked).allowed) return;
+        if (checked.stateRevision !== this.snapshot!.stateRevision || checked.progress.configurationCompletedAt !== undefined
+            || !derivePreparationDecision(checked).allowed) return;
         this.commit({ ...checked.progress, configurationCompletedAt: this.deps.now() });
     }
 
@@ -291,10 +292,9 @@ export class OnboardingService {
             this.changed();
         }
         const result = this.getSnapshot();
-        if (action.type === 'navigate' && action.step === 'ready' && next.configurationCompletedAt === undefined
-            && derivePreparationDecision(result).allowed) {
-            // A cached pass only schedules verification. Failed or superseded probes never certify setup.
-            void this.verifyCompletion(result.stateRevision).catch(() => {});
+        if (action.type === 'navigate' && action.step === 'ready') {
+            // Both successful and failed device checks can go stale. Never wait for the probe to navigate.
+            void this.refreshSummary(result.stateRevision).catch(() => {});
         }
         return result;
     }
