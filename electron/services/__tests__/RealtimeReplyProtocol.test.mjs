@@ -11,7 +11,7 @@ const parse=x=>parseReply(JSON.stringify({...answer,...x}),p.sent);
 test('free paraphrase is unchanged, no extra fields, prompt injection or made-up identifiers',()=>{
   assert.deepEqual(parse({}),answer);
   for(const patch of [{debug:1},{reply:' '},{shouldRespond:1},{sourceIds:['q']},{sourceIds:['s1','s1']},
-    {sourceIds:[]},{sourceIds:['m1']},{evidence:'not_required'},{sourceIds:[1]},
+    {sourceIds:[]},{sourceIds:['m1']},{evidence:'not_required'},{evidence:'折扣还需确认'},{sourceIds:[1]},
     {evidence:'insufficient',sourceIds:undefined}]) assert.equal(parse(patch),null);
   const silence={shouldRespond:false,reply:'',evidence:'not_required',sourceIds:[]};
   assert.deepEqual(parse(silence),silence);

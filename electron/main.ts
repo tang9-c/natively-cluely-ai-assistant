@@ -49,7 +49,7 @@ const originalWarn = console.warn;
 const originalError = console.error;
 const LEGACY_USER_DATA_DIR_NAME = 'Natively';
 const LEGACY_USER_DATA_MIGRATION_MARKER = '.legacy-natively-migration-complete.json';
-const R2_RELEASE_ENABLED = false;
+const R2_RELEASE_ENABLED = true;
 let sttQualityAcceptanceContext: SttQualityAcceptanceContext = { enabled: false, reason: 'not_configured' };
 
 function hasCueUpUserData(userDataPath: string): boolean {
