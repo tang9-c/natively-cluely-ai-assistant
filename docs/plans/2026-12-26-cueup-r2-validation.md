@@ -80,9 +80,17 @@ General、Sales、FDE、自定义模式各用一段包含明确提问和无需�
 
 ### 三平台发行包验证还缺的证据
 
-- [x] 八组离线回归和 QCLOUD 合成冒烟通过。三个工作流以本次包含 R2 启用开关的候选提交为准，使用同一完整 SHA。现有 2.7.36 发行包来自 `5e96767d`。
+- [x] 八组离线回归和 QCLOUD 合成冒烟通过。三个手动工作流均以开启 R2 的 2.7.37 候选 `75a5398b6d2b81be2bb20397f15e5fb32c8cd387` 构建。现有 2.7.36 发行包来自 `5e96767d`。
 - [ ] 用同一候选 SHA 和版本取得 Apple Silicon、Intel Mac、Windows x64 三份安装包和验证报告。逐平台检查安装、架构、更新清单、附件大小及 SHA-256。[发布汇总](../../.github/workflows/release-publish.yml)
 - [ ] 逐平台核对包内运行时冒烟结果，并验证安装、启动、会中触发 R2 和卡片回执。四类模式的行为复用离线回归和合成冒烟结果。[包内冒烟](../../scripts/smoke-packaged-runtime.mjs)
+
+| 平台 | 构建及产物核对 |
+| --- | --- |
+| Apple Silicon | 构建、包内运行时冒烟和签名检查通过。核对 DMG、ZIP、arm64 和 `latest-mac.yml` 中两份产物的版本、大小及 SHA-512。ZIP 内应用版本为 2.7.37，且包含已开启的 R2 入口。[构建](https://github.com/tang9-c/natively-cluely-ai-assistant/actions/runs/52731390085) |
+| Intel Mac | 打包、x64 架构及 DMG／ZIP 签名检查通过。包内冒烟报告工作线程超时，日志未标出具体工作线程。工作流未上传产物，发行包和更新清单待核对。[构建](https://github.com/tang9-c/natively-cluely-ai-assistant/actions/runs/52731394406) |
+| Windows x64 | 构建和包内运行时冒烟通过。安装包 `CueUp-Setup-2.7.37.exe` 为 272,295,117 字节，与 `latest.yml` 中的版本、文件路径、大小和两处 SHA-512 一致。便携版归档名为 `CueUp 2.7.37.exe`。[构建](https://github.com/tang9-c/natively-cluely-ai-assistant/actions/runs/52731399222) |
+
+已下载的两个 GitHub Actions 归档均与 GitHub 提供的 SHA-256 一致。Apple Silicon DMG 的 SHA-256 为 `bcf7121d2ad029ed4eb40347ee4d39df5856050c39721bd692406ad578a6c837`，Windows 安装包为 `ce120232c3eb952dffe27b01737116ea8e7ff95ad76ebf6165a74ac01ead0754`。以上为构建和包内运行时报告，本轮未实机逐平台运行安装流程。
 
 ## 复用模式资料范围后的离线回归
 
