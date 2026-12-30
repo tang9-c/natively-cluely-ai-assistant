@@ -54,6 +54,7 @@ test('microphone request settlement restores saved devices and leaves IPC and na
     await expect(input).toHaveValue('fixture-input');
   }
   await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.getByRole('button', { name: '继续设置', exact: true }).click();
   await expect(page.getByText('权限已开启', { exact: true })).toBeVisible();
   await expect(input).toHaveValue('fixture-input');
   expect(await page.evaluate(() => localStorage.getItem('preferredInputDeviceId'))).toBe('fixture-input');

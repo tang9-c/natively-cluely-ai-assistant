@@ -474,7 +474,7 @@ const App: React.FC = () => {
                   <Launcher
                     onStartMeeting={handleStartMeeting}
                     suppressLegacyOnboarding={onboarding.isOpen || onboarding.snapshot?.progress.origin !== 'existing'}
-                    onboardingCard={onboarding.error ? <div role="alert" className="rounded-xl border border-amber-500/30 bg-bg-elevated p-3 text-xs text-text-primary">{onboarding.error} <button className="ml-2 underline" onClick={onboarding.retry}>重试</button></div> : onboarding.snapshot ? <OnboardingResumeCard snapshot={onboarding.snapshot} onContinue={() => onboarding.open({ step: onboarding.snapshot?.meeting.recoveryStep })} /> : null}
+                    onboardingCard={onboarding.error ? <div role="alert" className="rounded-xl border border-status-error-border bg-status-error-bg p-3 text-xs text-status-error">{onboarding.error} <button className="ml-2 underline" onClick={onboarding.retry}>重试</button></div> : onboarding.snapshot ? <OnboardingResumeCard snapshot={onboarding.snapshot} onContinue={() => onboarding.open({ step: onboarding.snapshot?.meeting.recoveryStep })} /> : null}
                     onOpenSettings={(tab = 'general') => openSettingsExclusive(tab)}
                     onOpenProfile={() => openProfileExclusive()}
                     onOpenModes={() => openModesExclusive()}

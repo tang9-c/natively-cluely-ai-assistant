@@ -113,6 +113,7 @@ for (const theme of ['light', 'dark'] as const) for (const system of ['light', '
       });
       await page.getByRole('button', { name: '稍后继续', exact: true }).click();
       const error = page.getByRole('alert');
+      await expect(error.getByRole('button', { name: '重试', exact: true })).toBeVisible();
       await tokenColor(error, '--status-error-text');
       await tokenColor(error, '--status-error-bg', 'background-color');
       await tokenColor(error, '--status-error-border', 'border-top-color');
