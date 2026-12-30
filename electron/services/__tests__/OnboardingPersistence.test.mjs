@@ -101,10 +101,8 @@ test('permission restoration and platform change invalidate system audio acknowl
   h.state.platform = 'win32'; const s = new OnboardingService(h.deps).initialize(legacy);
   assert.equal(s.progress.acceptedSystemAudioLimitation, false);
 });
-test('ready/defer only mark completed after current preparation passes and keep original timestamp', async () => {
+async function prepared() {
   const h = harness(); h.service.initialize(legacy);
-  await h.service.applyAction({ type: 'navigate', step: 'ready' });
-  assert.equal(h.state.stored.configurationCompletedAt, undefined);
   h.state.checks.systemAudio.status = 'verified';
   for (const target of ['stt', 'ai']) {
     h.state.stored.validationReceipts[target] = { target, provider: 'doubao', configRevision: 0, configIdentity: target,
@@ -113,12 +111,62 @@ test('ready/defer only mark completed after current preparation passes and keep 
   }
   h.service = new OnboardingService(h.deps); h.service.initialize(legacy);
   await h.service.refreshChecks();
+  return h;
+}
+test('deferral never certifies configuration; fresh verification after ready records completion once', async () => {
+  const h = await prepared();
   await h.service.applyAction({ type: 'defer' });
-  const completed = h.state.stored.configurationCompletedAt; assert.equal(typeof completed, 'number');
+  assert.equal(h.state.stored.configurationCompletedAt, undefined);
   await h.service.applyAction({ type: 'navigate', step: 'ready' });
+  await new Promise(setImmediate);
+  const completed = h.state.stored.configurationCompletedAt;
+  assert.equal(typeof completed, 'number');
+  await h.service.applyAction({ type: 'navigate', step: 'ready' });
+  await new Promise(setImmediate);
   assert.equal(h.state.stored.configurationCompletedAt, completed);
   const restarted = new OnboardingService(h.deps); restarted.initialize(legacy);
   assert.equal((await restarted.refreshChecks()).checks.ai.status, 'previously_verified');
+});
+test('unplugging after cached success prevents completion without blocking the summary', async () => {
+  const h = await prepared();
+  h.state.checks.inputDevice = { status: 'missing', errorCode: 'device_missing' };
+  const summary = await h.service.applyAction({ type: 'navigate', step: 'ready' });
+  assert.equal(summary.progress.lastStep, 'ready');
+  await new Promise(setImmediate);
+  assert.equal(h.state.stored.configurationCompletedAt, undefined);
+  assert.equal(h.service.getSnapshot().checks.inputDevice.errorCode, 'device_missing');
+});
+test('a stalled audio acknowledgement cannot delay dismissal, restart or navigation', async () => {
+  const h = harness(); h.service.initialize(legacy);
+  let finish;
+  h.service.setCheckReader(() => new Promise(resolve => { finish = resolve; }));
+  const ack = h.service.applyAction({ type: 'acknowledge-system-audio-limitation' });
+  await new Promise(setImmediate);
+  const leaving = h.service.applyAction({ type: 'defer' });
+  const moving = h.service.applyAction({ type: 'navigate', step: 'ai' });
+  await new Promise(setImmediate);
+  const saved = new OnboardingService(h.deps).initialize(legacy).progress;
+  assert.equal(saved.deferredAt, 100);
+  assert.equal(saved.lastStep, 'ai');
+  finish(h.state.checks);
+  await assert.rejects(ack, code('invalid_request'));
+  await Promise.all([leaving, moving]);
+  assert.equal(h.state.stored.acceptedSystemAudioLimitation, false);
+});
+test('late verification cannot certify a dismissed summary or overwrite a newer device selection', async () => {
+  const h = await prepared();
+  let finish;
+  h.service.setCheckReader(() => new Promise(resolve => { finish = resolve; }));
+  await h.service.applyAction({ type: 'navigate', step: 'ready' });
+  await new Promise(setImmediate);
+  await h.service.applyAction({ type: 'defer' });
+  h.service.setCheckReader(async () => ({ ...h.state.checks, inputDevice: { status: 'missing' } }));
+  await h.service.refreshChecks({ inputDeviceId: 'new' });
+  finish(h.state.checks);
+  await new Promise(setImmediate);
+  assert.equal(h.state.stored.configurationCompletedAt, undefined);
+  assert.equal(h.service.getSnapshot().devices.inputDeviceId, 'new');
+  assert.equal(h.service.getSnapshot().checks.inputDevice.status, 'missing');
 });
 test('subscriptions are monotonic and unsubscribe; late passive checks cannot overwrite newer selection', async () => {
   const h = harness(); h.service.initialize(legacy); const revisions = [];

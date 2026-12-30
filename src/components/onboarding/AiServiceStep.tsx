@@ -50,42 +50,50 @@ export default function AiServiceStep({ snapshot, refresh, registerFormGuard, on
       if (initialProvider === 'codex-cli' && check.modelId === 'codex-cli') { setModel(current => current || config.model); setSaved(current => current.model ? current : { ...current, model: config.model }); } } }).catch(() => {});
     return () => { active = false; };
   }, [api]);
-  const save = async () => {
+  const save = async (signal?: AbortSignal) => {
     if (busy || !model.trim()) return false;
     try {
       if (scope !== savedScope) {
         const result = await api.setProviderDataScopes({ transcript: scope !== false }, { mode: 'patch' });
+        signal?.throwIfAborted();
         if (!result.success) { setError(onboardingErrorText('storage_failed')); return false; }
         setSavedScope(scope);
       }
       if (provider === 'doubao') {
         if (key) {
           const result = await api.setDoubaoLlmApiKey(key);
+          signal?.throwIfAborted();
           if (!result.success) { setError(onboardingErrorText('storage_failed')); return false; }
           setKey(''); setChangingKey(false);
         }
         if (model !== check.modelId || provider !== check.provider) {
           const result = await api.setProviderPreferredModel('doubao', model.trim());
+          signal?.throwIfAborted();
           if (!result.success || !(await api.setDefaultModel(model.trim())).success) { setError(onboardingErrorText('storage_failed')); return false; }
+          signal?.throwIfAborted();
         }
       } else if (provider === 'natively') {
         if (key) {
           const result = await api.setNativelyApiKey(key, { selectAsDefault: false, deferValidation: true });
+          signal?.throwIfAborted();
           if (!result.success) { setError(onboardingErrorText('storage_failed')); return false; }
           setKey(''); setChangingKey(false);
         }
         if (!(await api.setDefaultModel('natively')).success) { setError(onboardingErrorText('storage_failed')); return false; }
+        signal?.throwIfAborted();
       } else if (provider === 'codex-cli') {
         if (!codex) return false;
         const result = await api.setCodexCliConfig({ ...codex, enabled: true, model: model.trim() });
+        signal?.throwIfAborted();
         const selector = normalizeAiProvider(check.provider) === 'codex-cli' && check.modelId === 'codex-cli' ? 'codex-cli' : codexCliSelectorId(model.trim());
         if (!result.success || (selector !== check.modelId && !(await api.setDefaultModel(selector)).success)) { setError(onboardingErrorText('storage_failed')); return false; }
+        signal?.throwIfAborted();
       } else {
         setError(onboardingErrorText('unsupported_check')); return false;
       }
       if (codex && provider === 'codex-cli') setSavedCodexPath(codex.path);
       setSaved({ provider, model }); setStatus('已保存，尚未验证所选模型'); return true;
-    } catch { setError(onboardingErrorText('storage_failed')); return false; }
+    } catch { if (!signal?.aborted) setError(onboardingErrorText('storage_failed')); return false; }
   };
   useEffect(() => registerFormGuard({ isDirty: () => dirty, save, discard: () => { setKey(''); setProvider(saved.provider); setModel(saved.model); setScope(savedScope); setCodex(current => current ? { ...current, path: savedCodexPath } : current); } }), [dirty, key, provider, model, scope, savedScope, saved, codex, savedCodexPath, busy, registerFormGuard]);
   const validate = async () => {

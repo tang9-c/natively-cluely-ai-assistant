@@ -79,6 +79,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
   const nextStep = step === 'permissions' ? 'speech' : step === 'speech' ? 'ai' : step === 'ai' ? 'ready' : null;
   const stepBlocked = step === 'permissions' ? !permissionsReady : step === 'speech' ? !serviceReady('stt') && !downloadRunning : step === 'ai' ? !serviceReady('ai') : false;
   const busy = pending || starting;
+  const pageError = confirmLeave ? localError : error || localError;
   const primaryBusy = step === 'ready' ? starting : busy;
   const view = renderStep?.(step) ?? (step === 'permissions' ? <PermissionsStep snapshot={snapshot} refresh={refresh} registerFormGuard={registerFormGuard} />
     : step === 'speech' ? <SpeechStep snapshot={snapshot} refresh={refresh} registerFormGuard={registerFormGuard} onOpenSettings={onOpenSettings} onDownload={beginDownload} />
@@ -117,7 +118,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
               <button disabled={starting} className="rounded-lg border border-border-muted px-3 py-2" onClick={() => void onDefer()}>{snapshot.meeting.isActive ? '返回首页' : '稍后开始'}</button>
             </div>}
           </>}
-          {(error || localError) && <p role="alert" className="mt-4 rounded-lg border border-status-error-border bg-status-error-bg p-3 text-xs text-status-error">{error || localError}</p>}
+          {pageError && <p role="alert" className="mt-4 rounded-lg border border-status-error-border bg-status-error-bg p-3 text-xs text-status-error">{pageError}</p>}
           {snapshot.meeting.isActive && <p className="mt-4 flex items-center gap-2 text-xs text-text-secondary"><LockKeyhole size={13} />会议进行中，配置修改已锁定；可验证已保存的云端服务。</p>}
           </div>
         </main>
@@ -140,6 +141,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
     }} className="absolute inset-0 z-50 flex items-center justify-center bg-black/40 p-5" role="alertdialog" aria-modal="true" aria-labelledby="onboarding-dirty-title">
       <div className="w-full max-w-sm space-y-4 rounded-xl border border-border-muted bg-bg-primary p-5 shadow-xl">
         <h2 id="onboarding-dirty-title" className="text-base font-semibold">有尚未保存的修改</h2><p className="text-sm text-text-secondary">离开前保存这些修改？</p>
+        {error && <p role="alert" className="mt-2 text-sm text-status-error">{error}</p>}
         <div className="flex flex-wrap gap-2">{([['save', '保存并离开'], ['discard', '放弃修改'], ['stay', '留在这里']] as const).map(([choice, label]) => <button key={choice} disabled={busy} onClick={() => void onResolveLeave(choice)} className="rounded-lg border border-border-muted px-3 py-2 text-xs hover:bg-bg-item-active">{label}</button>)}</div>
       </div>
     </div>}

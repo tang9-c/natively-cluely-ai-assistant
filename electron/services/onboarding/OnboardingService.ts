@@ -84,7 +84,7 @@ export class OnboardingService {
     private initializationError?: OnboardingErrorCode;
     private listeners = new Set<(snapshot: OnboardingSnapshot) => void>();
     private refreshGeneration = 0;
-    private actionQueue: Promise<unknown> = Promise.resolve();
+    private requestedDevices: OnboardingDeviceSelection = {};
     private invalidated = new Set<ValidationTarget>();
     private sessionReceipts = new Set<ValidationTarget>();
     private audioAcknowledgementRevoked = false;
@@ -229,15 +229,23 @@ export class OnboardingService {
         } else this.changed();
     }
 
-    async refreshChecks(selection?: OnboardingDeviceSelection): Promise<OnboardingSnapshot> {
+    refreshChecks(selection?: OnboardingDeviceSelection): Promise<OnboardingSnapshot> {
+        return this.refresh(selection);
+    }
+
+    private async refresh(selection?: OnboardingDeviceSelection, expectedRevision?: number): Promise<OnboardingSnapshot> {
         this.getSnapshot();
         if (selection && (Object.keys(selection).some(key => !['inputDeviceId', 'outputDeviceId'].includes(key))
             || Object.values(selection).some(id => id !== undefined && (typeof id !== 'string' || id.length > 1024)))) {
             throw new OnboardingError('invalid_request');
         }
         const generation = ++this.refreshGeneration;
-        const devices = selection === undefined ? this.snapshot!.devices : structuredClone(selection);
+        if (selection !== undefined) this.requestedDevices = structuredClone(selection);
+        const devices = this.requestedDevices;
         const checks = await this.deps.readChecks(devices);
+        if (expectedRevision !== undefined && (expectedRevision !== this.snapshot!.stateRevision || generation !== this.refreshGeneration)) {
+            throw new OnboardingError('invalid_request');
+        }
         if (generation !== this.refreshGeneration) return this.getSnapshot();
         this.snapshot!.devices = structuredClone(devices);
         this.snapshot!.checks = structuredClone(checks);
@@ -249,39 +257,46 @@ export class OnboardingService {
         return this.getSnapshot();
     }
 
-    applyAction(action: OnboardingProgressAction): Promise<OnboardingSnapshot> {
-        const operation = this.actionQueue.then(async () => {
-            assertAction(action);
-            if (action.type === 'initialize') return this.initialize(action);
-            this.getSnapshot();
-            // Navigation and dismissal use the latest snapshot without waiting for device probes.
-            if (action.type === 'acknowledge-system-audio-limitation') await this.refreshChecks();
-            const next = this.getSnapshot().progress;
-            switch (action.type) {
-                case 'navigate': next.lastStep = action.step; break;
-                case 'defer': next.deferredAt = this.deps.now(); break;
-                case 'dismiss-hint': next.meetingHintsDismissed[action.hint] = true; break;
-                case 'acknowledge-system-audio-limitation': {
-                    const check = this.snapshot!.checks.systemAudio;
-                    if (check.status !== 'limited' && check.errorCode !== 'permission_denied') throw new OnboardingError('invalid_request');
-                    next.acceptedSystemAudioLimitation = true;
-                    next.systemAudioLimitationPlatform = this.deps.platform();
-                    break;
-                }
-            }
-            if (((action.type === 'navigate' && action.step === 'ready') || action.type === 'defer')
-                && next.configurationCompletedAt === undefined && derivePreparationDecision(this.getSnapshot()).allowed) {
-                next.configurationCompletedAt = this.deps.now();
-            }
-            this.commit(next);
-            if (action.type === 'acknowledge-system-audio-limitation') {
-                this.audioAcknowledgementRevoked = false;
-                this.changed();
-            }
-            return this.getSnapshot();
-        });
-        this.actionQueue = operation.catch(() => {});
-        return operation;
+    private async verifyCompletion(revision: number): Promise<void> {
+        const checked = await this.refresh(undefined, revision);
+        if (checked.stateRevision !== this.snapshot!.stateRevision || !derivePreparationDecision(checked).allowed) return;
+        this.commit({ ...checked.progress, configurationCompletedAt: this.deps.now() });
+    }
+
+    async applyAction(action: OnboardingProgressAction): Promise<OnboardingSnapshot> {
+        assertAction(action);
+        if (action.type === 'initialize') return this.initialize(action);
+        // Only acknowledgement needs a live probe. Other writes must proceed while it is pending.
+        let current = this.getSnapshot();
+        if (action.type === 'acknowledge-system-audio-limitation') {
+            current = await this.refresh(undefined, current.stateRevision);
+            const check = current.checks.systemAudio;
+            if (current.stateRevision !== this.snapshot!.stateRevision
+                || (check.status !== 'limited' && check.errorCode !== 'permission_denied')) throw new OnboardingError('invalid_request');
+        }
+        // No awaits between reading current progress and committing it.
+        const next = current.progress;
+        switch (action.type) {
+            case 'navigate': next.lastStep = action.step; break;
+            case 'defer': next.deferredAt = this.deps.now(); break;
+            case 'dismiss-hint': next.meetingHintsDismissed[action.hint] = true; break;
+            case 'acknowledge-system-audio-limitation':
+                next.acceptedSystemAudioLimitation = true;
+                next.systemAudioLimitationPlatform = this.deps.platform();
+                break;
+        }
+        this.commit(next);
+        if (action.type === 'acknowledge-system-audio-limitation') {
+            this.audioAcknowledgementRevoked = false;
+            this.changed();
+        }
+        const result = this.getSnapshot();
+        if (action.type === 'navigate' && action.step === 'ready' && next.configurationCompletedAt === undefined
+            && derivePreparationDecision(result).allowed) {
+            // A cached pass only schedules verification. Failed or superseded probes never certify setup.
+            void this.verifyCompletion(result.stateRevision).catch(() => {});
+        }
+        return result;
     }
 
     subscribe(callback: (snapshot: OnboardingSnapshot) => void): () => void {

@@ -136,3 +136,67 @@ for (const step of ['welcome', 'ready']) test('late navigation cannot reopen a d
   await navigation;
   assert.deepEqual(values.slice(3, 5), [false, false]);
 });
+
+test('stalled form save unlocks discard, and a late success cannot reopen the wizard', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { hook, values } = await initializeHook(freshState(false), true);
+  let finish, discarded = 0, signal;
+  hook.registerFormGuard({ isDirty: () => true, save: abort => new Promise(resolve => { signal = abort; finish = resolve; }), discard: () => discarded++ });
+  await hook.defer();
+  const saving = hook.resolveLeave('save');
+  t.mock.timers.tick(10000);
+  await new Promise(setImmediate);
+  assert.equal(values[5], false);
+  assert.equal(values[7], true);
+  await saving;
+  assert.equal(signal.aborted, true);
+  assert.match(values[2], /未能确认保存结果/);
+  await hook.resolveLeave('discard');
+  finish(true);
+  await new Promise(setImmediate);
+  assert.equal(discarded, 1);
+  assert.equal(values[3], false);
+});
+
+test('device guard persists the selection and exits while its passive refresh is still pending', async () => {
+  const snapshot = freshState(false, { lastStep: 'permissions' });
+  const { hook, values } = await initializeHook(snapshot, true);
+  const file = path.resolve(import.meta.dirname, '../../../src/components/onboarding/PermissionsStep.tsx');
+  const code = ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX,
+  } }).outputText;
+  const component = { exports: {} }, storage = new Map(), effects = [], fields = [];
+  let index, finish;
+  const react = {
+    useEffect: effect => effects.push(effect), useCallback: fn => fn, useRef: current => ({ current }),
+    useState: initial => {
+      const i = index++;
+      if (!(i in fields)) fields[i] = initial;
+      return [fields[i], value => { fields[i] = value; }];
+    },
+  };
+  const deps = { react, 'react/jsx-runtime': require('react/jsx-runtime'),
+    '../../utils/settingsDisplay': { getAudioDeviceOptions: () => [] } };
+  new Function('require', 'module', 'exports', 'window', 'localStorage', code)(
+    name => deps[name] ?? {}, component, component.exports, { electronAPI: {} },
+    { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) });
+  const render = () => {
+    index = 0; effects.length = 0;
+    component.exports.default({ snapshot, registerFormGuard: hook.registerFormGuard,
+      refresh: () => new Promise(resolve => { finish = resolve; }) });
+    effects.at(-1)(); // Register the current form guard without opening native devices.
+  };
+  render();
+  fields[2] = 'new-input'; fields[3] = 'new-output';
+  render();
+  await hook.defer();
+  assert.equal(values[7], true);
+  const leaving = hook.resolveLeave('save');
+  await new Promise(setImmediate);
+  assert.equal(storage.get('preferredInputDeviceId'), 'new-input');
+  assert.equal(storage.get('preferredOutputDeviceId'), 'new-output');
+  assert.equal(values[3], false);
+  assert.equal(values[7], false);
+  finish({ success: true, snapshot });
+  await leaving;
+});

@@ -56,7 +56,9 @@ export default function PermissionsStep({ snapshot, refresh, registerFormGuard }
     if (busy) return false;
     try {
       localStorage.setItem('preferredInputDeviceId', input); localStorage.setItem('preferredOutputDeviceId', output);
-      setSaved({ input, output }); await refresh(); return true;
+      setSaved({ input, output });
+      void refresh();
+      return true;
     } catch { setError(onboardingErrorText('storage_failed')); return false; }
   };
   useEffect(() => registerFormGuard({ isDirty: () => input !== saved.input || output !== saved.output, save,

@@ -132,6 +132,21 @@ test.describe('未知进度版本', () => {
 
 test.describe('权限与语音配置', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'model-load-failed' });
+  test('[permissions] 保存设备并离开不等待刷新，仍可直接启动会议', async ({ page, electronApp }) => {
+    await enterOnboardingStep(page, '权限与设备');
+    await page.getByLabel('输入设备', { exact: true }).selectOption('fixture-input');
+    await electronApp.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('get-onboarding-state');
+      ipcMain.handle('get-onboarding-state', () => new Promise(() => {}));
+    });
+    await page.getByRole('button', { name: '稍后继续', exact: true }).click();
+    await page.getByRole('button', { name: '保存并离开', exact: true }).click();
+    await expect(page.locator('#launcher-container')).toBeVisible({ timeout: 3000 });
+    expect(await page.evaluate(() => localStorage.getItem('preferredInputDeviceId'))).toBe('fixture-input');
+    await page.getByRole('button', { name: '启动会议', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.electronAPI.getMeetingActive())).toBe(true);
+    await page.evaluate(() => window.electronAPI.endMeeting());
+  });
   test('[permissions] 设备选择保存到原偏好，离开权限页停止电平', async ({ page, electronApp }) => {
     await enterOnboardingStep(page, '权限与设备');
     await page.getByLabel('输入设备', { exact: true }).selectOption('fixture-input');
