@@ -107,7 +107,7 @@ export default function OnboardingFlow({ snapshot, pending, saving, error, confi
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-border-muted text-[10px]">{i + 1}</span>{onboardingLabels[value]}</button>)}
       </nav>
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        <main ref={sectionRef} className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8 sm:py-7">
+        <main ref={sectionRef} inert={pending && view != null} className="min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8 sm:py-7">
           <div className="mx-auto max-w-2xl">{view ?? <>
             <PreparationOverview snapshot={snapshot} mode={step === 'ready' ? 'ready' : 'overview'} onNavigate={onNavigate} />
             {step === 'ready' && <div className="mt-5 space-y-3 text-xs text-text-secondary">

@@ -104,13 +104,28 @@ function loadFlow() {
   return component.exports.default;
 }
 
+function nodes(item) {
+  if (Array.isArray(item)) return item.flatMap(nodes);
+  return item?.props ? [item, ...nodes(item.props.children)] : [];
+}
+
+test('navigation locks only editable steps until it settles and always leaves dismissal available', () => {
+  const flow = loadFlow();
+  for (const lastStep of ['permissions', 'speech', 'ai', 'ready']) {
+    const snapshot = { ...freshState(false, { lastStep }), devices: {} };
+    for (const pending of [false, true]) {
+      const tree = nodes(flow({ snapshot, pending, saving: false }));
+      const main = tree.find(node => node.type === 'main');
+      const exit = tree.find(node => node.props.children === '稍后继续');
+      assert.equal(!!main.props.inert, pending && lastStep !== 'ready', lastStep);
+      assert.equal(exit.props.disabled, false);
+    }
+  }
+});
+
 test('pending navigation cannot disable exit choices or Escape, but active form saving prevents duplicates', () => {
   const flow = loadFlow();
   const snapshot = { ...freshState(false, { lastStep: 'ai' }), devices: {} };
-  function nodes(item) {
-    if (Array.isArray(item)) return item.flatMap(nodes);
-    return item?.props ? [item, ...nodes(item.props.children)] : [];
-  }
   for (const saving of [false, true]) {
     const choices = [];
     const root = flow({ snapshot, pending: true, saving, confirmLeave: true, onResolveLeave: choice => choices.push(choice) });
