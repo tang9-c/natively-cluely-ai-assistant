@@ -32,7 +32,7 @@ const fixture = (t, template = 'sales', hooks = {}) => {
   const calls = [], actions = [];
   const helper = {
     getActiveModel: () => ({provider:'gemini', model:'example'}),
-    getCurrentModelExecutionKind: () => 'cloud', isStreamingSupported: () => true,
+    getCurrentModel: () => 'natively', getCurrentModelExecutionKind: () => 'cloud', isStreamingSupported: () => true,
     setNegotiationCoachingHandler() {}, isLocalOnly: () => false,
     async generateContentStructured(prompt, options) {
       if (hooks.before) await hooks.before(options);
@@ -113,7 +113,7 @@ test('disabling the reference scope preserves an in-flight transcript-only first
   const actual = replyMode('id','general',modes,()=>referenceFiles);
   const requests = [];
   const engine = new RealtimeReplyEngine({...actual,sessionGeneration:'gen',emit(){},allowed:()=>true,
-    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
+    llm:{isLocalOnly:()=>false,getCurrentModel:()=>'natively', getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
       new Promise(resolve=>requests.push({prompt,opts,resolve}))}});
   t.after(()=>engine.stop());
   engine.onFinal({id:'q',revision:0,time:Date.now(),text:'演示场地最终定在哪里？',speaker:'other'});
@@ -176,7 +176,7 @@ test('deleting one mode reference cancels only prompts that include that version
   },()=>true);
   const events=[], sent=[];
   const engine=new RealtimeReplyEngine({...mode,sessionGeneration:'meeting',allowed:()=>true,emit:e=>events.push(e),
-    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
+    llm:{isLocalOnly:()=>false,getCurrentModel:()=>'natively', getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
       new Promise(resolve=>sent.push({prompt,opts,resolve}))}});
   t.after(()=>engine.stop());
   await setImmediate();
@@ -218,7 +218,7 @@ test('mode reference content is never re-read at boundaries and a changed versio
   versionReads=0;
   const requests=[],events=[];
   const engine=new RealtimeReplyEngine({...mode,watch:undefined,sessionGeneration:'meeting',allowed:()=>true,emit:event=>events.push(event),
-    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
+    llm:{isLocalOnly:()=>false,getCurrentModel:()=>'natively', getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:(prompt,opts)=>
       new Promise(resolve=>requests.push({prompt,opts,resolve}))}});
   t.after(()=>engine.stop());
   engine.onFinal({id:'q',revision:0,time:Date.now(),text:'蓝鲸专场报价多少？',speaker:'other'});
@@ -348,7 +348,7 @@ test('existing SQLite mode scope and model permission govern queued material req
   const outbound=[];
   const finished=Promise.withResolvers();
   const engine=new RealtimeReplyEngine({...mode,sessionGeneration:'one',allowed:()=>true,emit(){},
-    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async(prompt,options)=>{
+    llm:{isLocalOnly:()=>false,getCurrentModel:()=>'natively', getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async(prompt,options)=>{
       const {materials}=JSON.parse(prompt.split('\n').at(-1));
       if (options.dataScopes.includes('reference_files')) {
         reached.resolve({materials,options});

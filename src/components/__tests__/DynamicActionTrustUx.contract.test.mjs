@@ -72,7 +72,7 @@ test('DynamicActionBar does not generate an answer when main rejects a stale act
   const backendAccept = acceptBlock.indexOf('acceptDynamicAction?.');
   const successGuard = acceptBlock.indexOf('if (!result?.success)');
   const activeActionGuard = acceptBlock.indexOf('actionsRef.current.some');
-  const answerGeneration = acceptBlock.indexOf('onAcceptAction(action');
+  const answerGeneration = acceptBlock.indexOf('onAcceptActionRef.current(action');
 
   assert.ok(backendAccept >= 0, 'expected renderer to validate the action with main');
   assert.ok(successGuard > backendAccept, 'expected a failed acceptance guard after main responds');
@@ -104,8 +104,15 @@ test('DynamicActionBar subscribes before hydrating active actions and invalidate
   assert.ok(subscribe >= 0, 'expected push subscription');
   assert.ok(hydrate > subscribe, 'push subscription must be active before hydration starts');
   assert.match(hydrationEffect, /hydrationRevisionRef/);
-  assert.match(hydrationEffect, /handleIncoming\(action\)/);
+  assert.match(hydrationEffect, /result\.actions\.forEach\(handleIncoming\)/);
   assert.match(source, /hydrationRevisionRef\.current \+= 1/);
+});
+
+test('The overlay keeps the general answer action after retiring the Sales and FDE menu', () => {
+  const bar = read('src/components/dynamic-actions/DynamicActionBar.tsx');
+  const overlay = read('src/components/NativelyInterface.tsx');
+  assert.doesNotMatch(bar, /manual-dynamic-actions/);
+  assert.match(overlay, /onClick=\{handleWhatToSay\}/);
 });
 
 test('speaker-uncertain dynamic actions require bidirectional confirmation before execution', () => {

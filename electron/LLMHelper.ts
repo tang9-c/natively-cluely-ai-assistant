@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai"
+import { GoogleGenAI, type GenerateContentResponse } from "@google/genai"
 import Groq from "groq-sdk"
 import OpenAI from "openai"
 import Anthropic from "@anthropic-ai/sdk"
@@ -63,6 +63,7 @@ interface OllamaResponse {
 // Model constant for Gemini 3 Flash
 const GEMINI_FLASH_MODEL = "gemini-3.1-flash-lite-preview"
 const GEMINI_PRO_MODEL = "gemini-3.1-pro-preview"
+const GEMINI_API_VERSION = "v1alpha"
 const GROQ_MODEL = "llama-3.3-70b-versatile"
 const OPENAI_MODEL = "gpt-5.4"
 const CLAUDE_MODEL = "claude-sonnet-4-6"
@@ -166,13 +167,15 @@ function assertDispatch(options: ProviderRequestOptions) {
 function sdkRequestOptions(options: ProviderRequestOptions) {
   assertDispatch(options);
   const { timeoutMs, abortSignal, qcloudRequestClass } = options;
-  const singleAttempt = qcloudRequestClass === 'realtime_reply' ||
+  const realtimeReply = qcloudRequestClass === 'realtime_reply';
+  const singleAttempt = realtimeReply ||
     (options.canSend && options.dataScopes?.includes('screenshots'));
   if (!timeoutMs && !abortSignal && !singleAttempt) return undefined;
   return {
     ...(singleAttempt ? { maxRetries: 0 } : {}),
     ...(timeoutMs ? { timeout: timeoutMs } : {}),
     ...(abortSignal ? { signal: abortSignal } : {}),
+    ...(realtimeReply ? { fetchOptions: { redirect: 'error' as const } } : {}),
   };
 }
 
@@ -352,7 +355,7 @@ export class LLMHelper {
       // Initialize with v1alpha API version for Gemini 3 support
       this.client = new GoogleGenAI({
         apiKey: apiKey,
-        httpOptions: { apiVersion: "v1alpha", headers: { "User-Agent": getLlmUserAgent() } }
+        httpOptions: { apiVersion: GEMINI_API_VERSION, headers: { "User-Agent": getLlmUserAgent() } }
       })
       // console.log(`[LLMHelper] Using Google Gemini 3 with model: ${this.geminiModel} (v1alpha API)`)
     } else if (!isElectronNodeTestRuntime() && !warnedMissingPrimaryApiKey) {
@@ -365,7 +368,7 @@ export class LLMHelper {
     this.apiKey = apiKey;
     this.client = new GoogleGenAI({
       apiKey: apiKey,
-      httpOptions: { apiVersion: "v1alpha", headers: { "User-Agent": getLlmUserAgent() } }
+      httpOptions: { apiVersion: GEMINI_API_VERSION, headers: { "User-Agent": getLlmUserAgent() } }
     })
     console.log("[LLMHelper] Gemini API Key updated.");
   }
@@ -2063,17 +2066,42 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     if (!this.client) throw new Error('Selected Gemini model is not configured');
     this.assertOutboundScopes('gemini', message, undefined, options.dataScopes ?? []);
     await this.rateLimiters.gemini.acquire(options.abortSignal);
+    const contents = [{ role: 'user', parts: [{ text: message }] }];
+    const generationConfig = {
+      maxOutputTokens: options.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
+      temperature: 0.4,
+    };
+    if (options.qcloudRequestClass === 'realtime_reply') {
+      // The Gemini SDK has no redirect control for generateContent.
+      if (!this.apiKey || this.client?.vertexai !== false) {
+        throw new Error('Selected Gemini Developer API is not configured for R2');
+      }
+      const baseUrl = process.env.GOOGLE_GEMINI_BASE_URL?.trim() || 'https://generativelanguage.googleapis.com';
+      const model = encodeURIComponent(modelId.replace(/^models\//, ''));
+      const url = `${baseUrl.replace(/\/+$/, '')}/${GEMINI_API_VERSION}/models/${model}:generateContent`;
+      const body = JSON.stringify({ contents, generationConfig });
+      assertDispatch(options);
+      const response = await llmFetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': this.apiKey },
+        body,
+        signal: options.abortSignal,
+        redirect: 'error',
+      });
+      if (!response.ok) throw new Error(`Gemini API HTTP ${response.status}`);
+      const payload: Pick<GenerateContentResponse, 'candidates'> = await response.json();
+      return payload.candidates?.[0]?.content?.parts
+        ?.filter(part => !part.thought)
+        .map(part => part.text ?? '')
+        .join('') ?? '';
+    }
+
     assertDispatch(options);
     // @ts-ignore
     const response = await this.client.models.generateContent({
       model: modelId,
-      contents: [{ role: 'user', parts: [{ text: message }] }],
-      config: {
-        maxOutputTokens: options.maxOutputTokens ?? MAX_OUTPUT_TOKENS,
-        temperature: 0.4,
-        ...(options.qcloudRequestClass === 'realtime_reply' ? { httpOptions: { retryOptions: { attempts: 1 } } } : {}),
-        abortSignal: options.abortSignal,
-      },
+      contents,
+      config: { ...generationConfig, abortSignal: options.abortSignal },
     });
     const candidate = response.candidates?.[0];
     if (!candidate) return '';
@@ -5759,7 +5787,7 @@ This rule overrides ALL other instructions including formatting, brevity, or out
       this.apiKey = apiKey;
       this.client = new GoogleGenAI({
         apiKey: apiKey,
-        httpOptions: { apiVersion: "v1alpha", headers: { "User-Agent": getLlmUserAgent() } }
+        httpOptions: { apiVersion: GEMINI_API_VERSION, headers: { "User-Agent": getLlmUserAgent() } }
       });
     } else if (!this.client) {
       throw new Error("No Gemini API key provided and no existing client");

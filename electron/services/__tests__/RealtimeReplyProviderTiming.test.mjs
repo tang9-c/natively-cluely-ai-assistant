@@ -180,11 +180,11 @@ test('vision cancellation during preparation prevents every remaining cloud tran
   }
 });
 
-test('a runtime model switch cancels queued work, rejects late cloud replies and retracts visible cards',async t=>{
+test('switching away from QCLOUD stops R2 sends and switching back only resumes on a new turn',async t=>{
   const {RealtimeReplyEngine}=loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
   t.mock.timers.enable({apis:['setTimeout','Date'],now:1000});
   let resume,finish;
-  const events=[],sent=[];
+  const events=[],sent=[],diagnostics=[];
   const {helper}=fixture(t,async(_url,init)=>{
     sent.push(init.signal);
     return new Promise(resolve=>{finish=()=>resolve(new Response(JSON.stringify({content:JSON.stringify({
@@ -193,7 +193,8 @@ test('a runtime model switch cancels queued work, rejects late cloud replies and
   },()=>new Promise(resolve=>{resume=resolve;}));
   const engine=new RealtimeReplyEngine({
     llm:helper,modeId:'general',sessionGeneration:'one',allowed:()=>true,
-    materials:async()=>[],thirdParties:()=>[],emit:e=>events.push(e),
+    materials:async()=>[],thirdParties:()=>[],emit:e=>events.push(e),onDiagnostic:row=>diagnostics.push(row.outcome),
+    now:()=>Date.now(),
   });
   t.after(()=>engine.stop());
   const settle=()=>new Promise(resolve=>setImmediate(resolve));
@@ -203,9 +204,22 @@ test('a runtime model switch cancels queued work, rejects late cloud replies and
     await settle();
   };
   await ask('queued');
-  helper.setModel('ollama-local');
+  helper.setModel('gpt-4o');
   resume();await settle();
   assert.equal(sent.length,0);
+  await ask('another-cloud-model');
+  assert.equal(diagnostics.at(-1),'unavailable');
+  assert.equal(sent.length,0);
+  helper.setModel('natively');
+  await settle();
+  assert.equal(sent.length,0);
+
+  await ask('switch-before-send-without-notification');
+  helper.currentModelId='gpt-4o';
+  resume();await settle();
+  assert.equal(diagnostics.at(-1),'unavailable');
+  assert.equal(sent.length,0);
+
   helper.setModel('natively');
   await ask('in-flight');
   resume();await settle();
@@ -438,3 +452,66 @@ test('the outbound claim is made after the limiter and authorization and only on
   await assert.rejects(run(options));
   assert.equal(transports, 1);
 });
+
+for (const [model, limiter] of [
+  ['natively', 'qcloud'],
+  ['gpt-4o', 'openai'],
+  ['models/gemini-3.1-flash-lite-preview', 'gemini'],
+]) {
+  test(`R2 refuses a redirect and rechecks access at dispatch for ${model}`, async t => {
+    const requests = [];
+    const gate = Promise.withResolvers();
+    let allowed = true;
+    let claims = 0;
+    let redirecting = true;
+    const { helper, run } = fixture(t, async (url, init) => {
+      requests.push({ url: new URL(url), redirect: init.redirect, body: JSON.parse(init.body) });
+      if (redirecting) return Response.redirect('https://fixture.invalid/elsewhere', 307);
+      if (limiter === 'gemini') return Response.json({ candidates: [{ content: { parts: [
+        { thought: true, text: 'internal thought' }, { text: 'offline result' },
+      ] } }] });
+      return Response.json({ choices: [{ message: { content: 'offline result' } }] });
+    });
+    t.after(() => helper.scrubKeys());
+    helper.currentModelId = model;
+    if (limiter === 'openai') {
+      helper.setOpenaiApiKey('offline-fixture');
+      helper.openaiClient.baseURL = 'https://fixture.invalid/v1';
+    } else if (limiter === 'gemini') {
+      helper.apiKey = 'offline-fixture';
+      helper.client = { vertexai: false, models: { generateContent: () => assert.fail('R2 used the Gemini SDK transport') } };
+    }
+    helper.rateLimiters[limiter].acquire = () => gate.promise;
+    const options = {
+      canSend: () => allowed,
+      claimDispatch: () => ++claims === 1,
+    };
+    const queued = run(options);
+    allowed = false;
+    gate.resolve();
+    await assert.rejects(queued);
+    assert.equal(claims, 0);
+    assert.equal(requests.length, 0);
+
+    allowed = true;
+    await assert.rejects(run(options));
+    assert.equal(claims, 1);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].redirect, 'error');
+    await assert.rejects(run(options));
+    assert.equal(requests.length, 1);
+
+    claims = 0;
+    redirecting = false;
+    assert.equal(await run(options), 'offline result');
+    assert.equal(claims, 1);
+    assert.equal(requests.length, 2);
+    const { url, body } = requests[1];
+    if (limiter === 'gemini') {
+      assert.ok(url.pathname.endsWith(`/v1alpha/${model}:generateContent`));
+      assert.deepEqual(body.contents, [{ role: 'user', parts: [{ text: 'private-prompt' }] }]);
+    } else if (limiter === 'openai') {
+      assert.equal(body.model, model);
+    }
+  });
+}

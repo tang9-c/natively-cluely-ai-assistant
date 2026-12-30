@@ -3787,6 +3787,9 @@ export function initializeIpcHandlers(appState: AppState): void {
         let preparationSignal: AbortSignal | undefined;
         const staleRequest = { answer: null as null, statusCode: 'no-result' };
         try {
+        if (options && Object.hasOwn(options, 'manualActionType')) {
+          return { answer: null, error: '此手动动作已下线。', statusCode: 'invalid-request' };
+        }
         const requestOptions = sanitizeGenerateWhatToSayOptions(options);
         const { businessSystemSourceId } = requestOptions;
         const explicitBusinessQuery = businessSystemSourceId !== undefined;

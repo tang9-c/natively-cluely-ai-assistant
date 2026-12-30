@@ -2729,6 +2729,7 @@ test('historical edits after rollback update the transcript without repeating le
 test('deletion via a fragment never compares its raw revision to the primary id on restore',async t=>{
   const {engine,session,helper}=await makeEngine();
   helper.isLocalOnly=()=>false;
+  helper.getCurrentModel=()=> 'natively';
   const {RealtimeReplyEngine}=await import('../../../dist-electron/electron/services/realtime-reply/RealtimeReplyEngine.js');
   const r2=engine.realtimeReply=new RealtimeReplyEngine({
     sessionGeneration:session.getSessionGeneration(),modeId:'general',thirdParties:()=>[],
@@ -2771,6 +2772,7 @@ test('deletion via a fragment never compares its raw revision to the primary id 
 test('an internal revision retracts the visible answer and removes its source from the next prompt',async t=>{
   const {engine,session,helper}=await makeEngine();
   helper.isLocalOnly=()=>false;
+  helper.getCurrentModel=()=> 'natively';
   const {RealtimeReplyEngine}=await import('../../../dist-electron/electron/services/realtime-reply/RealtimeReplyEngine.js');
   const events=[];
   engine.realtimeReply=new RealtimeReplyEngine({
@@ -2804,6 +2806,7 @@ test('an internal revision retracts the visible answer and removes its source fr
 test('R2 ignores internal prompts and repeated source revisions, preserving the full original question',async t=>{
   const {engine,session,helper}=await makeEngine();
   helper.isLocalOnly=()=>false;
+  helper.getCurrentModel=()=> 'natively';
   const {RealtimeReplyEngine}=await import('../../../dist-electron/electron/services/realtime-reply/RealtimeReplyEngine.js');
   const events=[];
   engine.realtimeReply=new RealtimeReplyEngine({

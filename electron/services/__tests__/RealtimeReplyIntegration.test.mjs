@@ -126,6 +126,22 @@ test('dynamic IPC rejects stale manual acceptance before preparation and again b
   assert.deepEqual([prepared,started],[1,0]);
 });
 
+test('retired Sales and FDE action requests are rejected before context preparation', async () => {
+  const generate = ipcHandler('generate-what-to-say', {
+    appState: {getIntelligenceManager: () => assert.fail('retired action reached the meeting workflow')},
+    prepareWhatToSayContext: () => assert.fail('retired action reached context preparation'),
+    redactForLog: () => [],
+  });
+  for (const manualActionType of ['pricing_request', 'fde_security_review']) {
+    for (const question of [undefined, '合成文字问题']) {
+      const result = await generate({sender: {id: 1}}, question, undefined, {
+        requestId: 'what_fixture', manualActionType,
+      });
+      assert.equal(result.statusCode, 'invalid-request');
+    }
+  }
+});
+
 function modeEngine(settings,modes,replyMode){
   const ast=ts.createSourceFile('engine.ts',fs.readFileSync('electron/IntelligenceEngine.ts','utf8'),ts.ScriptTarget.Latest,true);
   const cls=ast.statements.find(n=>ts.isClassDeclaration(n)&&n.name?.text==='IntelligenceEngine');
@@ -166,7 +182,7 @@ test('the provider reference setting retracts a shown card and controls subseque
   const owner=modeEngine(settings,modes,replyMode);
   const events=[],prompts=[];
   const engine=owner.realtimeReply=new RealtimeReplyEngine({...owner.realtimeMode(1),sessionGeneration:1,emit:e=>events.push(e),
-    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async prompt=>{
+    llm:{isLocalOnly:()=>false,getCurrentModel:()=>'natively', getCurrentModelExecutionKind:()=>'cloud',generateContentStructured:async prompt=>{
       prompts.push(prompt);
       const authorized=prompt.includes('甲单报价三万元');
       return JSON.stringify({shouldRespond:true,evidence:authorized?'confirmed':'insufficient',
@@ -196,6 +212,45 @@ test('the provider reference setting retracts a shown card and controls subseque
   assert.match(prompts.at(-1),/甲单报价三万元/);
 });
 
+test('editing or denying mode context after preparation blocks the queued request without file citations', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 10000});
+  let customContext = '甲项目角色';
+  let allowed = true;
+  const mode = replyMode('mode', 'sales', {
+    getActiveMode: () => ({id: 'mode', templateType: 'sales', customContext}),
+    getContextReferenceFileVersions: () => [], onContextChanged: () => () => {},
+  }, () => allowed);
+  const queued = [];
+  const engine = new RealtimeReplyEngine({...mode, sessionGeneration: 's', allowed: () => true, emit() {},
+    llm: {isLocalOnly: () => false, getCurrentModel: () => 'natively', getCurrentModelExecutionKind: () => 'cloud',
+      generateContentStructured: (prompt, options) => new Promise(resolve => queued.push({prompt, options, resolve}))}});
+  t.after(() => engine.stop());
+  const ask = async id => {
+    engine.onFinal({id, revision: 1, speaker: 'other', time: Date.now(), text: '谁负责验收？'});
+    t.mock.timers.tick(350);
+    await new Promise(setImmediate);
+    const call = queued.at(-1);
+    assert.equal(call.options.canSend(), true);
+    return call;
+  };
+  const first = await ask('first');
+  assert.match(first.prompt, /甲项目角色/);
+  customContext = '乙项目角色';
+  assert.equal(first.options.canSend(), false);
+  first.resolve('');
+  await new Promise(setImmediate);
+  const second = await ask('second');
+  assert.match(second.prompt, /乙项目角色/);
+  allowed = false;
+  assert.equal(second.options.canSend(), false);
+  second.resolve('');
+  await new Promise(setImmediate);
+  const third = await ask('third');
+  assert.deepEqual(third.options.dataScopes, ['transcript']);
+  assert.doesNotMatch(third.prompt, /甲项目角色|乙项目角色/);
+  third.resolve('');
+});
+
 const routing = loadReplyModule('electron/services/dynamic-actions/DynamicActionEngine.ts');
 const {RealtimeReplyEngine} = loadReplyModule('electron/services/realtime-reply/RealtimeReplyEngine.ts');
 const {replyMode} = loadReplyModule('electron/services/realtime-reply/RealtimeReplyMode.ts');
@@ -205,7 +260,7 @@ function matrixOwner({modes, settings, path, observed}) {
   const ast = ts.createSourceFile('engine.ts', source, ts.ScriptTarget.Latest, true);
   const cls = ast.statements.find(n => ts.isClassDeclaration(n) && n.name?.text === 'IntelligenceEngine');
   const names = ['beginMeetingAutomation', 'setRealtimeReplyEnabled', 'setDynamicActionContext', 'clearDynamicActionContext', 'realtimeMode',
-    'routeRealtimeTurn', 'handleTranscript'];
+    'routeRealtimeTurn', 'handleTranscript', 'reset'];
   const methods = cls.members.filter(m => names.includes(m.name?.getText(ast))).map(m => m.getText(ast));
   const {outputText} = ts.transpileModule('class Owner {' + methods.join('\n') + '}', {
     compilerOptions: {target: ts.ScriptTarget.ES2022},
@@ -214,6 +269,8 @@ function matrixOwner({modes, settings, path, observed}) {
   const bindings = {
     ...routing, replyMode,
     SettingsManager: {getInstance: () => settings}, ModesManager: {getInstance: () => modes},
+    SkillActivationManager: {getInstance: () => ({clearMeetingActivations() {}})},
+    SkillWatcherService: {getInstance: () => ({clearSessionState() {}})},
     performance: {timeOrigin: 0, now: () => Date.now()},
     isInternalTranscriptPrompt: () => false, resolveSpeakerIdentity: () => ({identity: 'other'}),
     LocalEmbeddingProvider: class {
@@ -229,17 +286,140 @@ function matrixOwner({modes, settings, path, observed}) {
   return new Owner();
 }
 
+test('R2 starts without a mode and takes over when a mode is selected during the meeting', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 10_000});
+  let active;
+  let onModeChanged;
+  const modes = {
+    getActiveMode: () => active,
+    getContextReferenceFileVersions: () => [],
+    onContextChanged: listener => { onModeChanged = listener; return () => { onModeChanged = undefined; }; },
+  };
+  const settings = {hasLoadError: () => false, get: () => ({}), onConfigurationChanged: () => () => {}};
+  const engine = matrixOwner({modes, settings, path: 'bm25', observed: []});
+  const requests = [];
+  Object.assign(engine, {
+    session: {getSessionGeneration: () => 'meeting', retainOriginals() {},
+      handleTranscript: segment => ({segment}), applySpeakerVerificationOverride: segment => segment},
+    llmHelper: {isLocalOnly: () => false, getCurrentModel: () => 'natively', getCurrentModelExecutionKind: () => 'cloud',
+      generateContentStructured: async (prompt, options) => {
+        assert.equal(options.canSend(), true);
+        requests.push(JSON.parse(prompt.split('\n').at(-1)).q);
+        return '{"shouldRespond":false,"evidence":"not_required","reply":"","sourceIds":[]}';
+      }},
+    cancelDynamicActionGateRuns() {}, clearSpeculativeAnswerState() {},
+    dynamicActionContinuationService: {cancelForContext() {}},
+    runSkillWatcher: () => assert.fail('R2 must not start the skill watcher'),
+    detectConfirmAndEmitDynamicActions: () => assert.fail('R2 must not start a dynamic action'),
+  });
+  t.after(() => engine.setRealtimeReplyEnabled(false));
+  engine.beginMeetingAutomation();
+  const source = fs.readFileSync('electron/main.ts', 'utf8');
+  const start = source.indexOf('let _meetingTelemetrySessionId:');
+  const end = source.indexOf('// Phase 6 — meeting_start telemetry', start);
+  assert.ok(start >= 0 && end > start);
+  const {outputText} = ts.transpileModule(source.slice(start, end), {compilerOptions: {target: ts.ScriptTarget.ES2022}});
+  const startAutomation = new Function('app', 'process', 'R2_RELEASE_ENABLED', 'require', outputText);
+  startAutomation.call({intelligenceManager: engine}, {isPackaged: true}, {env: {}}, true,
+    () => ({ModesManager: {getInstance: () => modes}}));
+  const running = engine.realtimeReply;
+  assert.ok(running);
+
+  const enter = text => engine.handleTranscript({
+    speaker: 'interviewer', final: true, timestamp: Date.now(), text, segmentId: text,
+  });
+  const flush = async () => {
+    t.mock.timers.tick(350);
+    await new Promise(setImmediate);
+  };
+  enter('选模式前的发言');
+  await flush();
+  assert.deepEqual(requests, []);
+  active = {id: 'general', templateType: 'general'};
+  onModeChanged();
+  engine.setDynamicActionContext({sessionId: 'selected', modeId: active.id, modeTemplateType: active.templateType});
+  await flush();
+  assert.deepEqual(requests, []);
+  assert.equal(engine.realtimeReply, running);
+  assert.equal(engine.dynamicActionEngine, null);
+  enter('选模式后的发言');
+  await flush();
+  assert.deepEqual(requests, ['选模式后的发言']);
+});
+
+test('reset-intelligence retracts and cancels R2 while new turns still use R2', async t => {
+  t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 10_000});
+  const mode = {id: 'general', templateType: 'general'};
+  const modes = {getActiveMode: () => mode, getContextReferenceFileVersions: () => [], onContextChanged: () => () => {}};
+  const settings = {hasLoadError: () => false, get: () => ({}), onConfigurationChanged: () => () => {}};
+  const engine = matrixOwner({modes, settings, path: 'bm25', observed: []});
+  const session = {getSessionGeneration: () => 'meeting', retainOriginals() {}, clearSessionContext() {}, reset() {},
+    handleTranscript: segment => ({segment}), applySpeakerVerificationOverride: segment => segment};
+  const {IntelligenceManager} = loadReplyModule('electron/IntelligenceManager.ts', {
+    './IntelligenceEngine': {}, './SessionTracker': {}, './MeetingPersistence': {},
+  });
+  const manager = Object.assign(Object.create(IntelligenceManager.prototype), {engine, session});
+  const reset = ipcHandler('reset-intelligence', {appState: {getIntelligenceManager: () => manager}});
+  const calls = [], events = [];
+  const reply = '{"shouldRespond":true,"evidence":"insufficient","reply":"谁负责验收？","sourceIds":[]}';
+  const pending = Promise.withResolvers();
+  Object.assign(engine, {
+    session,
+    llmHelper: {isLocalOnly: () => false, getCurrentModel: () => 'natively', getCurrentModelExecutionKind: () => 'cloud',
+      generateContentStructured: async (prompt, options) => {
+        assert.ok(options.canSend() && options.claimDispatch());
+        const turn = JSON.parse(prompt.split('\n').at(-1)).q;
+        calls.push({turn, signal: options.abortSignal});
+        return turn === '第二句' ? pending.promise : reply;
+      }},
+    emit: (_channel, event) => events.push(event),
+    cancelDynamicActionGateRuns() {}, clearSpeculativeAnswerState() {},
+    dynamicActionContinuationService: {cancelForContext() {}},
+    detectConfirmAndEmitDynamicActions: () => assert.fail('R2 must not start a dynamic action'),
+    runSkillWatcher: () => assert.fail('R2 must not start the skill watcher'),
+  });
+  t.after(() => engine.setRealtimeReplyEnabled(false));
+  engine.beginMeetingAutomation();
+  engine.setRealtimeReplyEnabled(true);
+  engine.setDynamicActionContext({sessionId: 'meeting', modeId: mode.id, modeTemplateType: mode.templateType});
+  const running = engine.realtimeReply;
+  const enter = async text => {
+    engine.handleTranscript({speaker: 'interviewer', final: true, timestamp: Date.now(), text, segmentId: text});
+    t.mock.timers.tick(350);
+    await new Promise(setImmediate);
+  };
+  await enter('第一句');
+  assert.equal(events[0].type, 'show');
+  assert.equal((await reset()).success, true);
+  assert.deepEqual(events[1], {type: 'retract', key: events[0].key});
+  assert.equal(engine.realtimeReply, running);
+
+  await enter('第二句');
+  assert.equal((await reset()).success, true);
+  assert.equal(calls[1].signal.aborted, true);
+  pending.resolve(reply);
+  await new Promise(setImmediate);
+  assert.deepEqual(events.map(event => event.type), ['show', 'retract']);
+  await enter('第三句');
+  assert.deepEqual(calls.map(call => call.turn), ['第一句', '第二句', '第三句']);
+  assert.equal(events[2].type, 'show');
+  assert.equal(engine.dynamicActionEngine, null);
+
+  manager.reset();
+  assert.equal(engine.realtimeReply, undefined);
+});
+
 for (const [label, template, meetingTurns] of [
   ['General', 'general', ['总结一下刚才决定了什么？', '我先念一下评分标准，再请贵方说明交付日期。']],
   ['Sales', 'sales', ['请给我发一份报价单。', '技术要求和部署环境有哪些？', '把刚才那批订单的退款取消了。']],
   ['FDE', 'fde', ['QMS 的审计和权限要怎么做安全评审？', '上次安全评审是哪一天通过的？']],
   ['自定义', 'sales', ['请提供蓝鲸单。']],
 ]) for (const path of ['bm25', 'hybrid']) {
-  test(label + ' / ' + path + ' uses only R2 and switches evidence by mode ID', async t => {
+  test(label + ' / ' + path + ' uses only R2 and switches context and evidence by mode ID', async t => {
     t.mock.timers.enable({apis: ['setTimeout', 'Date'], now: 10_000});
-    const realMode = {id: 'mode-a', templateType: template, customContext: '本地私有角色',
+    const realMode = {id: 'mode-a', templateType: template, customContext: '甲项目售前角色',
       intentKeywords: label === '自定义' ? [{intent: 'sales_quote_request', keywordsCsv: '蓝鲸单'}] : []};
-    const newMode = {...realMode, id: 'mode-b', intentKeywords: []};
+    const newMode = {...realMode, id: 'mode-b', customContext: '乙项目交付角色', intentKeywords: []};
     let active = realMode;
     const files = [realMode, newMode].map((mode, i) => ({
       id: 'file-' + i, modeId: mode.id, fileName: '日程', contentVersion: 'v1', content: '现场演示场地在' + (i ? '乙会议室。' : '甲会议室。'),
@@ -250,6 +430,7 @@ for (const [label, template, meetingTurns] of [
       getContextReferenceFileVersions: modeFiles,
       onContextChanged: listener => {listeners.add(listener); return () => listeners.delete(listener);}};
     let settingsChanged, scopes = {};
+    let selectedModel = 'natively';
     const settings = {get: () => scopes, hasLoadError: () => false,
       onConfigurationChanged: fn => {settingsChanged = fn; return () => {settingsChanged = undefined;};}};
     const observed = [], requests = [];
@@ -258,15 +439,14 @@ for (const [label, template, meetingTurns] of [
       session: {getSessionGeneration: () => 'meeting', retainOriginals() {},
         handleTranscript: segment => ({segment, historical: segment.historical}),
         applySpeakerVerificationOverride: segment => segment},
-      llmHelper: {isLocalOnly: () => false, getCurrentModelExecutionKind: () => 'cloud',
+      llmHelper: {isLocalOnly: () => false, getCurrentModel: () => selectedModel, getCurrentModelExecutionKind: () => 'cloud',
         generateContentStructured: async (prompt, options) => {
           assert.equal(options.qcloudRequestClass, 'realtime_reply');
           assert.equal(options.canSend(), true);
           assert.equal(options.claimDispatch(), true);
-          assert.doesNotMatch(prompt, /本地私有角色/);
           const data = JSON.parse(prompt.split('\n').at(-1));
-          const hasFiles = Object.keys(data.materials).length > 0;
-          assert.deepEqual(options.dataScopes, hasFiles ? ['transcript', 'reference_files'] : ['transcript']);
+          const hasModeData = data.modeContext || Object.keys(data.materials).length > 0;
+          assert.deepEqual(options.dataScopes, hasModeData ? ['transcript', 'reference_files'] : ['transcript']);
           requests.push(data);
           return '{"shouldRespond":false,"evidence":"not_required","reply":"","sourceIds":[]}';
         }},
@@ -279,8 +459,10 @@ for (const [label, template, meetingTurns] of [
     t.after(() => engine.setRealtimeReplyEnabled(false));
     engine.beginMeetingAutomation();
     engine.setRealtimeReplyEnabled(true);
+    engine.setDynamicActionContext({sessionId: 'first', modeId: active.id, modeTemplateType: template});
     assert.ok(engine.realtimeReply);
     assert.equal(engine.dynamicActionEngine,null);
+    assert.equal(requests.length, 0);
     let turnId = 0;
     const enter = (text, historical = false) => engine.handleTranscript({
       speaker: 'interviewer', final: true, timestamp: Date.now(), text, historical,
@@ -298,6 +480,7 @@ for (const [label, template, meetingTurns] of [
       await flush();
       assert.equal(requests.length, i + 1);
       assert.equal(requests.at(-1).q, text);
+      assert.equal(requests.at(-1).modeContext, realMode.customContext);
     }
     enter('现场演示场地在哪里？');
     await flush();
@@ -314,6 +497,7 @@ for (const [label, template, meetingTurns] of [
     await flush();
     assert.equal(requests.length, meetingTurns.length + 2);
     assert.deepEqual(Object.values(requests.at(-1).materials), []);
+    assert.equal(requests.at(-1).modeContext, newMode.customContext);
     enter('请确认现场演示场地。');
     await flush();
     assert.equal(requests.length, meetingTurns.length + 3);
@@ -326,6 +510,7 @@ for (const [label, template, meetingTurns] of [
     await flush();
     assert.equal(requests.length, meetingTurns.length + 4);
     assert.deepEqual(Object.values(requests.at(-1).materials), []);
+    assert.equal(requests.at(-1).modeContext, undefined);
     assert.deepEqual(observed, Array(meetingTurns.length + 4).fill(path));
     const running = engine.realtimeReply;
     active = undefined;
@@ -347,5 +532,11 @@ for (const [label, template, meetingTurns] of [
     assert.equal(engine.realtimeReply,running);
     assert.equal(engine.dynamicActionEngine,null);
     assert.equal(listeners.size,1);
+
+    selectedModel = 'gpt-4o';
+    enter('请确认后续验收的安排。');
+    await flush();
+    assert.equal(requests.length, meetingTurns.length + 5);
+    assert.equal(engine.dynamicActionEngine,null);
   });
 }

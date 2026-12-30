@@ -14,7 +14,7 @@ function fixture(t) {
   const engine=new RealtimeReplyEngine({
     modeId:'sales',sessionGeneration:'one',allowed:()=>allowed,
     emit:event=>events.push(event),materials:async()=>[],
-    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',
+    llm:{isLocalOnly:()=>false,getCurrentModel:()=>'natively', getCurrentModelExecutionKind:()=>'cloud',
       generateContentStructured:(prompt,opts)=>{
         if (!opts.canSend()) return Promise.reject(new Error('send denied'));
         assert.ok(opts.claimDispatch());

@@ -13,10 +13,11 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
     return mode?.id === modeId && mode.templateType === template ? mode : undefined;
   }
 
-  function valid(sources: Iterable<Source> = []) {
+  function valid(sources: Iterable<Source> = [], context?: string) {
     try {
       const mode = activeMode();
       if (!mode) return false;
+      if (context !== undefined && (!canRead() || mode.customContext?.trim() !== context)) return false;
       const expected = new Map<string, string>();
       for (const source of sources) {
         if (source.kind !== 'reference_files') continue;
@@ -72,6 +73,7 @@ export function replyMode(modeId: string, template: string, modes: ModesManager,
 
   return {
     modeId: template,
+    modeContext: () => canRead() ? activeMode()?.customContext?.trim() || undefined : undefined,
     valid,
     prepareMaterials,
     watch(invalidate: (recheck?: true) => void, switchMode = () => invalidate()) {

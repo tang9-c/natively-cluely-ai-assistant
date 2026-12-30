@@ -15,10 +15,11 @@ export type ShownReply = ReplyCard & {
 type ReplyDeps = {
   sessionGeneration: string;
   modeId: string;
-  valid?: (sources: Iterable<Source>) => boolean;
+  modeContext?: () => string | undefined;
+  valid?: (sources: Iterable<Source>, context?: string) => boolean;
   watch?: (changed: (recheck?: true) => void) => () => void;
   refreshMaterials?: () => void;
-  llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModelExecutionKind' | 'generateContentStructured'> &
+  llm: Pick<LLMHelper, 'isLocalOnly' | 'getCurrentModel' | 'getCurrentModelExecutionKind' | 'generateContentStructured'> &
     Partial<Pick<LLMHelper, 'onModelChanged'>>;
   allowed: (source: Source) => boolean;
   materials: (query: string, signal: AbortSignal) => Promise<Source[]>;
@@ -115,7 +116,7 @@ export class RealtimeReplyEngine {
     this.index = new RealtimeReplyRetriever(deps.local?.space ?? '');
   }
 
-  changeMode(generation: string, mode: Pick<ReplyDeps,'modeId'|'materials'|'allowed'|'valid'|'watch'|'refreshMaterials'>): boolean {
+  changeMode(generation: string, mode: Pick<ReplyDeps,'modeId'|'modeContext'|'materials'|'allowed'|'valid'|'watch'|'refreshMaterials'>): boolean {
     if (this.stopped || generation !== this.deps.sessionGeneration) return false;
     this.invalidate();
     this.unwatch?.();
@@ -126,7 +127,7 @@ export class RealtimeReplyEngine {
 
   private onAccessChanged = (recheck?: true): void => {
     const prepared = this.request?.prepared;
-    if (!recheck || this.deps.valid?.(prepared?.sent.values() ?? []) === false ||
+    if (!recheck || this.deps.valid?.(prepared?.sent.values() ?? [], prepared?.modeContext) === false ||
         (prepared && !stillAllowed(prepared, this.allowed))) this.invalidate('access_changed');
   };
 
@@ -264,6 +265,8 @@ export class RealtimeReplyEngine {
     this.active = controller;
     const {signal} = controller;
     const {modeId,sessionGeneration,llm} = this.deps;
+    const qcloudSelected = () => !llm.isLocalOnly() &&
+      llm.getCurrentModelExecutionKind() === 'cloud' && llm.getCurrentModel() === 'natively';
     const version = this.version;
     const trace = this.trace;
     const triggerId = trace?.requestId ?? randomUUID();
@@ -271,7 +274,7 @@ export class RealtimeReplyEngine {
     try {
       if (this.dispatched.has(question.id)) return;
       if (!this.allowed({...question,kind:'transcript'})) return trace?.finish('access_changed');
-      if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
+      if (!qcloudSelected()) return trace?.finish('unavailable');
       const query = question.text;
       const exclude = new Set([question.id,...recent.map(t=>t.id)]);
       const [materials,vector] = await Promise.all([
@@ -290,14 +293,18 @@ export class RealtimeReplyEngine {
         }
         this.index.sortChronologically(history);
       }
-      const prepared = prepareContext({mode:modeId,current:question,recent,history,lexicalFirstId,materials,allowed:this.allowed});
+      const prepared = prepareContext({mode:modeId,modeContext:this.deps.modeContext?.(),
+        current:question,recent,history,lexicalFirstId,materials,allowed:this.allowed});
       if (!prepared) return trace?.finish('context_rejected');
       // The provider may wait in its limiter past a withdrawal or the deadline.
       const canSend = () => {
         if (signal.aborted || version !== this.version) return false;
+        if (!qcloudSelected()) {
+          trace?.finish('unavailable');
+          return false;
+        }
         return this.checkAccess(prepared, this.expiresAt) !== null;
       };
-      if (llm.isLocalOnly() || llm.getCurrentModelExecutionKind() !== 'cloud') return trace?.finish('unavailable');
       request.prepared = prepared;
       // Bind the observed retrieval to the exact serialized context, without logging raw text.
       this.deps.onRetrieval?.({
@@ -314,6 +321,7 @@ export class RealtimeReplyEngine {
         this.dispatched.add(question.id);
         return true;
       };
+      if (!qcloudSelected()) return trace?.finish('unavailable');
       const raw = await llm.generateContentStructured(prepared.prompt, {
         requestId:triggerId, providerStrategy:'selected_model_only',dataScopes:prepared.scopes,
         timingSink:trace?.timingSink,
@@ -367,7 +375,7 @@ export class RealtimeReplyEngine {
   }
 
   private checkAccess(prepared: Prepared, expiresAt: number): number | null {
-    if (!stillAllowed(prepared, this.allowed) || this.deps.valid?.(prepared.sent.values()) === false) {
+    if (!stillAllowed(prepared, this.allowed) || this.deps.valid?.(prepared.sent.values(), prepared.modeContext) === false) {
       this.trace?.finish('access_changed');
       return null;
     }

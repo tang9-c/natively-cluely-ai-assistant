@@ -395,9 +395,12 @@ export class ModesManager {
             }
         }
         db.updateMode(id, updates);
-        this.contextChanged(id);
-        if (keywords !== undefined) {
-            db.upsertIntentKeywords(id, sanitizeIntentKeywordRows(keywords));
+        try {
+            if (keywords !== undefined) {
+                db.upsertIntentKeywords(id, sanitizeIntentKeywordRows(keywords));
+            }
+        } finally {
+            this.contextChanged(id);
         }
     }
 

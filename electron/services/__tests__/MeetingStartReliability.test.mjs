@@ -16,6 +16,28 @@ function methodBody(source, signature, nextSignature) {
   return source.slice(start, end);
 }
 
+test('meeting startup keeps R2 off by default and limits release startup to packaged apps', () => {
+  const source = read('electron/main.ts');
+  const startup = methodBody(source, 'const isolatedR2 = ', 'const { ModesManager }');
+  const startR2 = new Function('app', 'process', 'R2_RELEASE_ENABLED', startup);
+  assert.match(source, /const R2_RELEASE_ENABLED = false;/);
+  const testEnv = {ELECTRON_E2E: '1', ELECTRON_E2E_SKIP_AUDIO_START: '1', CUEUP_R2_ISOLATED: '1'};
+  for (const [isPackaged, enabled, env, expected] of [
+    [true, false, {}, []],
+    [true, false, testEnv, []],
+    [false, true, {}, []],
+    [true, true, {}, [[true, 'undefined']]],
+    [false, false, testEnv, [[true, 'function']]],
+  ]) {
+    const calls = [];
+    const meeting = {intelligenceManager: {setRealtimeReplyEnabled: (active, diagnostic) => {
+      calls.push([active, typeof diagnostic]);
+    }}};
+    startR2.call(meeting, {isPackaged}, {env}, enabled);
+    assert.deepEqual(calls, expected);
+  }
+});
+
 test('startMeeting uses an in-flight guard and delegates to startMeetingInternal', () => {
   const source = read('electron/main.ts');
   assert.match(source, /private _meetingStartInFlight: Promise<void> \| null = null/);

@@ -4,6 +4,7 @@ import { replyInstructions, type Source, type Turn } from './RealtimeReplyPolicy
 
 type ContextInput = {
   mode: string;
+  modeContext?: string;
   current: Turn;
   recent: Turn[];
   history: Turn[];
@@ -15,6 +16,7 @@ export type Prepared = {
   prompt: string;
   sent: ReadonlyMap<string, Source>;
   scopes: ProviderDataScope[];
+  modeContext?: string;
   firstHistoryTime?: number;
 };
 
@@ -41,8 +43,8 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   const scopes: ProviderDataScope[] = ['transcript'];
   const instructions = replyInstructions(input.mode);
   const wireTurn = (t: Turn) => ({speaker:t.speaker,text:t.text,revision:t.revision});
-  const serialize = (entries = history) => instructions + '\n' + JSON.stringify({
-    history:entries,materials,q:q.text,current:{speaker:current.speaker,revision:current.revision},
+  const serialize = (entries = history, includedMaterials: Record<string,string> = {}, modeContext?: string) => instructions + '\n' + JSON.stringify({
+    modeContext,history:entries,materials:includedMaterials,q:q.text,current:{speaker:current.speaker,revision:current.revision},
   });
   let prompt: string;
   const retained = ordered;
@@ -77,13 +79,23 @@ export function prepareContext(input: ContextInput, budget = QCLOUD_INPUT_TOKEN_
   }
   const selected = [...seen.values()];
   selected.forEach((source,i) => { materials['m'+(i+1)] = source.text; });
+  let includedMaterials: typeof materials | undefined;
   if (selected.length && estimateQCloudInputTokens(JSON.stringify(materials)) <= 2000) {
-    const candidate = serialize();
+    const candidate = serialize(history, materials);
     if (estimateQCloudInputTokens(candidate) <= budget) {
       prompt = candidate;
-      scopes.push('reference_files');
+      includedMaterials = materials;
       selected.forEach((source,i) => sent.set('m'+(i+1),source));
     }
   }
-  return {prompt,sent,scopes,firstHistoryTime:retained[0]?.time};
+  let modeContext: string | undefined;
+  if (input.modeContext && estimateQCloudInputTokens(JSON.stringify(input.modeContext)) <= 2000) {
+    const candidate = serialize(history, includedMaterials, input.modeContext);
+    if (estimateQCloudInputTokens(candidate) <= budget) {
+      prompt = candidate;
+      modeContext = input.modeContext;
+    }
+  }
+  if (includedMaterials || modeContext) scopes.push('reference_files');
+  return {prompt,sent,scopes,modeContext,firstHistoryTime:retained[0]?.time};
 }

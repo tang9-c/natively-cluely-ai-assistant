@@ -800,7 +800,7 @@ export class IntelligenceEngine extends EventEmitter {
         const active = modes.getActiveMode();
         const mode = replyMode(active?.id ?? '', active?.templateType ?? 'general', modes, () => scopes()?.reference_files !== false);
         return {
-            modeId: mode.modeId, materials: mode.materials,
+            modeId: mode.modeId, modeContext: mode.modeContext, materials: mode.materials,
             allowed: (source: import('./services/realtime-reply/RealtimeReplyPolicy').Source) =>
                 !!active && generation === this.session.getSessionGeneration() && scopes()?.[source.kind] !== false,
             valid: mode.valid,
@@ -2612,7 +2612,9 @@ export class IntelligenceEngine extends EventEmitter {
      */
     reset(): void {
         this.whatToSayPreparation?.abort();
-        this.setRealtimeReplyEnabled(false);
+        // A reset within the meeting cancels the current reply without changing its automatic route.
+        if (this.realtimeReply) this.realtimeReply.invalidate();
+        else this.setRealtimeReplyEnabled(false);
         this.activeMode = 'idle';
         this.currentGenerationId++; // Increment to break all active LLM streams
         if (this.assistCancellationToken) {

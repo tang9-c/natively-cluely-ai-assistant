@@ -97,9 +97,11 @@ export const DynamicActionBar: React.FC<Props> = ({
   const reportedDroppedIdsRef = useRef<Set<string>>(new Set());
   const pendingQueuedAgeRef = useRef<Map<string, number | undefined>>(new Map());
   const hydrationRevisionRef = useRef(0);
+  const onAcceptActionRef = useRef(onAcceptAction);
   const [visibilityRevision, setVisibilityRevision] = useState(0);
   const surface = useMemo(getDynamicActionSurface, []);
   actionsRef.current = actions;
+  onAcceptActionRef.current = onAcceptAction;
 
   const reportUiStage = useCallback((report: Omit<DynamicActionUiStageReport, 'surface'>) => {
     window.electronAPI?.reportDynamicActionUiStage?.({ ...report, surface }).catch(() => {
@@ -173,7 +175,7 @@ export const DynamicActionBar: React.FC<Props> = ({
           triggeringIdsRef.current.delete(action.id);
           return;
         }
-        await onAcceptAction(action, {
+        await onAcceptActionRef.current(action, {
           source: 'dynamic_action',
           persist: true,
           triggerSource,
@@ -190,7 +192,7 @@ export const DynamicActionBar: React.FC<Props> = ({
         return;
       }
     },
-    [clearAutoTimer, clearDismissRemovalTimer, onAcceptAction],
+    [clearAutoTimer, clearDismissRemovalTimer],
   );
 
   const scheduleAutoTrigger = useCallback(
@@ -342,7 +344,7 @@ export const DynamicActionBar: React.FC<Props> = ({
     const hydration = window.electronAPI?.listDynamicActions?.();
     void hydration?.then((result) => {
       if (disposed || hydrationRevision !== hydrationRevisionRef.current || !result.success) return;
-      result.actions.forEach((action) => handleIncoming(action));
+      result.actions.forEach(handleIncoming);
     }).catch(() => {
       /* hydration failure must not affect live push */
     });

@@ -35,6 +35,16 @@ test('budget removes whole oldest turns and preserves the current utterance and 
   assert.equal(smaller.sent.has('s2'),false);
 });
 
+test('mode context uses the reference scope without an evidence ID and leaves room for the complete question', () => {
+  const request = {...input, materials: [], modeContext: '会中以交付负责人身份回应'};
+  const prepared = prepareContext(request);
+  assert.equal(JSON.parse(prepared.prompt.split('\n').at(-1)).modeContext, request.modeContext);
+  assert.deepEqual(prepared.scopes, ['transcript', 'reference_files']);
+  assert.deepEqual([...prepared.sent.keys()], ['s1', 's2', 'q']);
+  const oversized = prepareContext({...request, modeContext: '中'.repeat(3000)});
+  assert.deepEqual(oversized, prepareContext({...request, modeContext: undefined}));
+});
+
 test('an oversized lexical leader leaves room for shorter history and keeps exact references',()=>{
   const small={...turn('small','货物周五交付。'),time:1};
   const huge={...turn('huge','中'.repeat(9000)),time:2};

@@ -42,7 +42,7 @@ async function run(){
   const reply='现场可容忍的停机时间是多少？';
   let body=reply;
   const manager=new IntelligenceManager({
-    setNegotiationCoachingHandler(){},isLocalOnly:()=>false,getCurrentModelExecutionKind:()=> 'cloud',
+    setNegotiationCoachingHandler(){},isLocalOnly:()=>false,getCurrentModel:()=> 'natively', getCurrentModelExecutionKind:()=> 'cloud',
     generateMeetingSummary:async()=>null,
     getPromptTier:()=> 'standard', fitContextForCurrentModel:context=>context, async *streamChat(){},
     generateContentStructured:async(prompt,opts)=>{
@@ -62,7 +62,9 @@ async function run(){
       calls++;assert.equal(opts.qcloudRequestClass,'realtime_reply');
       lastAutomaticPrompt=prompt;
       if(silent)return '{"shouldRespond":false,"evidence":"not_required","reply":"","sourceIds":[]}';
-      if(opts.dataScopes.includes('reference_files')){
+      const input=JSON.parse(prompt.split('\n').at(-1));
+      if(Object.keys(input.materials).length){
+        assert.ok(opts.dataScopes.includes('reference_files'));
         return new Promise(resolve=>{pendingMaterial={prompt,resolve};});
       }
       return JSON.stringify({shouldRespond:true,evidence:'not_required',reply:body,sourceIds:[]});
@@ -85,7 +87,9 @@ async function run(){
   const helper=new exports.WindowHelper(appState);
   helper.switchToLauncher=()=>{};
   ipcMain.handle('get-verbose-logging',()=>false);
-  for(const channel of ['read-realtime-reply','ack-realtime-reply'])ipcMain.handle(channel,ipcHandler(channel,{appState}));
+  for(const channel of ['read-realtime-reply','ack-realtime-reply','dynamic-action:list']) {
+    ipcMain.handle(channel,ipcHandler(channel,{appState,recordDynamicActionLifecycle(){}}));
+  }
   helper.createWindow();
   const win=helper.getOverlayWindow();
   win.setSize(440,210);win.showInactive();
@@ -349,8 +353,8 @@ async function run(){
   const sales=modes.createMode({name:'销售回归',templateType:'sales'});
   const fde=modes.createMode({name:'交付回归',templateType:'fde'});
   const custom=modes.createMode({name:'自定义销售回归',templateType:'sales'});
-  const privateRole='私有演示角色定义';
-  modes.updateMode(custom.id,{customContext:privateRole,
+  const customRole='独立部署项目的演示角色';
+  modes.updateMode(custom.id,{customContext:customRole,
     intentKeywords:[{intent:'sales_quote_request',keywordsCsv:'蓝鲸单'}]});
   const bind=mode=>{
     modes.setActiveMode(mode.id);
@@ -361,6 +365,7 @@ async function run(){
   manager.beginMeetingAutomation();
   manager.setRealtimeReplyEnabled(true);
   assert.ok(manager.engine.realtimeReply);
+  settings.patchProviderDataScopes({reference_files:true});
   silent=true;
   const priorActions=actions.length;
   for(const [mode,text] of [
@@ -377,8 +382,12 @@ async function run(){
     await until(()=>calls===expected,'automatic reply in '+mode.templateType);
     assert.ok(manager.engine.realtimeReply);
     assert.equal(manager.engine.dynamicActionEngine,null);
-    assert.equal(JSON.parse(lastAutomaticPrompt.split('\n').at(-1)).q,text);
-    assert.doesNotMatch(lastAutomaticPrompt,new RegExp(privateRole));
+    const input=JSON.parse(lastAutomaticPrompt.split('\n').at(-1));
+    assert.equal(input.q,text);
+    assert.equal(input.modeContext,modes.getActiveMode().customContext.trim());
+    const listed=await js('window.electronAPI.listDynamicActions()');
+    assert.deepEqual(listed.actions,[]);
+    assert.equal(Object.hasOwn(listed,'manualActions'),false);
     assert.equal(actions.length,priorActions);
   }
   assert.equal(legacy,2);

@@ -49,6 +49,7 @@ const originalWarn = console.warn;
 const originalError = console.error;
 const LEGACY_USER_DATA_DIR_NAME = 'Natively';
 const LEGACY_USER_DATA_MIGRATION_MARKER = '.legacy-natively-migration-complete.json';
+const R2_RELEASE_ENABLED = false;
 let sttQualityAcceptanceContext: SttQualityAcceptanceContext = { enabled: false, reason: 'not_configured' };
 
 function hasCueUpUserData(userDataPath: string): boolean {
@@ -3443,17 +3444,19 @@ export class AppState {
     // modes:set-active IPC handler.
     let _meetingTelemetrySessionId: string | undefined;
     try {
+      // R2 watches for a mode selected after the meeting starts.
+      const isolatedR2 = !app.isPackaged && process.env.ELECTRON_E2E === "1" &&
+          process.env.ELECTRON_E2E_SKIP_AUDIO_START === "1" && process.env.CUEUP_R2_ISOLATED === "1";
+      if ((app.isPackaged && R2_RELEASE_ENABLED) || isolatedR2) {
+        this.intelligenceManager.setRealtimeReplyEnabled(true, isolatedR2 ? row => {
+          setImmediate(() => console.info('[R2Diagnostic]', redactArgsForLog([row])));
+        } : undefined);
+      }
       const { ModesManager } = require('./services/ModesManager');
       const activeMode = ModesManager.getInstance().getActiveMode();
       if (activeMode) {
         const sessionId = `session_${crypto.randomUUID()}`;
         _meetingTelemetrySessionId = sessionId;
-        if (!app.isPackaged && process.env.ELECTRON_E2E === "1" &&
-            process.env.ELECTRON_E2E_SKIP_AUDIO_START === "1" && process.env.CUEUP_R2_ISOLATED === "1") {
-          this.intelligenceManager.setRealtimeReplyEnabled(true, row => {
-            setImmediate(() => console.info('[R2Diagnostic]', redactArgsForLog([row])));
-          });
-        }
         this.intelligenceManager.setDynamicActionContext({
           sessionId,
           modeId: activeMode.id,

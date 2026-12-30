@@ -373,6 +373,7 @@ export class IntelligenceManager extends EventEmitter {
     }
 
     reset(): void {
+        this.engine.setRealtimeReplyEnabled(false);
         this.session.reset();
         this.engine.reset();
     }

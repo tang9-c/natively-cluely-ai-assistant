@@ -15,7 +15,7 @@ function setup(t, observer) {
     now:()=>Date.now(), modeId:'private-mode', sessionGeneration:'private-generation',
     thirdParties:()=>[],materials:async()=>[],allowed:()=>allowed,
     emit:event=>events.push(event),onDiagnostic:observer??(row=>rows.push(row)),
-    llm:{isLocalOnly:()=>false,getCurrentModelExecutionKind:()=>'cloud',
+    llm:{isLocalOnly:()=>false,getCurrentModel:()=>'natively', getCurrentModelExecutionKind:()=>'cloud',
       generateContentStructured:(_,options)=>new Promise((resolve,reject)=>calls.push({options,resolve,reject}))},
   });
   const tick=async ms=>{t.mock.timers.tick(ms);await setImmediate();};
