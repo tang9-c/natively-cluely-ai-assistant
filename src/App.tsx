@@ -456,7 +456,7 @@ const App: React.FC = () => {
             initial={{ opacity: 1 }}
             exit={{ opacity: 0, scale: 1.1, pointerEvents: "none", transition: { duration: reduceMotion ? 0 : 0.6, ease: "easeInOut" } }}
           >
-            <StartupSequence pending={onboarding.pending} error={onboarding.error} onComplete={() => { void onboarding.begin(); }} />
+            <StartupSequence onDefer={() => { void onboarding.defer(); }} pending={onboarding.pending} error={onboarding.error} onComplete={() => { void onboarding.begin(); }} />
           </motion.div>
         ) : (
           <motion.div
@@ -492,7 +492,8 @@ const App: React.FC = () => {
                 <SettingsOverlay
                   isOpen={isSettingsOpen}
                   onClose={() => {
-                    void onboarding.refresh().then(() => setIsSettingsOpen(false));
+                    setIsSettingsOpen(false);
+                    void onboarding.refresh();
                   }}
                   initialTab={settingsInitialTab}
                 />

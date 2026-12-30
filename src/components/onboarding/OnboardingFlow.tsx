@@ -79,6 +79,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
   const nextStep = step === 'permissions' ? 'speech' : step === 'speech' ? 'ai' : step === 'ai' ? 'ready' : null;
   const stepBlocked = step === 'permissions' ? !permissionsReady : step === 'speech' ? !serviceReady('stt') && !downloadRunning : step === 'ai' ? !serviceReady('ai') : false;
   const busy = pending || starting;
+  const primaryBusy = step === 'ready' ? starting : busy;
   const view = renderStep?.(step) ?? (step === 'permissions' ? <PermissionsStep snapshot={snapshot} refresh={refresh} registerFormGuard={registerFormGuard} />
     : step === 'speech' ? <SpeechStep snapshot={snapshot} refresh={refresh} registerFormGuard={registerFormGuard} onOpenSettings={onOpenSettings} onDownload={beginDownload} />
     : step === 'ai' ? <AiServiceStep provisioning={provisioning} onProvisioningChange={setProvisioning} snapshot={snapshot} refresh={refresh} registerFormGuard={registerFormGuard} onOpenSettings={onOpenSettings} /> : null);
@@ -96,7 +97,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
   return <div data-testid="onboarding-flow" className="absolute inset-0 z-40 flex min-h-0 flex-col bg-bg-primary text-text-primary no-drag" role="region" aria-label="初始设置">
     <header className="flex shrink-0 items-center justify-between border-b border-border-subtle px-5 py-3">
       <span className="font-celeb text-lg tracking-wide">CueUp <span className="ml-2 text-xs font-sans text-text-tertiary">初始设置</span></span>
-      <button disabled={busy} onClick={() => void onDefer()} className="rounded-lg px-3 py-2 text-xs text-text-secondary hover:bg-bg-item-active focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-primary">稍后继续</button>
+      <button disabled={starting} onClick={() => void onDefer()} className="rounded-lg px-3 py-2 text-xs text-text-secondary hover:bg-bg-item-active focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent-primary">稍后继续</button>
     </header>
     <div className="flex min-h-0 flex-1">
       <nav aria-label="初始设置步骤" className="w-32 shrink-0 space-y-1 overflow-y-auto border-r border-border-subtle p-2 sm:w-44 sm:p-3">
@@ -111,9 +112,9 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
             {step === 'ready' && <div className="mt-5 space-y-3 text-xs text-text-secondary">
               <p>输入：{deviceNames.input} · 输出：{deviceNames.output}</p>
               <p>会议内容保留：{getMeetingRetentionLabel(retention)} <button className="ml-2 underline" onClick={() => onOpenSettings('general')}>修改保留策略</button></p>
-              <p>这将开始真实会议。会议可能使用已配置且策略允许的备用服务。</p>
+              <p>可以直接开始会议。未就绪的服务可能影响转写或 AI 功能，会议仍遵循当前权限和数据策略。</p>
               {snapshot.progress.acceptedSystemAudioLimitation && <p className="text-status-warning">你已了解系统音频限制；仍会按原流程尝试捕获并可能请求授权。</p>}
-              <button disabled={busy} className="rounded-lg border border-border-muted px-3 py-2" onClick={() => void onDefer()}>{snapshot.meeting.isActive ? '返回首页' : '稍后开始'}</button>
+              <button disabled={starting} className="rounded-lg border border-border-muted px-3 py-2" onClick={() => void onDefer()}>{snapshot.meeting.isActive ? '返回首页' : '稍后开始'}</button>
             </div>}
           </>}
           {(error || localError) && <p role="alert" className="mt-4 rounded-lg border border-status-error-border bg-status-error-bg p-3 text-xs text-status-error">{error || localError}</p>}
@@ -122,9 +123,9 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
         </main>
         <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-border-subtle bg-bg-primary px-5 py-3">
           <button disabled={pending || index === 0} onClick={() => void onNavigate(steps[Math.max(0, index - 1)])} className="flex items-center gap-1 rounded-lg px-2 py-2 text-xs text-text-secondary disabled:opacity-30"><ArrowLeft size={14} />上一步</button>
-          {!(step === 'ai' && provisioning) && <button data-testid="onboarding-primary" disabled={busy || stepBlocked} onClick={() => void (step === 'ready' && (decision.allowed || snapshot.meeting.isActive) ? start() : onNavigate(nextStep ?? next))}
+          {!(step === 'ai' && provisioning) && <button data-testid="onboarding-primary" disabled={primaryBusy || stepBlocked} onClick={() => void (step === 'ready' ? start() : onNavigate(nextStep ?? next))}
             className="flex items-center justify-center gap-2 rounded-lg bg-button-primary-bg hover:bg-button-primary-hover disabled:bg-button-primary-disabled-bg disabled:text-button-primary-disabled-text px-4 py-2.5 text-xs font-semibold text-button-primary-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-primary disabled:opacity-100">
-            {busy ? '正在处理…' : step === 'ready' && (decision.allowed || snapshot.meeting.isActive) ? snapshot.meeting.isActive ? '返回当前会议' : '开始会议' : step === 'speech' && downloadRunning ? '先配置 AI' : nextStep ? '继续' : step === 'overview' ? '继续设置' : '继续设置'}<ArrowRight size={14} /></button>}
+            {primaryBusy ? '正在处理…' : step === 'ready' ? snapshot.meeting.isActive ? '返回当前会议' : '开始会议' : step === 'speech' && downloadRunning ? '先配置 AI' : nextStep ? '继续' : step === 'overview' ? '继续设置' : '继续设置'}<ArrowRight size={14} /></button>}
         </footer>
       </div>
     </div>

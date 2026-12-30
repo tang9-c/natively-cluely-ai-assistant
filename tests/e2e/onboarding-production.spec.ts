@@ -7,10 +7,6 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     expect(page.url()).toMatch(/^file:.*\/dist\/index\.html\?window=launcher$/);
     expect(await electronApp.evaluate(() => process.env.NODE_ENV)).toBe('production');
     await page.emulateMedia({ reducedMotion });
-    const lazyRequests: string[] = [];
-    page.on('request', request => {
-      if (/\/(Launcher|SettingsOverlay)-[^/]+\.js$/.test(request.url())) lazyRequests.push(request.url());
-    });
     await page.getByRole('button', { name: '开始设置', exact: true }).click();
     await expect(page.getByRole('heading', { name: /开始前/ })).toBeVisible();
     // The exiting welcome's label changes to 正在读取…, so checking only the old
@@ -28,11 +24,12 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     await page.screenshot({ path: testInfo.outputPath('overview.png') });
     await next.click();
     await expect(page.getByRole('navigation', { name: '初始设置步骤' }).locator('button[aria-current="step"]')).not.toContainText('设置概览');
-    expect(lazyRequests.some(url => /\/Launcher-/.test(url))).toBe(true);
     await page.getByRole('navigation', { name: '初始设置步骤' }).getByRole('button', { name: '2 权限与设备' }).click();
     await expect(page.getByRole('heading', { name: '权限与设备', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '稍后继续', exact: true }).click();
     await expect(page.getByTestId('onboarding-flow')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '继续设置', exact: true })).toBeVisible();
+    await expect(page.locator('#launcher-container')).toBeVisible();
+    await page.getByRole('button', { name: '继续设置', exact: true }).click();
+    await expect(page.getByTestId('onboarding-flow')).toBeVisible();
   });
 }

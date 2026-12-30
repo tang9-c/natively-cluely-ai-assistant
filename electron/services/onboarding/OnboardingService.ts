@@ -73,6 +73,14 @@ function readProgress(value: unknown): OnboardingProgress {
 }
 export class OnboardingService {
     private snapshot?: OnboardingSnapshot;
+    // Meetings can start before the launcher supplies legacy settings. Keep bounded state, never transcript text.
+    private readonly early: {
+        meeting: OnboardingSnapshot['meeting'];
+        progress: Pick<OnboardingProgress, 'firstMeetingEnteredAt' | 'firstTranscriptReceivedAt'>;
+    } = {
+        meeting: { isActive: false, isStarting: false, generation: 0, phase: 'idle', hasTranscript: false },
+        progress: {},
+    };
     private initializationError?: OnboardingErrorCode;
     private listeners = new Set<(snapshot: OnboardingSnapshot) => void>();
     private refreshGeneration = 0;
@@ -112,13 +120,20 @@ export class OnboardingService {
             progress.acceptedSystemAudioLimitation = false;
             delete progress.systemAudioLimitationPlatform;
         }
-        if (stored == null || changedPlatform) {
+        let merged = false;
+        for (const key of ['firstMeetingEnteredAt', 'firstTranscriptReceivedAt'] as const) {
+            if (progress[key] === undefined && this.early.progress[key] !== undefined) {
+                progress[key] = this.early.progress[key];
+                merged = true;
+            }
+        }
+        if (stored == null || changedPlatform || merged) {
             try { this.deps.save(structuredClone(progress)); } catch { throw new OnboardingError('storage_failed'); }
         }
         this.snapshot = { stateRevision: 1, progress, devices: {},
             checks: { microphone: { status: 'missing' }, inputDevice: { status: 'missing' }, systemAudio: { status: 'missing' },
                 stt: { status: 'missing' }, ai: { status: 'missing' } },
-            meeting: { isActive: false, isStarting: false, generation: 0, phase: 'idle', hasTranscript: false }, downloads: [...this.downloads.values()],
+            meeting: this.early.meeting, downloads: [...this.downloads.values()],
             ...(diagnostic ? { diagnostics: [{ errorCode: 'storage_failed' as const, messageKey: 'onboarding.legacy_evidence_unavailable' }] } : {}) };
         this.publish();
         return this.getSnapshot();
@@ -178,21 +193,21 @@ export class OnboardingService {
     setCheckReader(reader: OnboardingDependencies['readChecks']): void { this.deps.readChecks = reader; }
 
     beginMeeting(generation: number): void {
-        if (!this.snapshot) return;
-        this.snapshot.meeting = { isActive: false, isStarting: true, generation, phase: 'entering', hasTranscript: false };
-        this.changed();
+        const state = this.snapshot ?? this.early;
+        state.meeting = { isActive: false, isStarting: true, generation, phase: 'entering', hasTranscript: false };
+        if (this.snapshot) this.changed();
     }
 
     recordMeetingEvent(event: OnboardingMeetingEvent): void {
-        if (!this.snapshot) return;
-        const meeting = this.snapshot.meeting;
+        const state = this.snapshot ?? this.early;
+        const meeting = state.meeting;
         if (!Number.isSafeInteger(event.generation) || event.generation < meeting.generation) return;
         if (event.kind === 'entered' && event.generation > meeting.generation) {
-            this.snapshot.meeting = { isActive: true, isStarting: false, generation: event.generation, phase: 'entered', hasTranscript: false };
+            state.meeting = { isActive: true, isStarting: false, generation: event.generation, phase: 'entered', hasTranscript: false };
         } else if (event.generation !== meeting.generation) return;
-        const current = this.snapshot.meeting;
+        const current = state.meeting;
         if (event.kind === 'entered' && current.phase === 'idle') return;
-        const progress = structuredClone(this.snapshot.progress);
+        const progress = this.snapshot ? structuredClone(this.snapshot.progress) : this.early.progress;
         if (event.kind === 'entered') {
             if (current.phase === 'failed') return;
             Object.assign(current, { isActive: true, isStarting: false, phase: 'entered' });
@@ -200,15 +215,18 @@ export class OnboardingService {
         } else if (event.kind === 'failed') {
             Object.assign(current, { isActive: false, isStarting: false, phase: 'failed', errorCode: event.errorCode, recoveryStep: event.recoveryStep });
         } else if (event.kind === 'ended') {
-            this.snapshot.meeting = { isActive: false, isStarting: false, generation: event.generation, phase: 'idle', hasTranscript: false };
+            state.meeting = { isActive: false, isStarting: false, generation: event.generation, phase: 'idle', hasTranscript: false };
         } else if (!current.isActive || current.phase === 'failed') return;
         else if (event.kind === 'audio-started') current.phase = 'audio_started';
         else if (event.kind === 'transcript' && event.hasNonEmptyText) {
             current.hasTranscript = true;
             if (!event.synthetic && progress.firstTranscriptReceivedAt === undefined) progress.firstTranscriptReceivedAt = this.deps.now();
         }
-        if (JSON.stringify(progress) !== JSON.stringify(this.snapshot.progress)) this.commit(progress);
-        else this.changed();
+        if (!this.snapshot) return;
+        if (progress.firstMeetingEnteredAt !== this.snapshot.progress.firstMeetingEnteredAt
+            || progress.firstTranscriptReceivedAt !== this.snapshot.progress.firstTranscriptReceivedAt) {
+            this.commit({ ...this.snapshot.progress, ...progress });
+        } else this.changed();
     }
 
     async refreshChecks(selection?: OnboardingDeviceSelection): Promise<OnboardingSnapshot> {
@@ -236,8 +254,8 @@ export class OnboardingService {
             assertAction(action);
             if (action.type === 'initialize') return this.initialize(action);
             this.getSnapshot();
-            if ((action.type === 'navigate' && action.step === 'ready') || action.type === 'defer'
-                || action.type === 'acknowledge-system-audio-limitation') await this.refreshChecks();
+            // Navigation and dismissal use the latest snapshot without waiting for device probes.
+            if (action.type === 'acknowledge-system-audio-limitation') await this.refreshChecks();
             const next = this.getSnapshot().progress;
             switch (action.type) {
                 case 'navigate': next.lastStep = action.step; break;

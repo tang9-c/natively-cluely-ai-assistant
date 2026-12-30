@@ -74,3 +74,65 @@ for (const action of ['begin', 'defer']) test('failed progress write returns to 
   assert.deepEqual(values.slice(3, 5), [false, false]);
   assert.match(values[2], /未能读取或保存/);
 });
+
+test('deferral closes immediately, even with a pending IPC, and reports late failure', async () => {
+  const { values, api, hook } = await initializeHook(freshState(false));
+  let resolveWrite;
+  api.updateOnboardingProgress = () => new Promise(resolve => { resolveWrite = resolve; });
+  const leaving = hook.defer();
+  assert.deepEqual(values.slice(3, 5), [false, false]);
+  assert.equal(values[5], false, 'background save must not disable controls');
+  assert.equal(await leaving, true);
+  resolveWrite({ success: false, errorCode: 'storage_failed' });
+  await new Promise(setImmediate);
+  assert.match(values[2], /未能读取或保存/);
+});
+
+test('summary calls the meeting entry once even with missing services, denied scope or an active download', async () => {
+  const flow = fs.readFileSync(path.resolve(import.meta.dirname, '../../../src/components/onboarding/OnboardingFlow.tsx'), 'utf8');
+  const code = ts.transpileModule(flow, { compilerOptions: { module: ts.ModuleKind.CommonJS,
+    target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  const component = { exports: {} };
+  const react = { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {} };
+  const deps = {
+    react, 'react/jsx-runtime': require('react/jsx-runtime'),
+    '../../../shared/onboarding': loadDependency('../../shared/onboarding'),
+    '../../utils/settingsDisplay': { getMeetingRetentionLabel: () => '' },
+    './PreparationOverview': { onboardingLabels: {} },
+  };
+  new Function('require', 'module', 'exports', code)(name => deps[name] ?? {}, component, component.exports);
+  function primary(node) {
+    if (Array.isArray(node)) return node.map(primary).find(Boolean);
+    if (node?.props) return node.props['data-testid'] === 'onboarding-primary' ? node.props : primary(node.props.children);
+  }
+  for (const scenario of ['missing', 'scope_denied', 'download', 'permission_denied']) {
+    const snapshot = freshState(scenario !== 'missing', { lastStep: 'ready' });
+    snapshot.devices = {};
+    if (scenario === 'scope_denied') snapshot.checks.ai.errorCode = scenario;
+    if (scenario === 'permission_denied') snapshot.checks.microphone = { status: 'failed', errorCode: scenario };
+    if (scenario === 'download') {
+      snapshot.checks.stt.modelId = 'local';
+      snapshot.downloads = [{ modelId: 'local', status: 'running' }];
+    }
+    let starts = 0;
+    const button = primary(component.exports.default({ snapshot, pending: scenario === 'download',
+      onNavigate: () => assert.fail('unexpected redirect: ' + scenario),
+      onStartMeeting: async () => { starts++; return { success: true }; } }));
+    assert.equal(button.disabled, false);
+    button.onClick(); button.onClick();
+    assert.equal(starts, 1, scenario);
+  }
+});
+
+for (const step of ['welcome', 'ready']) test('late navigation cannot reopen a dismissed ' + step, async () => {
+  const { values, api, hook } = await initializeHook(freshState(false));
+  let finish;
+  api.updateOnboardingProgress = input => input.type === 'defer'
+    ? Promise.resolve({ success: true, snapshot: freshState(false) })
+    : new Promise(resolve => { finish = resolve; });
+  const navigation = step === 'welcome' ? hook.begin() : hook.navigate('ready');
+  await hook.defer();
+  finish({ success: true, snapshot: freshState(false) });
+  await navigation;
+  assert.deepEqual(values.slice(3, 5), [false, false]);
+});

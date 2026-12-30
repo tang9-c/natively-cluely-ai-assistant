@@ -92,14 +92,13 @@ test.describe('真实会议入口与首次提示', () => {
 
 test.describe('下载中跨页', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'download-running' });
-  test('[speech] 下载中 P3→P4→P5 不误放行，返回 P3 进度仍在', async ({ page }) => {
+  test('[speech] 下载中仍能开始会议，返回语音识别后进度仍在', async ({ page }) => {
     await enterOnboardingStep(page, '语音识别');
     await expect(page.getByRole('progressbar', { name: '模型下载进度' })).toHaveAttribute('value', '42');
     await page.getByRole('button', { name: '先配置 AI', exact: true }).click();
     await expect(page.getByRole('heading', { name: '连接 AI，让它帮助你理解会议' })).toBeVisible();
     await page.getByRole('navigation').getByRole('button', { name: /开始会议/ }).click();
-    await expect(page.getByRole('button', { name: '开始会议', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('button', { name: '继续设置', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '开始会议', exact: true })).toBeEnabled();
     await page.getByRole('navigation').getByRole('button', { name: /语音识别/ }).click();
     await expect(page.getByRole('progressbar', { name: '模型下载进度' })).toHaveAttribute('value', '42');
   });
@@ -116,3 +115,18 @@ test.describe('P5 保存失败', () => {
     expect(state.snapshot.progress.deferredAt).toBeUndefined();
   });
 });
+
+for (const scenario of ['missing-services', 'scope-denied', 'download-running'] as const) {
+  test.describe('辅助设置 ' + scenario, () => {
+    test.use({ onboardingMode: 'fresh', onboardingScenario: scenario });
+    test('[meeting] 检查未通过也可启动会议，不伪造配置完成记录', async ({ page }) => {
+      await enterOnboardingStep(page, '开始会议');
+      await page.getByRole('button', { name: '开始会议', exact: true }).click();
+      await expect.poll(() => page.evaluate(() => window.electronAPI.getMeetingActive())).toBe(true);
+      const state = await page.evaluate(() => window.electronAPI.getOnboardingState());
+      if (!state.success) throw new Error(state.errorCode);
+      expect(state.snapshot.progress.configurationCompletedAt).toBeUndefined();
+      await page.evaluate(() => window.electronAPI.endMeeting());
+    });
+  });
+}

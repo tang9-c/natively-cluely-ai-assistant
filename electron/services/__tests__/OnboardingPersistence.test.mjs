@@ -112,6 +112,7 @@ test('ready/defer only mark completed after current preparation passes and keep 
     h.state.checks[target].status = 'previously_verified';
   }
   h.service = new OnboardingService(h.deps); h.service.initialize(legacy);
+  await h.service.refreshChecks();
   await h.service.applyAction({ type: 'defer' });
   const completed = h.state.stored.configurationCompletedAt; assert.equal(typeof completed, 'number');
   await h.service.applyAction({ type: 'navigate', step: 'ready' });
@@ -165,4 +166,50 @@ test('failed validation save cannot leave an old success trusted in memory', asy
   assert.equal(h.service.getSnapshot().checks.ai.errorCode, 'storage_failed');
   h.state.fail = false; h.service.recordValidation({ ...receipt, checkedAt: 2 });
   assert.equal(h.service.getSnapshot().checks.ai.status, 'verified');
+});
+
+test('meeting before initialization retains live phase and original first-event times across restart', () => {
+  const { service, deps } = harness();
+  service.beginMeeting(1);
+  const real = { generation: 1, synthetic: false };
+  service.recordMeetingEvent({ ...real, kind: 'entered' });
+  service.recordMeetingEvent({ ...real, kind: 'audio-started' });
+  service.recordMeetingEvent({ ...real, kind: 'transcript', hasNonEmptyText: true });
+  const snapshot = service.initialize(legacy);
+  assert.equal(snapshot.meeting.phase, 'audio_started');
+  assert.equal(snapshot.meeting.isActive, true);
+  assert.equal(snapshot.meeting.hasTranscript, true);
+  assert.equal(snapshot.progress.firstMeetingEnteredAt, 100);
+  assert.equal(snapshot.progress.firstTranscriptReceivedAt, 101);
+  const restarted = new OnboardingService(deps).initialize(legacy);
+  assert.equal(restarted.progress.firstMeetingEnteredAt, 100);
+  assert.equal(restarted.meeting.isActive, false);
+});
+test('early lifecycle keeps prior milestones, ignores stale events and does not count synthetic meetings', () => {
+  const { service, state, deps } = harness();
+  service.initialize(legacy);
+  state.stored.firstMeetingEnteredAt = 12;
+  const next = new OnboardingService(deps);
+  next.beginMeeting(2);
+  next.recordMeetingEvent({ generation: 2, synthetic: false, kind: 'entered' });
+  next.recordMeetingEvent({ generation: 2, synthetic: false, kind: 'ended' });
+  next.beginMeeting(3);
+  next.recordMeetingEvent({ generation: 3, synthetic: true, kind: 'entered' });
+  next.recordMeetingEvent({ generation: 3, synthetic: true, kind: 'transcript', hasNonEmptyText: true });
+  next.recordMeetingEvent({ generation: 2, synthetic: false, kind: 'ended' });
+  const snapshot = next.initialize(legacy);
+  assert.equal(snapshot.meeting.generation, 3);
+  assert.equal(snapshot.meeting.isActive, true);
+  assert.equal(snapshot.progress.firstMeetingEnteredAt, 12);
+  assert.equal(snapshot.progress.firstTranscriptReceivedAt, undefined);
+});
+test('summary and deferral do not depend on a new device probe', async () => {
+  const { service } = harness();
+  service.initialize(legacy);
+  service.setCheckReader(async () => assert.fail('unexpected probe'));
+  const ready = await service.applyAction({ type: 'navigate', step: 'ready' });
+  assert.equal(ready.progress.lastStep, 'ready');
+  const deferred = await service.applyAction({ type: 'defer' });
+  assert.equal(deferred.progress.deferredAt, 100);
+  assert.equal(deferred.progress.configurationCompletedAt, undefined);
 });

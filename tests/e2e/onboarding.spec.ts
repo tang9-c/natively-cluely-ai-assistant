@@ -24,6 +24,12 @@ test.describe('首次安装引导 IPC', () => {
     expect(await electronApp.evaluate(() => (globalThis as any).__onboardingE2ECounters.validations)).toBe(0);
     expect(await electronApp.evaluate(() => (globalThis as any).__onboardingE2ECounters.audioStarts)).toBe(0);
   });
+  test('[navigation] 欢迎页可直接返回首页，再主动打开向导', async ({ page }) => {
+    await page.getByRole('button', { name: '同意并稍后设置', exact: true }).click();
+    await expect(page.locator('#launcher-container')).toBeVisible();
+    await page.getByRole('button', { name: '继续设置', exact: true }).click();
+    await expect(page.getByTestId('onboarding-flow')).toBeVisible();
+  });
   test('[contract] 稍后继续后可直接启动会议，合成会议不创建完成记录', async ({ page }) => {
     await enterOnboardingStep(page, '设置概览');
     await page.getByRole('button', { name: '稍后继续', exact: true }).click();

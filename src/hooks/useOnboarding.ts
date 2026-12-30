@@ -36,6 +36,7 @@ export function useOnboarding(enabled: boolean) {
   const pendingLeave = useRef<(() => Promise<boolean>) | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const initialized = useRef(false);
+  const dismissal = useRef(0);
   const incomingOpen = useRef<{ step?: OnboardingStep } | null>(null);
   const openHandler = useRef<(input: { step?: OnboardingStep }) => void>(() => {});
   const accept = useCallback((incoming: OnboardingSnapshot) => {
@@ -54,10 +55,10 @@ export function useOnboarding(enabled: boolean) {
     return false;
   }, [accept]);
   const action = useCallback(async (input: OnboardingProgressAction): Promise<boolean> => {
-    setPending(true);
+    if (input.type !== 'defer') setPending(true);
     try { return applyResult(await window.electronAPI.updateOnboardingProgress(input)); }
     catch { setError(messages.storage_failed); return false; }
-    finally { setPending(false); }
+    finally { if (input.type !== 'defer') setPending(false); }
   }, [applyResult]);
   const refresh = useCallback(async (): Promise<OnboardingStateResult> => {
     try { const result = await window.electronAPI.getOnboardingState(savedSelection()); applyResult(result); return result; }
@@ -68,7 +69,8 @@ export function useOnboarding(enabled: boolean) {
     return operation();
   }, []);
   const navigate = useCallback((step: OnboardingStep) => leave(async () => {
-    if (!await action({ type: 'navigate', step })) return false;
+    const generation = dismissal.current;
+    if (!await action({ type: 'navigate', step }) || generation !== dismissal.current) return false;
     setShowWelcome(false); setIsOpen(true); return true;
   }), [action, leave]);
   const open = useCallback((input: { step?: OnboardingStep } = {}) => {
@@ -120,15 +122,20 @@ export function useOnboarding(enabled: boolean) {
     openSettings: (openSettings: () => void) => leave(async () => { openSettings(); return true; }),
     retry: () => setRetryVersion(value => value + 1),
     begin: async () => {
-      if (await action({ type: 'navigate', step: 'overview' })) {
+      const generation = dismissal.current;
+      const saved = await action({ type: 'navigate', step: 'overview' });
+      if (generation !== dismissal.current) return;
+      if (saved) {
         localStorage.setItem('natively_seen_startup_v1', 'true'); setShowWelcome(false); setIsOpen(true);
       } else {
         setShowWelcome(false); setIsOpen(false);
       }
     },
     defer: () => leave(async () => {
-      await action({ type: 'defer' }); // Progress is optional. Keep any save error visible on the launcher.
-      setIsOpen(false); setShowWelcome(false); return true;
+      dismissal.current++;
+      setIsOpen(false); setShowWelcome(false);
+      void action({ type: 'defer' });
+      return true;
     }),
     registerFormGuard: (form: OnboardingFormGuard) => { guard.current = form; return () => { if (guard.current === form) guard.current = undefined; }; },
     resolveLeave: async (choice: 'save' | 'discard' | 'stay') => {
