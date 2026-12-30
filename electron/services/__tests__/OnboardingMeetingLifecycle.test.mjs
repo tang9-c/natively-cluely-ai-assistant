@@ -43,17 +43,20 @@ test('persistence failure preserves actual active meeting state and does not pre
   assert.equal(h.s.getSnapshot().meeting.isActive, true);
   h.s.recordMeetingEvent({ kind: 'ended', generation: 1, synthetic: false }); assert.equal(h.s.getSnapshot().meeting.isActive, false);
 });
-test('main startup reserves the original single-flight lock before async readiness; direct calls cannot bypass fresh gate', async () => {
-  const App = mainMethods(['startMeeting'], { OnboardingError, deriveFirstRunStartDecision });
-  const app = new App(); const { s } = service(); app.onboardingService = s; app._onboardingMeetingGeneration = 0;
-  let resolve, refreshes = 0, starts = 0, opened = 0;
-  const initial = s.refreshChecks.bind(s); s.refreshChecks = () => { refreshes++; return new Promise(r => resolve = () => initial().then(r)); };
-  app.stopAudioTest = async () => {}; app.startMeetingInternal = async () => starts++;
-  app.openOnboarding = () => opened++;
-  const a = app.startMeeting({ audio: {} }); const b = app.startMeeting({ audio: {} });
-  await new Promise(setImmediate); assert.equal(refreshes, 1); resolve();
-  const results = await Promise.allSettled([a, b]); assert.ok(results.every(r => r.status === 'rejected' && r.reason.recoveryStep === 'speech'));
-  assert.equal(starts, 0); assert.equal(opened, 1); assert.equal(app._meetingStartInFlight, null);
+test('concurrent meeting starts share one runtime start without waiting for wizard checks', async () => {
+  const App = mainMethods(['startMeeting'], { OnboardingError });
+  const app = new App();
+  const { s } = service();
+  app.onboardingService = s;
+  app._onboardingMeetingGeneration = 0;
+  let starts = 0;
+  s.refreshChecks = async () => assert.fail('meeting startup must not depend on wizard checks');
+  app.stopAudioTest = async () => {};
+  app.startMeetingInternal = async () => { starts++; app.isMeetingActive = true; };
+  app.openOnboarding = () => assert.fail('unexpected wizard');
+  await Promise.all([app.startMeeting(), app.startMeeting()]);
+  assert.equal(starts, 1);
+  assert.equal(app._meetingStartInFlight, null);
 });
 
 test('Launcher navigation waits for subscriptions, keeps the last request and survives renderer reload', () => {
@@ -87,4 +90,76 @@ test('current saved configuration clears an obsolete passive credential error be
   service.recordValidation({ target: 'ai', provider: 'doubao', modelId: 'selected', configRevision: 0,
     configIdentity: 'ai-true', checkedAt: 1, depth: 'model_response', result: 'passed' });
   assert.equal(service.getSnapshot().checks.ai.status, 'verified'); assert.equal(service.getSnapshot().checks.ai.errorCode, undefined);
+});
+
+test('fresh user can start from saved settings after deferring a failed wizard probe', async () => {
+  const App = mainMethods(['startMeeting'], { OnboardingError, deriveFirstRunStartDecision });
+  const app = new App();
+  const { s } = service();
+  await s.applyAction({ type: 'defer' });
+  s.setCheckReader(async () => ({
+    microphone: { status: 'verified' }, inputDevice: { status: 'verified' }, systemAudio: { status: 'pending_runtime' },
+    stt: { provider: 'qcloud-stt', configured: true, status: 'missing', configIdentity: 'speech' },
+    ai: { provider: 'natively', configured: true, status: 'missing', configIdentity: 'chat' },
+  }));
+  await s.refreshChecks();
+  s.setValidationStatus('ai', 0, 'chat', 'failed', 'model_unavailable');
+  app.onboardingService = s;
+  app._onboardingMeetingGeneration = 0;
+  app.stopAudioTest = async () => {};
+  app.openOnboarding = () => assert.fail('saved services should not reopen the wizard');
+  app.startMeetingInternal = async () => { app.isMeetingActive = true; };
+  await app.startMeeting();
+  assert.equal(app.isMeetingActive, true);
+  const snapshot = s.getSnapshot();
+  assert.equal(snapshot.checks.ai.errorCode, 'model_unavailable');
+  assert.deepEqual(snapshot.progress.validationReceipts, {});
+  assert.equal(snapshot.progress.configurationCompletedAt, undefined);
+});
+
+test('authentication warning persists across restart without blocking a configured service', async () => {
+  const { OnboardingValidation } = require('../../../dist-electron/electron/services/onboarding/OnboardingValidation.js');
+  let stored;
+  async function boot() {
+    const service = new OnboardingService({
+      load: () => stored, save: value => stored = value, now: () => 10, platform: () => 'test',
+      readLegacyEvidence: () => ({ hasNonDemoMeeting: false, hasSavedServiceConfiguration: false }),
+      readChecks: async () => ({
+        microphone: { status: 'verified' }, inputDevice: { status: 'verified' }, systemAudio: { status: 'pending_runtime' },
+        stt: { configured: true, status: 'missing', provider: 'qcloud-stt', configIdentity: 'speech' },
+        ai: { configured: true, status: 'missing', provider: 'natively', configIdentity: 'model' },
+      }),
+    });
+    service.initialize({ legacySeenStartup: false, legacyPermissionsShown: false });
+    await service.refreshChecks();
+    return service;
+  }
+  const service = await boot();
+  const validator = new OnboardingValidation({ service, isBusy: () => false, execute: async () => { throw { response: { status: 401 } }; } });
+  assert.equal((await validator.validate('ai', 0)).errorCode, 'authentication_failed');
+  const restarted = await boot();
+  for (const snapshot of [service.getSnapshot(), restarted.getSnapshot()]) {
+    assert.equal(snapshot.checks.ai.errorCode, 'authentication_failed');
+    assert.equal(snapshot.checks.ai.status, 'failed');
+    assert.equal(deriveFirstRunStartDecision(snapshot).allowed, true);
+  }
+  restarted.invalidate('ai');
+  assert.equal(restarted.getSnapshot().checks.ai.errorCode, undefined);
+});
+
+test('wizard tracking errors cannot block capture or mask a runtime failure, and retry works', async () => {
+  const App = mainMethods(['startMeeting', 'recordOnboardingMeetingEvent'], { OnboardingError });
+  const app = new App();
+  app._onboardingMeetingGeneration = 0;
+  app.stopAudioTest = async () => {};
+  app.onboardingService = {
+    beginMeeting() { throw new Error('progress unavailable'); },
+    recordMeetingEvent() { throw new Error('progress unavailable'); },
+  };
+  const failure = new Error('audio device unavailable');
+  app.startMeetingInternal = async () => { throw failure; };
+  await assert.rejects(app.startMeeting(), error => error === failure);
+  app.startMeetingInternal = async () => { app.isMeetingActive = true; };
+  await app.startMeeting();
+  assert.equal(app.isMeetingActive, true);
 });

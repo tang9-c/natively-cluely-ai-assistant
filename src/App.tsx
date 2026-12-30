@@ -376,14 +376,6 @@ const App: React.FC = () => {
     });
   };
 
-  // Origin is resolved before the welcome page or legacy launcher can mount.
-  if ((isLauncherWindow || isDefault) && onboarding.status === 'loading') return AppFallback;
-  if ((isLauncherWindow || isDefault) && onboarding.status === 'error' && !onboarding.snapshot) return (
-    <div className="flex h-full items-center justify-center bg-bg-primary p-8 text-text-primary no-drag"><div className="space-y-4" role="alert">
-      <p>{onboarding.error}</p><button className="rounded-lg border border-border-muted px-4 py-2" onClick={onboarding.retry}>重试</button>
-    </div></div>
-  );
-
   // Render Logic
   if (isSettingsWindow) {
     return (
@@ -464,7 +456,7 @@ const App: React.FC = () => {
             initial={{ opacity: 1 }}
             exit={{ opacity: 0, scale: 1.1, pointerEvents: "none", transition: { duration: reduceMotion ? 0 : 0.6, ease: "easeInOut" } }}
           >
-            <StartupSequence pending={onboarding.pending} error={onboarding.error} onComplete={() => { void onboarding.begin(); }} />
+            <StartupSequence onDefer={() => { void onboarding.defer(); }} pending={onboarding.pending} error={onboarding.error} onComplete={() => { void onboarding.begin(); }} />
           </motion.div>
         ) : (
           <motion.div
@@ -493,14 +485,15 @@ const App: React.FC = () => {
                     ollamaPullMessage={ollamaPullMessage}
                   />
                 </div>
-                {onboarding.isOpen && !isSettingsOpen && onboarding.snapshot && <OnboardingFlow snapshot={onboarding.snapshot} pending={onboarding.pending} error={onboarding.error}
+                {onboarding.isOpen && !isSettingsOpen && onboarding.snapshot && <OnboardingFlow snapshot={onboarding.snapshot} pending={onboarding.pending} saving={onboarding.saving} error={onboarding.error}
                   refresh={onboarding.refresh} registerFormGuard={onboarding.registerFormGuard} onStartMeeting={handleStartMeeting}
                   confirmLeave={onboarding.confirmLeave} onResolveLeave={onboarding.resolveLeave} onNavigate={onboarding.navigate} onDefer={onboarding.defer}
                   onOpenSettings={tab => { void onboarding.openSettings(() => openSettingsExclusive(tab)); }} />}
                 <SettingsOverlay
                   isOpen={isSettingsOpen}
                   onClose={() => {
-                    void onboarding.refresh().then(() => setIsSettingsOpen(false));
+                    setIsSettingsOpen(false);
+                    void onboarding.refresh();
                   }}
                   initialTab={settingsInitialTab}
                 />

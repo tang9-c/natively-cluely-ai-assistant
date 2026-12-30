@@ -23,6 +23,7 @@ export interface ValidationReceipt {
     checkedAt: number;
     depth: 'model_load' | 'credential_access' | 'model_response';
     result: 'passed' | 'failed';
+    errorCode?: 'authentication_failed';
 }
 export interface OnboardingProgress {
     version: 1;
@@ -100,14 +101,20 @@ export interface AudioTestState {
 export interface StartDecision { allowed: boolean; recoveryStep?: OnboardingStep }
 
 export function requiresFirstRunGate(progress: OnboardingProgress): boolean {
-    return progress.origin === 'fresh' && progress.configurationCompletedAt === undefined;
+    return progress.origin === 'fresh' && progress.configurationCompletedAt === undefined && progress.firstMeetingEnteredAt === undefined;
 }
 export function isReceiptCurrent(receipt: ValidationReceipt, revision: number, identity: string): boolean {
     return receipt.result === 'passed' && (receipt.target !== 'ai' || receipt.depth === 'model_response')
         && receipt.configRevision === revision
         && identity.length > 0 && receipt.configIdentity === identity;
 }
-export function derivePreparationDecision(snapshot: OnboardingSnapshot): StartDecision {
+// Saved settings can start a meeting without creating a wizard validation receipt.
+export function canUseSavedService(check: OnboardingCheck): boolean {
+    if (!check.configured || check.status === 'checking' || check.messageKey === 'onboarding.language_unsupported') return false;
+    return !check.errorCode || ['unsupported_check', 'model_unavailable', 'network_error', 'timeout', 'authentication_failed'].includes(check.errorCode);
+}
+
+export function derivePreparationDecision(snapshot: OnboardingSnapshot, purpose: 'validation' | 'meeting' = 'validation'): StartDecision {
     const { checks, progress } = snapshot;
     const verified = (check: OnboardingCheck) => check.status === 'verified' || check.status === 'previously_verified';
     const permission = (check: OnboardingCheck) => verified(check) || check.status === 'pending_runtime';
@@ -118,11 +125,14 @@ export function derivePreparationDecision(snapshot: OnboardingSnapshot): StartDe
     }
     for (const target of ['stt', 'ai'] as const) {
         const check = checks[target];
+        if (target === 'stt' && snapshot.downloads.some(download => download.modelId === check.modelId && download.status === 'running')) {
+            return { allowed: false, recoveryStep: 'speech' };
+        }
+        if (purpose === 'meeting' && canUseSavedService(check)) continue;
         const receipt = progress.validationReceipts[target];
         if (!verified(check) || check.errorCode || !receipt || receipt.target !== target
             || !isReceiptCurrent(receipt, progress.configRevision[target], check.configIdentity ?? '')
-            || (target === 'stt' && check.provider?.startsWith('local-') && receipt.depth !== 'model_load')
-            || (target === 'stt' && snapshot.downloads.some(download => download.modelId === check.modelId && download.status === 'running'))) {
+            || (target === 'stt' && check.provider?.startsWith('local-') && receipt.depth !== 'model_load')) {
             return { allowed: false, recoveryStep: target === 'stt' ? 'speech' : 'ai' };
         }
     }
@@ -130,7 +140,7 @@ export function derivePreparationDecision(snapshot: OnboardingSnapshot): StartDe
 }
 export function deriveFirstRunStartDecision(snapshot: OnboardingSnapshot): StartDecision {
     if (snapshot.meeting.isActive || snapshot.meeting.isStarting || !requiresFirstRunGate(snapshot.progress)) return { allowed: true };
-    return derivePreparationDecision(snapshot);
+    return derivePreparationDecision(snapshot, 'meeting');
 }
 
 export type OnboardingMeetingEvent = { generation: number; synthetic: boolean } & (

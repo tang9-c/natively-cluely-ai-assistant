@@ -32,9 +32,10 @@ for (const [name, mutate, step] of [
   assert.deepEqual(policy.derivePreparationDecision(s), { allowed: false, recoveryStep: step });
   assert.deepEqual(policy.deriveFirstRunStartDecision(s), { allowed: false, recoveryStep: step });
 });
-test('only fresh incomplete users require first-run gating', () => {
-  const s = snapshot(); assert.equal(policy.requiresFirstRunGate(s.progress), true);
-  for (const change of [{ origin: 'existing' }, { configurationCompletedAt: 1 }]) {
+test('only fresh incomplete users without a real meeting need automatic guidance', () => {
+  assert.equal(policy.requiresFirstRunGate(snapshot().progress), true);
+  for (const change of [{ origin: 'existing' }, { configurationCompletedAt: 1 }, { firstMeetingEnteredAt: 1 }]) {
+    const s = snapshot();
     Object.assign(s.progress, change); s.checks.ai.status = 'failed';
     assert.equal(policy.requiresFirstRunGate(s.progress), false);
     assert.equal(policy.deriveFirstRunStartDecision(s).allowed, true);
@@ -67,4 +68,24 @@ test('receipt validity requires passed result, exact revision and nonempty ident
 test('AI requires an actual selected-model response, not credential-only access', () => {
   const s = snapshot(); s.progress.validationReceipts.ai.depth = 'credential_access';
   assert.deepEqual(policy.derivePreparationDecision(s), { allowed: false, recoveryStep: 'ai' });
+});
+
+test('saved services allow meeting startup without claiming wizard verification', () => {
+  const s = snapshot();
+  s.progress.validationReceipts = {};
+  s.checks.stt = { provider: 'local-sensevoice', configured: true, modelId: 'local', status: 'missing' };
+  s.checks.ai = { provider: 'codex', configured: true, status: 'unsupported', errorCode: 'unsupported_check' };
+  assert.equal(policy.derivePreparationDecision(s).allowed, false);
+  assert.equal(policy.deriveFirstRunStartDecision(s).allowed, true);
+  s.downloads.push({ modelId: 'local', status: 'running' });
+  assert.equal(policy.deriveFirstRunStartDecision(s).recoveryStep, 'speech');
+  s.downloads = [];
+  for (const [target, error, step] of [['stt', 'model_missing', 'speech'],
+    ['ai', 'scope_denied', 'ai'], ['ai', 'credentials_missing', 'ai']]) {
+    const blocked = structuredClone(s);
+    blocked.checks[target].errorCode = error;
+    assert.equal(policy.deriveFirstRunStartDecision(blocked).recoveryStep, step);
+  }
+  s.checks.microphone.status = 'failed';
+  assert.equal(policy.deriveFirstRunStartDecision(s).recoveryStep, 'permissions');
 });

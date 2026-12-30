@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { deriveFirstRunStartDecision } from '../../shared/onboarding';
 import type { OnboardingProgressAction, OnboardingSnapshot, OnboardingStep, OnboardingStateResult } from '../../shared/onboarding';
-export interface OnboardingFormGuard { isDirty(): boolean; save(): Promise<boolean>; discard(): void }
+export interface OnboardingFormGuard { isDirty(): boolean; save(signal?: AbortSignal): Promise<boolean>; discard(): void }
 export async function resolveOnboardingLeave(choice: 'save' | 'discard' | 'stay', guard?: OnboardingFormGuard): Promise<boolean> {
   if (choice === 'stay') return false;
   if (!guard || !guard.isDirty()) return true;
   if (choice === 'discard') { guard.discard(); return true; }
-  try { return await guard.save(); } catch { return false; }
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const timeout = new Promise<boolean>(resolve => {
+      timer = setTimeout(() => { controller.abort(); resolve(false); }, 8000);
+    });
+    return await Promise.race([guard.save(controller.signal), timeout]);
+  } catch { return false; }
+  finally { clearTimeout(timer); }
 }
 export function acceptOnboardingSnapshot(current: OnboardingSnapshot | null, incoming: OnboardingSnapshot): OnboardingSnapshot {
   return !current || incoming.stateRevision > current.stateRevision ? incoming : current;
@@ -34,6 +43,11 @@ export function useOnboarding(enabled: boolean) {
   const resolvingLeave = useRef(false);
   const pendingLeave = useRef<(() => Promise<boolean>) | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [readError, setReadError] = useState<string | null>(null);
+  const failedWrite = useRef<OnboardingProgressAction | null>(null);
+  const navigationId = useRef(0);
+  const deferId = useRef(0);
   const initialized = useRef(false);
   const incomingOpen = useRef<{ step?: OnboardingStep } | null>(null);
   const openHandler = useRef<(input: { step?: OnboardingStep }) => void>(() => {});
@@ -43,21 +57,43 @@ export function useOnboarding(enabled: boolean) {
     if (next !== snapshotRef.current) {
       snapshotRef.current = next; setSnapshot(next);
       if (next.meeting.phase === 'failed' && (previous?.meeting.phase !== 'failed' || previous.meeting.generation !== next.meeting.generation)) { setIsOpen(false); setShowWelcome(false); }
-      if (diagnosticMessage(next)) setError(diagnosticMessage(next));
+      setReadError(diagnosticMessage(next));
     }
   }, []);
   const applyResult = useCallback((result: OnboardingStateResult): boolean => {
-    if (result.success) { accept(result.snapshot); setError(diagnosticMessage(result.snapshot)); return true; }
-    setError(messages[result.errorCode] ?? '未能更新设置状态，请重试。');
+    if (result.success) {
+      if (result.snapshot.stateRevision === snapshotRef.current?.stateRevision) setReadError(diagnosticMessage(result.snapshot));
+      else accept(result.snapshot);
+      return true;
+    }
+    setReadError(messages[result.errorCode] ?? '未能更新设置状态，请重试。');
     if (result.errorCode === 'schema_unsupported') setStatus('unsupported');
     return false;
   }, [accept]);
   const action = useCallback(async (input: OnboardingProgressAction): Promise<boolean> => {
-    setPending(true);
-    try { return applyResult(await window.electronAPI.updateOnboardingProgress(input)); }
-    catch { setError(messages.storage_failed); return false; }
-    finally { setPending(false); }
-  }, [applyResult]);
+    const request = input.type === 'defer' ? deferId : navigationId;
+    const id = ++request.current;
+    if (input.type !== 'defer') setPending(true);
+    let result: OnboardingStateResult;
+    try { result = await window.electronAPI.updateOnboardingProgress(input); }
+    catch { result = { success: false, errorCode: 'storage_failed', messageKey: 'onboarding.storage_failed' }; }
+    if (id !== request.current) return false;
+    if (input.type !== 'defer') setPending(false);
+    if (!result.success) {
+      if (input.type === 'defer' || failedWrite.current?.type !== 'defer') {
+        failedWrite.current = input;
+        setError(messages[result.errorCode] ?? '未能更新设置状态，请重试。');
+      }
+      if (result.errorCode === 'schema_unsupported') setStatus('unsupported');
+      return false;
+    }
+    if (!failedWrite.current || failedWrite.current.type === input.type) {
+      failedWrite.current = null;
+      setError(null);
+    }
+    accept(result.snapshot);
+    return true;
+  }, [accept]);
   const refresh = useCallback(async (): Promise<OnboardingStateResult> => {
     try { const result = await window.electronAPI.getOnboardingState(savedSelection()); applyResult(result); return result; }
     catch { const result = { success: false as const, errorCode: 'storage_failed' as const, messageKey: 'onboarding.storage_failed' }; applyResult(result); return result; }
@@ -81,7 +117,7 @@ export function useOnboarding(enabled: boolean) {
     initialized.current = false;
     setStatus('loading');
     const api = window.electronAPI;
-    if (!api?.getOnboardingState) { setStatus('error'); setError('无法读取设置状态，请重新打开应用。'); return; }
+    if (!api?.getOnboardingState) { setStatus('error'); setReadError('无法读取设置状态，请重新打开应用。'); return; }
     // Subscribe first: initialization and snapshot refresh both broadcast state.
     const unsubscribe = api.onOnboardingStateChanged(accept);
     const unsubscribeOpen = api.onOpenOnboarding(input => openHandler.current(input));
@@ -102,42 +138,64 @@ export function useOnboarding(enabled: boolean) {
         if (incomingOpen.current) {
           const input = incomingOpen.current; incomingOpen.current = null; openHandler.current(input);
         } else {
-          const fresh = state.progress.origin === 'fresh' && state.progress.configurationCompletedAt === undefined && state.progress.deferredAt === undefined;
+          const fresh = state.progress.origin === 'fresh' && state.progress.configurationCompletedAt === undefined && state.progress.deferredAt === undefined
+            && !deriveFirstRunStartDecision(state).allowed;
           setIsOpen(fresh);
           setShowWelcome(fresh && state.progress.lastStep === 'overview' && localStorage.getItem('natively_seen_startup_v1') !== 'true');
         }
-      } catch { if (!cancelled) { setError(messages.storage_failed); setStatus('error'); } }
+      } catch { if (!cancelled) { setReadError(messages.storage_failed); setStatus('error'); } }
     };
     void initialize();
-    const refresh = () => { void api.getOnboardingState(savedSelection()).then(result => { if (!cancelled) applyResult(result); }).catch(() => { if (!cancelled) setError(messages.storage_failed); }); };
+    const refresh = () => { void api.getOnboardingState(savedSelection()).then(result => { if (!cancelled) applyResult(result); }).catch(() => { if (!cancelled) setReadError(messages.storage_failed); }); };
     window.addEventListener('focus', refresh);
     return () => { cancelled = true; unsubscribe(); unsubscribeOpen(); window.removeEventListener('focus', refresh); };
   }, [enabled, retryVersion, accept, applyResult]);
   return {
-    snapshot, status, error, isOpen, showWelcome, pending, confirmLeave, action, navigate, open, refresh,
+    snapshot, status, error: error ?? readError, isOpen, showWelcome, pending, saving, confirmLeave, action, navigate, open, refresh,
     openSettings: (openSettings: () => void) => leave(async () => { openSettings(); return true; }),
-    retry: () => setRetryVersion(value => value + 1),
+    retry: () => {
+      const failed = failedWrite.current;
+      if (failed?.type === 'defer') void action(failed);
+      else if (failed?.type === 'navigate') void navigate(failed.step);
+      else setRetryVersion(value => value + 1);
+    },
     begin: async () => {
-      if (await action({ type: 'navigate', step: 'overview' })) {
+      const write = action({ type: 'navigate', step: 'overview' });
+      const generation = navigationId.current;
+      const saved = await write;
+      if (generation !== navigationId.current) return;
+      if (saved) {
         localStorage.setItem('natively_seen_startup_v1', 'true'); setShowWelcome(false); setIsOpen(true);
+      } else {
+        setShowWelcome(false); setIsOpen(false);
       }
     },
-    defer: () => leave(async () => {
-      if (!await action({ type: 'defer' })) return false;
-      setIsOpen(false); setShowWelcome(false); return true;
-    }),
+    defer: () => {
+      navigationId.current++;
+      setPending(false);
+      return leave(async () => {
+        setIsOpen(false); setShowWelcome(false);
+        if (failedWrite.current?.type !== 'defer') {
+          failedWrite.current = null;
+          setError(null);
+        }
+        void action({ type: 'defer' });
+        return true;
+      });
+    },
     registerFormGuard: (form: OnboardingFormGuard) => { guard.current = form; return () => { if (guard.current === form) guard.current = undefined; }; },
     resolveLeave: async (choice: 'save' | 'discard' | 'stay') => {
       if (resolvingLeave.current) return;
-      resolvingLeave.current = true; setPending(true);
+      resolvingLeave.current = true; setSaving(true);
       try {
         if (!await resolveOnboardingLeave(choice, guard.current)) {
-          if (choice === 'save') setError('未能保存，请重试。');
+          if (choice === 'save') setError('未能确认保存结果。请重试，或放弃未保存的修改后离开。');
           if (choice === 'stay') { pendingLeave.current = null; setConfirmLeave(false); }
           return;
         }
-        const operation = pendingLeave.current; pendingLeave.current = null; setConfirmLeave(false); await operation?.();
-      } finally { resolvingLeave.current = false; setPending(false); }
+      } finally { resolvingLeave.current = false; setSaving(false); }
+      const operation = pendingLeave.current; pendingLeave.current = null; setConfirmLeave(false);
+      await operation?.();
     },
   };
 }

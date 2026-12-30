@@ -66,7 +66,8 @@ export class OnboardingValidation {
                 const receipt: ValidationReceipt = { target, provider: check.provider!, modelId: check.modelId,
                     configRevision: revision, configIdentity: identity, checkedAt: (this.deps.now ?? Date.now)(),
                     depth: evidence?.depth ?? (target === 'ai' ? 'model_response' : check.provider!.startsWith('local-') ? 'model_load' : 'credential_access'),
-                    result: code ? 'failed' : 'passed' };
+                    result: code ? 'failed' : 'passed',
+                    ...(code === 'authentication_failed' ? { errorCode: code } : {}) };
                 try {
                     this.deps.service.recordValidation(receipt);
                     this.deps.service.setValidationStatus(target, revision, identity,
@@ -142,8 +143,10 @@ export async function requestSelectedAiModel(provider: string, modelId: string, 
         const result = await post(endpoint,
             { model: requestModel, messages: [{ role: 'user', content: 'Reply with OK.' }], max_tokens: 16 },
             { headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' }, timeout: 15_000, signal });
+        // QCLOUD can return the resolved model name for the requested gateway alias.
+        const modelMismatch = provider === 'doubao' && typeof result.data?.model === 'string' && result.data.model !== requestModel;
         if (![200, 201].includes(result.status) || !result.data?.choices?.some((choice: any) => typeof choice.message?.content === 'string' && choice.message.content.trim())
-            || (typeof result.data.model === 'string' && result.data.model !== requestModel)) throw new OnboardingError('model_unavailable');
+            || modelMismatch) throw new OnboardingError('model_unavailable');
     } catch (error) { throw new OnboardingError(signal?.aborted ? 'timeout' : validationErrorCode(error)); }
 }
 export function createAiExecutor(deps: {

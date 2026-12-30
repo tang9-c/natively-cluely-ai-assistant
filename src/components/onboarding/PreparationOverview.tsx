@@ -2,6 +2,7 @@ import React from 'react';
 import { getSpeechProviderLabel, getAiProviderLabel } from '../../utils/settingsDisplay';
 import { getModelDisplayName } from '../../utils/modelUtils';
 import { Check, ChevronRight, Circle, Loader2, TriangleAlert } from 'lucide-react';
+import { canUseSavedService } from '../../../shared/onboarding';
 import type { OnboardingCheck, OnboardingSnapshot, OnboardingStep } from '../../../shared/onboarding';
 export const onboardingLabels: Record<OnboardingStep, string> = { overview: '设置概览', permissions: '权限与设备', speech: '语音识别', ai: 'AI 提供商', ready: '开始会议' };
 export function preparationRows(snapshot: OnboardingSnapshot) {
@@ -15,7 +16,7 @@ export function preparationRows(snapshot: OnboardingSnapshot) {
 const statusLabels: Record<OnboardingCheck['status'], string> = { missing: '待设置', checking: '正在检查', verified: '本次已确认', previously_verified: '上次验证通过',
   pending_runtime: '使用时确认', limited: '功能受限', failed: '需要处理', unsupported: '暂不能验证' };
 export function requiredPreparationCount(snapshot: OnboardingSnapshot): number {
-  return preparationRows(snapshot).filter(row => !row.limited && !(['verified', 'previously_verified'].includes(row.check.status) || (row.step === 'permissions' && row.check.status === 'pending_runtime'))).length;
+  return preparationRows(snapshot).filter(row => !row.limited && !canUseSavedService(row.check) && !(['verified', 'previously_verified'].includes(row.check.status) || (row.step === 'permissions' && row.check.status === 'pending_runtime'))).length;
 }
 export default function PreparationOverview({ snapshot, mode = 'overview', focus, onNavigate }: {
   snapshot: OnboardingSnapshot; mode?: 'overview' | 'ready'; focus?: OnboardingStep; onNavigate(step: OnboardingStep): void;
@@ -43,6 +44,7 @@ export default function PreparationOverview({ snapshot, mode = 'overview', focus
           <div className="min-w-0 flex-1"><p className="text-sm font-medium text-text-primary">{row.label}</p>
             <p className={`mt-1 break-all text-xs ${statusColor}`}>{row.check.status === 'missing' ? (row.check.configured ? '已配置，待验证' : '尚未配置') : statusLabels[row.check.status]}{providerLabel ? ` · ${providerLabel}` : ''}{modelName && showModel ? ` · ${modelName}` : ''}</p>
             {row.check.checkedAt !== undefined && <p className="mt-1 text-xs text-text-tertiary">{new Date(row.check.checkedAt).toLocaleString()} · {row.check.depth === 'model_load' ? '模型加载' : row.check.depth === 'model_response' ? '模型响应' : '凭据访问'}</p>}
+            {row.check.errorCode === 'authentication_failed' && <p className="mt-1 text-xs text-status-warning">鉴权失败，仍可开始会议。请检查此服务的密钥与权限。</p>}
             {row.check.errorCode === 'scope_denied' && <p className="mt-1 text-xs text-status-warning">当前策略不允许 AI 使用会议内容。</p>}
             {row.check.errorCode === 'model_missing' && <p className="mt-1 text-xs text-text-secondary">模型尚未下载。</p>}
             {row.check.status === 'limited' && <p className="mt-1 text-xs leading-relaxed text-status-warning">可能无法转写会议中其他人的声音。</p>}
@@ -51,6 +53,6 @@ export default function PreparationOverview({ snapshot, mode = 'overview', focus
         </div>;
       })}
     </div>
-    {!focus && <p className="text-xs leading-relaxed text-text-secondary">沿用你已保存的服务和设备。历史验证会保留时间，配置变化后需重新检查。</p>}
+    {!focus && <p className="text-xs leading-relaxed text-text-secondary">可以使用已保存的服务开始会议。尚未验证或验证失败的服务可能无法正常工作。</p>}
   </section>;
 }

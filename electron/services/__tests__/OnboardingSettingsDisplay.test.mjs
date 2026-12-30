@@ -100,3 +100,24 @@ test('overview does not repeat the generic Codex service as a model name', () =>
   const html = renderToStaticMarkup(React.createElement(Component, { snapshot: { checks: { stt: { status: 'missing' }, ai: { status: 'missing', provider: 'codex', modelId: 'codex-cli' }, microphone: { status: 'missing' }, inputDevice: { status: 'missing' }, systemAudio: { status: 'missing' } } } }));
   assert.equal((html.match(/Codex CLI/g) ?? []).length, 1);
 });
+
+test('saved services allow Continue and Start meeting without wizard receipts', () => {
+  const Flow = load('src/components/onboarding/OnboardingFlow.tsx').default;
+  const snapshot = {
+    progress: { lastStep: 'speech', validationReceipts: {}, configRevision: { stt: 0, ai: 0 } },
+    devices: {}, meeting: { isActive: false }, downloads: [],
+    checks: {
+      microphone: { status: 'verified' }, inputDevice: { status: 'verified' }, systemAudio: { status: 'pending_runtime' },
+      stt: { configured: true, status: 'missing', provider: 'qcloud-stt' },
+      ai: { configured: true, status: 'failed', provider: 'natively', errorCode: 'model_unavailable' },
+    },
+  };
+  for (const step of ['speech', 'ai', 'ready']) {
+    snapshot.progress.lastStep = step;
+    const html = renderToStaticMarkup(React.createElement(Flow, { snapshot, renderStep: () => 'content' }));
+    const primary = html.match(/<button data-testid="onboarding-primary"[^>]*>[^<]*/)?.[0];
+    assert.ok(primary);
+    assert.doesNotMatch(primary, / disabled=/);
+    assert.match(primary, step === 'ready' ? /开始会议/ : /继续/);
+  }
+});

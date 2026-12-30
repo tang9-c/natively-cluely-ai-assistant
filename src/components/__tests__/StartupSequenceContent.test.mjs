@@ -15,7 +15,9 @@ test('StartupSequence presents the Chinese CueUp onboarding copy', () => {
   const source = read('src/components/StartupSequence.tsx');
 
   assert.match(source, /欢迎使用 Feigenbaum CueUp/);
-  assert.match(source, /先完成初始设置/);
+  assert.match(source, /准备第一场会议/);
+  assert.match(source, /稍后在设置中完成/);
+  assert.doesNotMatch(source, /先完成初始设置/);
   assert.match(source, /点击开始设置即表示你同意 CueUp 的/);
   assert.match(source, /本地优先转写/);
   assert.match(source, /屏幕与上下文理解/);

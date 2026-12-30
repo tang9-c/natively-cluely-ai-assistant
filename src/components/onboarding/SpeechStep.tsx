@@ -64,22 +64,26 @@ export default function SpeechStep({ snapshot, refresh, registerFormGuard, onOpe
     const off = api.onLocalSenseVoiceDownloadComplete(() => { void read(); });
     return () => { active = false; off(); };
   }, [provider, check.modelId, api]);
-  const save = async (): Promise<boolean> => {
+  const save = async (signal?: AbortSignal): Promise<boolean> => {
     if (busy || (key && !keySetters[provider])) return false;
     try {
       if (key) {
         const result = await keySetters[provider](key);
+        signal?.throwIfAborted();
         if (!result.success) { setError(onboardingErrorText('storage_failed')); return false; }
         setKey(''); setChangingKey(false);
       }
       if (provider === 'local-whisper' && whisperId !== savedWhisperId) {
         if (!(await api.localWhisperSetModel(whisperId)).success) { setError('未能保存当前模型。'); return false; }
+        signal?.throwIfAborted();
         setSavedWhisperId(whisperId);
       }
       if (language !== saved.language && !(await api.setRecognitionLanguage(language)).success) { setError('未能保存会议语言。'); return false; }
+      signal?.throwIfAborted();
       if (provider !== check.provider && !(await api.setSttProvider(provider as Parameters<typeof api.setSttProvider>[0])).success) { setError('未能保存语音服务。'); return false; }
+      signal?.throwIfAborted();
       setSaved({ provider, language }); setStatus('已保存，尚未验证语音服务'); return true;
-    } catch { setError(onboardingErrorText('storage_failed')); return false; }
+    } catch { if (!signal?.aborted) setError(onboardingErrorText('storage_failed')); return false; }
   };
   useEffect(() => registerFormGuard({ isDirty: () => dirty, save, discard: () => { setKey(''); setProvider(saved.provider); setLanguage(saved.language); setWhisperId(savedWhisperId); } }), [dirty, saved, key, language, provider, whisperId, savedWhisperId, busy, registerFormGuard]);
   const validate = async () => {
