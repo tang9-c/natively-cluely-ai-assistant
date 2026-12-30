@@ -88,3 +88,28 @@ test('current saved configuration clears an obsolete passive credential error be
     configIdentity: 'ai-true', checkedAt: 1, depth: 'model_response', result: 'passed' });
   assert.equal(service.getSnapshot().checks.ai.status, 'verified'); assert.equal(service.getSnapshot().checks.ai.errorCode, undefined);
 });
+
+test('fresh user can start from saved settings after deferring a failed wizard probe', async () => {
+  const App = mainMethods(['startMeeting'], { OnboardingError, deriveFirstRunStartDecision });
+  const app = new App();
+  const { s } = service();
+  await s.applyAction({ type: 'defer' });
+  s.setCheckReader(async () => ({
+    microphone: { status: 'verified' }, inputDevice: { status: 'verified' }, systemAudio: { status: 'pending_runtime' },
+    stt: { provider: 'qcloud-stt', configured: true, status: 'missing', configIdentity: 'speech' },
+    ai: { provider: 'natively', configured: true, status: 'missing', configIdentity: 'chat' },
+  }));
+  await s.refreshChecks();
+  s.setValidationStatus('ai', 0, 'chat', 'failed', 'model_unavailable');
+  app.onboardingService = s;
+  app._onboardingMeetingGeneration = 0;
+  app.stopAudioTest = async () => {};
+  app.openOnboarding = () => assert.fail('saved services should not reopen the wizard');
+  app.startMeetingInternal = async () => { app.isMeetingActive = true; };
+  await app.startMeeting();
+  assert.equal(app.isMeetingActive, true);
+  const snapshot = s.getSnapshot();
+  assert.equal(snapshot.checks.ai.errorCode, 'model_unavailable');
+  assert.deepEqual(snapshot.progress.validationReceipts, {});
+  assert.equal(snapshot.progress.configurationCompletedAt, undefined);
+});

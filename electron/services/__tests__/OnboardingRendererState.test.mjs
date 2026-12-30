@@ -7,7 +7,8 @@ const require = createRequire(import.meta.url);
 const ts = require('typescript');
 const source = fs.readFileSync(path.resolve(import.meta.dirname, '../../../src/hooks/useOnboarding.ts'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const module = { exports: {} }; new Function('require', 'module', 'exports', compiled)(require, module, module.exports);
+const loadDependency = name => name === '../../shared/onboarding' ? require('../../../dist-electron/shared/onboarding.js') : require(name);
+const module = { exports: {} }; new Function('require', 'module', 'exports', compiled)(loadDependency, module, module.exports);
 const { acceptOnboardingSnapshot, resolveOnboardingLeave } = module.exports;
 test('renderer rejects older and duplicate state revisions, new hook instance accepts a restarted process baseline', () => {
   const current = { stateRevision: 8, progress: { lastStep: 'speech' } };
@@ -38,7 +39,7 @@ test('open requested during initial snapshot refresh is retained even after a st
   };
   const isolated = { exports: {} };
   new Function('require', 'module', 'exports', 'window', 'localStorage', compiled)(
-    name => name === 'react' ? react : require(name), isolated, isolated.exports,
+    name => name === 'react' ? react : loadDependency(name), isolated, isolated.exports,
     { electronAPI: api, addEventListener() {}, removeEventListener() {} }, { getItem: () => null });
   isolated.exports.useOnboarding(true); const cleanup = effect();
   receiveState(state); receiveOpen({ step: 'ai' });

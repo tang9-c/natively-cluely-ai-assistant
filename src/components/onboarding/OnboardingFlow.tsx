@@ -1,6 +1,6 @@
 import React, { useEffect, useRef } from 'react';
 import { ArrowLeft, ArrowRight, LockKeyhole } from 'lucide-react';
-import { derivePreparationDecision } from '../../../shared/onboarding';
+import { canUseSavedService, derivePreparationDecision } from '../../../shared/onboarding';
 import type { MeetingStartResult, OnboardingSnapshot, OnboardingStateResult, OnboardingStep } from '../../../shared/onboarding';
 import { useState } from 'react';
 import { getMeetingRetentionLabel } from '../../utils/settingsDisplay';
@@ -46,7 +46,7 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
     catch { download.current = null; return false; }
   };
   const step = snapshot.progress.lastStep, index = steps.indexOf(step);
-  const decision = derivePreparationDecision(snapshot);
+  const decision = derivePreparationDecision(snapshot, 'meeting');
   const sectionRef = useRef<HTMLDivElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -74,10 +74,10 @@ export default function OnboardingFlow({ snapshot, pending, error, confirmLeave,
     return () => { active = false; off(); window.removeEventListener('focus', read); };
   }, [step, snapshot.devices.inputDeviceId, snapshot.devices.outputDeviceId]);
   const downloadRunning = snapshot.downloads.some(d => d.modelId === snapshot.checks.stt.modelId && d.status === 'running');
-  const verified = (target: 'stt' | 'ai') => ['verified', 'previously_verified'].includes(snapshot.checks[target].status) && !snapshot.checks[target].errorCode;
-  const permissionsReady = derivePreparationDecision(snapshot).recoveryStep !== 'permissions';
+  const serviceReady = (target: 'stt' | 'ai') => canUseSavedService(snapshot.checks[target]) || ['verified', 'previously_verified'].includes(snapshot.checks[target].status) && !snapshot.checks[target].errorCode;
+  const permissionsReady = decision.recoveryStep !== 'permissions';
   const nextStep = step === 'permissions' ? 'speech' : step === 'speech' ? 'ai' : step === 'ai' ? 'ready' : null;
-  const stepBlocked = step === 'permissions' ? !permissionsReady : step === 'speech' ? !verified('stt') && !downloadRunning : step === 'ai' ? !verified('ai') : false;
+  const stepBlocked = step === 'permissions' ? !permissionsReady : step === 'speech' ? !serviceReady('stt') && !downloadRunning : step === 'ai' ? !serviceReady('ai') : false;
   const busy = pending || starting;
   const view = renderStep?.(step) ?? (step === 'permissions' ? <PermissionsStep snapshot={snapshot} refresh={refresh} registerFormGuard={registerFormGuard} />
     : step === 'speech' ? <SpeechStep snapshot={snapshot} refresh={refresh} registerFormGuard={registerFormGuard} onOpenSettings={onOpenSettings} onDownload={beginDownload} />

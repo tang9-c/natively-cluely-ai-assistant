@@ -2,6 +2,7 @@ import React from 'react';
 import { getSpeechProviderLabel, getAiProviderLabel } from '../../utils/settingsDisplay';
 import { getModelDisplayName } from '../../utils/modelUtils';
 import { Check, ChevronRight, Circle, Loader2, TriangleAlert } from 'lucide-react';
+import { canUseSavedService } from '../../../shared/onboarding';
 import type { OnboardingCheck, OnboardingSnapshot, OnboardingStep } from '../../../shared/onboarding';
 export const onboardingLabels: Record<OnboardingStep, string> = { overview: '设置概览', permissions: '权限与设备', speech: '语音识别', ai: 'AI 提供商', ready: '开始会议' };
 export function preparationRows(snapshot: OnboardingSnapshot) {
@@ -15,7 +16,7 @@ export function preparationRows(snapshot: OnboardingSnapshot) {
 const statusLabels: Record<OnboardingCheck['status'], string> = { missing: '待设置', checking: '正在检查', verified: '本次已确认', previously_verified: '上次验证通过',
   pending_runtime: '使用时确认', limited: '功能受限', failed: '需要处理', unsupported: '暂不能验证' };
 export function requiredPreparationCount(snapshot: OnboardingSnapshot): number {
-  return preparationRows(snapshot).filter(row => !row.limited && !(['verified', 'previously_verified'].includes(row.check.status) || (row.step === 'permissions' && row.check.status === 'pending_runtime'))).length;
+  return preparationRows(snapshot).filter(row => !row.limited && !canUseSavedService(row.check) && !(['verified', 'previously_verified'].includes(row.check.status) || (row.step === 'permissions' && row.check.status === 'pending_runtime'))).length;
 }
 export default function PreparationOverview({ snapshot, mode = 'overview', focus, onNavigate }: {
   snapshot: OnboardingSnapshot; mode?: 'overview' | 'ready'; focus?: OnboardingStep; onNavigate(step: OnboardingStep): void;
@@ -51,6 +52,6 @@ export default function PreparationOverview({ snapshot, mode = 'overview', focus
         </div>;
       })}
     </div>
-    {!focus && <p className="text-xs leading-relaxed text-text-secondary">沿用你已保存的服务和设备。历史验证会保留时间，配置变化后需重新检查。</p>}
+    {!focus && <p className="text-xs leading-relaxed text-text-secondary">可以使用已保存的服务开始会议。尚未验证或验证失败的服务可能无法正常工作。</p>}
   </section>;
 }

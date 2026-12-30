@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { deriveFirstRunStartDecision } from '../../shared/onboarding';
 import type { OnboardingProgressAction, OnboardingSnapshot, OnboardingStep, OnboardingStateResult } from '../../shared/onboarding';
 export interface OnboardingFormGuard { isDirty(): boolean; save(): Promise<boolean>; discard(): void }
 export async function resolveOnboardingLeave(choice: 'save' | 'discard' | 'stay', guard?: OnboardingFormGuard): Promise<boolean> {
@@ -102,7 +103,8 @@ export function useOnboarding(enabled: boolean) {
         if (incomingOpen.current) {
           const input = incomingOpen.current; incomingOpen.current = null; openHandler.current(input);
         } else {
-          const fresh = state.progress.origin === 'fresh' && state.progress.configurationCompletedAt === undefined && state.progress.deferredAt === undefined;
+          const fresh = state.progress.origin === 'fresh' && state.progress.configurationCompletedAt === undefined && state.progress.deferredAt === undefined
+            && !deriveFirstRunStartDecision(state).allowed;
           setIsOpen(fresh);
           setShowWelcome(fresh && state.progress.lastStep === 'overview' && localStorage.getItem('natively_seen_startup_v1') !== 'true');
         }
