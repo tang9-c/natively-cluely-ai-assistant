@@ -88,12 +88,12 @@ test('deferral closes immediately, even with a pending IPC, and reports late fai
   assert.match(values[2], /未能读取或保存/);
 });
 
-function loadFlow() {
+function loadFlow(useEffect = () => {}) {
   const flow = fs.readFileSync(path.resolve(import.meta.dirname, '../../../src/components/onboarding/OnboardingFlow.tsx'), 'utf8');
   const code = ts.transpileModule(flow, { compilerOptions: { module: ts.ModuleKind.CommonJS,
     target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
   const component = { exports: {} };
-  const react = { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect() {} };
+  const react = { useState: initial => [initial, () => {}], useRef: current => ({ current }), useEffect };
   const deps = {
     react, 'react/jsx-runtime': require('react/jsx-runtime'),
     '../../../shared/onboarding': loadDependency('../../shared/onboarding'),
@@ -108,6 +108,26 @@ function nodes(item) {
   if (Array.isArray(item)) return item.flatMap(nodes);
   return item?.props ? [item, ...nodes(item.props.children)] : [];
 }
+
+test('a step received before navigation settles focuses its heading after the form unlocks', () => {
+  const effects = [], previous = [], focused = [];
+  const flow = loadFlow((run, deps) => effects.push({ run, deps }));
+  function render(lastStep, pending) {
+    effects.length = 0;
+    const snapshot = { ...freshState(false, { lastStep }), devices: {} };
+    const main = nodes(flow({ snapshot, pending })).find(node => node.type === 'main');
+    main.props.ref.current = { querySelector: () => ({ focus: () => focused.push(lastStep) }) };
+    effects.forEach(({ run, deps }, i) => {
+      if (deps.includes(lastStep) && deps.some((value, j) => value !== previous[i]?.[j])) run();
+      previous[i] = deps;
+    });
+  }
+  render('ai', false);
+  render('speech', true);
+  assert.deepEqual(focused, ['ai']);
+  render('speech', false);
+  assert.deepEqual(focused, ['ai', 'speech']);
+});
 
 test('navigation locks only editable steps until it settles and always leaves dismissal available', () => {
   const flow = loadFlow();

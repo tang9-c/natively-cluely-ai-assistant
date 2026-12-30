@@ -55,7 +55,9 @@ export default function OnboardingFlow({ snapshot, pending, saving, error, confi
     dialogRef.current?.querySelector<HTMLElement>('button:last-child')?.focus();
     return () => { if (previous?.isConnected) previous.focus(); };
   }, [confirmLeave]);
-  useEffect(() => { sectionRef.current?.querySelector<HTMLElement>('h1')?.focus(); }, [step]);
+  useEffect(() => {
+    if (!pending && !dialogRef.current) sectionRef.current?.querySelector<HTMLElement>('h1')?.focus();
+  }, [step, pending]);
   useEffect(() => {
     if (step !== 'ready') return;
     let active = true;
