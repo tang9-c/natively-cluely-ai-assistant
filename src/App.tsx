@@ -376,14 +376,6 @@ const App: React.FC = () => {
     });
   };
 
-  // Origin is resolved before the welcome page or legacy launcher can mount.
-  if ((isLauncherWindow || isDefault) && onboarding.status === 'loading') return AppFallback;
-  if ((isLauncherWindow || isDefault) && onboarding.status === 'error' && !onboarding.snapshot) return (
-    <div className="flex h-full items-center justify-center bg-bg-primary p-8 text-text-primary no-drag"><div className="space-y-4" role="alert">
-      <p>{onboarding.error}</p><button className="rounded-lg border border-border-muted px-4 py-2" onClick={onboarding.retry}>重试</button>
-    </div></div>
-  );
-
   // Render Logic
   if (isSettingsWindow) {
     return (

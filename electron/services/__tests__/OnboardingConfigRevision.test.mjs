@@ -260,7 +260,12 @@ test('legacy QCLOUD remains verifiable during a meeting without replacing its sa
   h.credentials.credentials = { defaultModel: 'natively', sttProvider: 'qcloud-stt', nativelyApiKey: 'legacy-qcloud-key' };
   h.service.initialize(legacy);
   const before = h.service.getSnapshot();
-  assert.equal(before.checks.ai.errorCode, 'credentials_missing');
+  for (const target of ['stt', 'ai']) {
+    assert.equal(before.checks[target].configured, true);
+    assert.equal(before.checks[target].errorCode, undefined);
+    assert.equal(before.checks[target].status, 'missing');
+  }
+  assert.equal(h.credentials.getCredentialVersion('nativelyApiKey'), undefined);
   const { mainInitializer, mainMethods } = await import('./helpers/onboardingRuntime.mjs');
   const { supportsInMeetingValidation } = require(dist('shared/onboarding.js'));
   const State = mainMethods(['isOnboardingBusy'], { supportsInMeetingValidation });
@@ -317,4 +322,17 @@ test('language warning from a previous configuration cannot be relabelled as the
   assert.notEqual(next.messageKey, 'onboarding.language_unsupported');
   assert.notEqual(next.errorCode, 'unsupported_check');
   assert.notEqual(next.status, 'verified');
+});
+
+test('only the selected custom or curl provider counts as configured', () => {
+  const h = setup();
+  const { readOnboardingConfiguration } = factory();
+  for (const field of ['customProviders', 'curlProviders']) {
+    h.credentials.credentials = { defaultModel: 'selected', [field]: [{ id: 'other', name: 'Other' }] };
+    assert.equal(readOnboardingConfiguration(h, 'ai').configured, false);
+    h.credentials.credentials[field].push({ id: 'selected', name: 'Selected' });
+    const selected = readOnboardingConfiguration(h, 'ai');
+    assert.equal(selected.configured, true);
+    assert.equal(selected.modelName, 'Selected');
+  }
 });

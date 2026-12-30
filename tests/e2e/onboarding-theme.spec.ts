@@ -52,7 +52,7 @@ for (const theme of ['light', 'dark'] as const) for (const system of ['light', '
       // Check its default color before deliberately exercising the hover state.
       await page.mouse.move(0, 0);
       await paletteContrast(page);
-      await tokenColor(page.getByRole('heading', { name: '先完成初始设置 再开始第一场会议' }), '--text-primary');
+      await tokenColor(page.getByRole('heading', { name: '准备第一场会议' }), '--text-primary');
       await tokenColor(page.getByRole('button', { name: '开始设置', exact: true }), '--btn-primary-bg', 'background-color');
       await tokenColor(page.getByRole('button', { name: '开始设置', exact: true }), '--btn-primary-text');
       await page.getByRole('button', { name: '开始设置', exact: true }).hover();

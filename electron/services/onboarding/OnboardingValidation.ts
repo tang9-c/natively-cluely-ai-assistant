@@ -66,7 +66,8 @@ export class OnboardingValidation {
                 const receipt: ValidationReceipt = { target, provider: check.provider!, modelId: check.modelId,
                     configRevision: revision, configIdentity: identity, checkedAt: (this.deps.now ?? Date.now)(),
                     depth: evidence?.depth ?? (target === 'ai' ? 'model_response' : check.provider!.startsWith('local-') ? 'model_load' : 'credential_access'),
-                    result: code ? 'failed' : 'passed' };
+                    result: code ? 'failed' : 'passed',
+                    ...(code === 'authentication_failed' ? { errorCode: code } : {}) };
                 try {
                     this.deps.service.recordValidation(receipt);
                     this.deps.service.setValidationStatus(target, revision, identity,

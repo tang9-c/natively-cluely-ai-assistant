@@ -21,6 +21,7 @@ export function createOnboardingFixture(scenario: string, environment: { e2e: bo
   const readConfiguration = (target: ValidationTarget): OnboardingCheck => ({ configured: configured[target], status: 'missing', provider: selected[target],
     qcloudKeyConfigured: (selected.stt === 'qcloud-stt' && configured.stt) || (selected.ai === 'natively' && configured.ai),
     modelId: models[target], configIdentity: `fixture-${target}${changed ? `-${changed}` : ''}`,
+    ...(target === 'stt' && selected.stt.startsWith('local-') && !modelAvailable ? { errorCode: 'model_missing' as const } : {}),
     ...(target === 'stt' && scenario === 'language-unsupported' ? { errorCode: 'unsupported_check' as const, messageKey: 'onboarding.language_unsupported' } : {}),
     ...(target === 'ai' && scenario === 'scope-denied' ? { errorCode: 'scope_denied' as const } : {}) });
   return {

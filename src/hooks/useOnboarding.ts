@@ -122,10 +122,12 @@ export function useOnboarding(enabled: boolean) {
     begin: async () => {
       if (await action({ type: 'navigate', step: 'overview' })) {
         localStorage.setItem('natively_seen_startup_v1', 'true'); setShowWelcome(false); setIsOpen(true);
+      } else {
+        setShowWelcome(false); setIsOpen(false);
       }
     },
     defer: () => leave(async () => {
-      if (!await action({ type: 'defer' })) return false;
+      await action({ type: 'defer' }); // Progress is optional. Keep any save error visible on the launcher.
       setIsOpen(false); setShowWelcome(false); return true;
     }),
     registerFormGuard: (form: OnboardingFormGuard) => { guard.current = form; return () => { if (guard.current === form) guard.current = undefined; }; },

@@ -401,7 +401,7 @@ import { AudioTestSession } from './audio/AudioTestSession';
 import type { AudioTestResult, OnboardingCheck, OnboardingErrorCode, ValidationTarget } from '../shared/onboarding';
 import { OnboardingError } from './services/onboarding/OnboardingService';
 import type { OnboardingService } from './services/onboarding/OnboardingService';
-import { deriveFirstRunStartDecision, supportsInMeetingValidation } from '../shared/onboarding';
+import { supportsInMeetingValidation } from '../shared/onboarding';
 import type { OnboardingMeetingEvent, OnboardingStep } from '../shared/onboarding';
 import { SettingsManager } from "./services/SettingsManager"
 import { setVerboseLoggingFlag } from "./verboseLog"
@@ -3318,31 +3318,12 @@ export class AppState {
       await this.stopAudioTest();
       if (this.preparationDictation) await this.cancelPreparationDictation();
       if (this._isQuitting) return;
-      if (this.onboardingService) {
-        let snapshot;
-        try {
-          snapshot = await this.onboardingService.refreshChecks({
-            inputDeviceId: metadata?.audio?.inputDeviceId || undefined,
-            outputDeviceId: metadata?.audio?.outputDeviceId || undefined,
-          });
-        } catch (error) {
-          if ((error as { code?: string }).code !== 'schema_unsupported') {
-            this.openOnboarding();
-            throw error;
-          }
-          // Unknown future progress is read-only and must not lock out the legacy app.
-        }
-        const decision = snapshot ? deriveFirstRunStartDecision(snapshot) : { allowed: true };
-        if (!decision.allowed) {
-          this.openOnboarding({ step: decision.recoveryStep });
-          const errorCode = decision.recoveryStep === 'permissions' ? 'permission_denied' : 'credentials_missing';
-          throw Object.assign(new OnboardingError(errorCode), { recoveryStep: decision.recoveryStep });
-        }
-      }
+      // The wizard observes meeting progress. Capture checks permissions and devices at runtime.
       const generation = ++this._onboardingMeetingGeneration;
       this._onboardingMeetingSynthetic = process.env.ELECTRON_E2E_SKIP_AUDIO_START === '1'
         || process.env.CUEUP_LONG_MEETING_BENCHMARK === '1' || metadata?.synthetic === true || metadata?.demo === true;
-      this.onboardingService?.beginMeeting(generation);
+      try { this.onboardingService?.beginMeeting(generation); }
+      catch { /* A progress tracking failure must not prevent capture. */ }
       try {
         await this.startMeetingInternal(metadata);
         if (this.onboardingService && !this.isMeetingActive && !this._isQuitting) throw new OnboardingError('device_missing');

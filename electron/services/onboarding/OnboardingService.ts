@@ -66,6 +66,7 @@ function readProgress(value: unknown): OnboardingProgress {
         }
         result.validationReceipts[target] = { target, provider: r.provider, configIdentity: r.configIdentity,
             configRevision: r.configRevision, checkedAt: r.checkedAt, depth: r.depth, result: r.result,
+            ...(r.result === 'failed' && r.errorCode === 'authentication_failed' ? { errorCode: r.errorCode } : {}),
             ...(r.modelId === undefined ? {} : { modelId: r.modelId }) };
     }
     return result;
@@ -156,6 +157,11 @@ export class OnboardingService {
             const receipt = result.progress.validationReceipts[target];
             if (this.invalidated.has(target)) {
                 check.status = 'failed'; check.errorCode = 'storage_failed';
+            } else if (check.status !== 'checking' && !check.errorCode && receipt?.errorCode === 'authentication_failed'
+                && receipt.configRevision === result.progress.configRevision[target] && receipt.configIdentity === check.configIdentity) {
+                check.status = 'failed';
+                check.errorCode = receipt.errorCode;
+                check.checkedAt = receipt.checkedAt;
             } else if (check.status !== 'checking' && !check.errorCode && receipt
                 && isReceiptCurrent(receipt, result.progress.configRevision[target], check.configIdentity ?? '')
                 && !['failed', 'unsupported'].includes(check.status)) {

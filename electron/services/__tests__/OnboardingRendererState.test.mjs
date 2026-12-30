@@ -26,8 +26,7 @@ test('dirty navigation only leaves after successful save or explicit discard; fa
   guard.save = async () => { saves++; return true; }; assert.equal(await resolveOnboardingLeave('save', guard), true); assert.equal(saves, 2);
 });
 
-test('open requested during initial snapshot refresh is retained even after a state broadcast', async () => {
-  const state = { stateRevision: 1, progress: { origin: 'existing', lastStep: 'overview' }, meeting: { phase: 'idle', isActive: false } };
+async function initializeHook(state, openDuringLoad = false) {
   const values = []; let stateIndex = 0, effect, receiveState, receiveOpen, resolveGet;
   const react = { useState: initial => { const i = stateIndex++; values[i] = initial; return [initial, value => { values[i] = value; }]; },
     useRef: current => ({ current }), useCallback: fn => fn, useEffect: fn => { effect = fn; } };
@@ -41,10 +40,37 @@ test('open requested during initial snapshot refresh is retained even after a st
   new Function('require', 'module', 'exports', 'window', 'localStorage', compiled)(
     name => name === 'react' ? react : loadDependency(name), isolated, isolated.exports,
     { electronAPI: api, addEventListener() {}, removeEventListener() {} }, { getItem: () => null });
-  isolated.exports.useOnboarding(true); const cleanup = effect();
-  receiveState(state); receiveOpen({ step: 'ai' });
+  const hook = isolated.exports.useOnboarding(true); const cleanup = effect();
+  receiveState(state); if (openDuringLoad) receiveOpen({ step: 'ai' });
   await new Promise(setImmediate);
   resolveGet({ success: true, snapshot: state }); await new Promise(setImmediate);
-  assert.equal(values[3], true, 'explicit open must not be replaced by existing-user default homepage');
   cleanup();
+  return { values, hook, api };
+}
+
+test('open requested during initial snapshot refresh is retained even after a state broadcast', async () => {
+  const { values } = await initializeHook({ stateRevision: 1, progress: { origin: 'existing', lastStep: 'overview' }, meeting: { phase: 'idle', isActive: false } }, true);
+  assert.equal(values[3], true);
+});
+
+function freshState(configured, progress = {}) {
+  return {
+    stateRevision: 1, meeting: { phase: 'idle', isActive: false }, downloads: [],
+    progress: { origin: 'fresh', lastStep: 'overview', configRevision: { ai: 0, stt: 0 }, validationReceipts: {}, ...progress },
+    checks: { microphone: { status: 'verified' }, inputDevice: { status: 'verified' }, systemAudio: { status: 'pending_runtime' },
+      ai: { status: 'missing', configured }, stt: { status: 'missing', configured } },
+  };
+}
+test('fresh launcher only auto-opens for missing setup before the first meeting', async () => {
+  assert.deepEqual((await initializeHook(freshState(false))).values.slice(3, 5), [true, true]);
+  assert.deepEqual((await initializeHook(freshState(true))).values.slice(3, 5), [false, false]);
+  assert.deepEqual((await initializeHook(freshState(false, { firstMeetingEnteredAt: 1 }))).values.slice(3, 5), [false, false]);
+  assert.deepEqual((await initializeHook(freshState(true), true)).values.slice(3, 5), [true, false]);
+});
+for (const action of ['begin', 'defer']) test('failed progress write returns to launcher with warning on ' + action, async () => {
+  const { values, api, hook } = await initializeHook(freshState(false));
+  api.updateOnboardingProgress = async () => ({ success: false, errorCode: 'storage_failed' });
+  await hook[action]();
+  assert.deepEqual(values.slice(3, 5), [false, false]);
+  assert.match(values[2], /未能读取或保存/);
 });

@@ -44,6 +44,7 @@ export default function PreparationOverview({ snapshot, mode = 'overview', focus
           <div className="min-w-0 flex-1"><p className="text-sm font-medium text-text-primary">{row.label}</p>
             <p className={`mt-1 break-all text-xs ${statusColor}`}>{row.check.status === 'missing' ? (row.check.configured ? '已配置，待验证' : '尚未配置') : statusLabels[row.check.status]}{providerLabel ? ` · ${providerLabel}` : ''}{modelName && showModel ? ` · ${modelName}` : ''}</p>
             {row.check.checkedAt !== undefined && <p className="mt-1 text-xs text-text-tertiary">{new Date(row.check.checkedAt).toLocaleString()} · {row.check.depth === 'model_load' ? '模型加载' : row.check.depth === 'model_response' ? '模型响应' : '凭据访问'}</p>}
+            {row.check.errorCode === 'authentication_failed' && <p className="mt-1 text-xs text-status-warning">鉴权失败，仍可开始会议。请检查此服务的密钥与权限。</p>}
             {row.check.errorCode === 'scope_denied' && <p className="mt-1 text-xs text-status-warning">当前策略不允许 AI 使用会议内容。</p>}
             {row.check.errorCode === 'model_missing' && <p className="mt-1 text-xs text-text-secondary">模型尚未下载。</p>}
             {row.check.status === 'limited' && <p className="mt-1 text-xs leading-relaxed text-status-warning">可能无法转写会议中其他人的声音。</p>}

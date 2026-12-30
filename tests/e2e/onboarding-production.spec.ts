@@ -15,7 +15,7 @@ for (const reducedMotion of ['no-preference', 'reduce'] as const) {
     await expect(page.getByRole('heading', { name: /开始前/ })).toBeVisible();
     // The exiting welcome's label changes to 正在读取…, so checking only the old
     // button name (or the mounted heading behind it) misses the production bug.
-    await expect(page.getByRole('heading', { name: '先完成初始设置 再开始第一场会议' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: '准备第一场会议' })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '正在读取…', exact: true })).toHaveCount(0);
     const next = page.getByRole('button', { name: '继续设置', exact: true });
     await expect(next).toBeVisible();

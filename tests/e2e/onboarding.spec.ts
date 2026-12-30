@@ -24,16 +24,18 @@ test.describe('首次安装引导 IPC', () => {
     expect(await electronApp.evaluate(() => (globalThis as any).__onboardingE2ECounters.validations)).toBe(0);
     expect(await electronApp.evaluate(() => (globalThis as any).__onboardingE2ECounters.audioStarts)).toBe(0);
   });
-  test('[contract] 直接 start-meeting 也遵循首次门禁，不产生会议事实', async ({ page }) => {
-    await page.evaluate(() => window.electronAPI.updateOnboardingProgress({ type: 'initialize', legacySeenStartup: false, legacyPermissionsShown: false }));
+  test('[contract] 稍后继续后可直接启动会议，合成会议不创建完成记录', async ({ page }) => {
+    await enterOnboardingStep(page, '设置概览');
+    await page.getByRole('button', { name: '稍后继续', exact: true }).click();
+    await expect(page.locator('#launcher-container')).toBeVisible();
     const result = await page.evaluate(() => window.electronAPI.startMeeting({ audio: {} }));
-    expect(result.success).toBe(false);
-    if (result.success) throw new Error('first run unexpectedly started');
-    expect(result.recoveryStep).toBe('speech');
+    expect(result.success).toBe(true);
+    expect(await page.evaluate(() => window.electronAPI.getMeetingActive())).toBe(true);
     const state = await page.evaluate(() => window.electronAPI.getOnboardingState());
     if (!state.success) throw new Error(state.errorCode);
     expect(state.snapshot.progress.firstMeetingEnteredAt).toBeUndefined();
-    expect(await page.evaluate(() => window.electronAPI.getMeetingActive())).toBe(false);
+    expect(state.snapshot.progress.configurationCompletedAt).toBeUndefined();
+    await page.evaluate(() => window.electronAPI.endMeeting());
   });
   test('[contract] 同 userData 真正重启保留进度与 origin', async ({ page, restartApp }) => {
     await page.evaluate(async () => {
@@ -61,7 +63,7 @@ test.describe('首次安装引导界面', () => {
     await page.getByRole('button', { name: '开始设置', exact: true }).click();
     await expect(page.getByRole('heading', { name: /开始前/ })).toBeVisible();
     await expect(page.getByRole('button', { name: '开始设置', exact: true })).toHaveCount(0);
-    await expect(page.getByRole('heading', { name: /先完成初始设置/ })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: /准备第一场会议/ })).toHaveCount(0);
     await expect(page.getByRole('button', { name: '正在读取…', exact: true })).toHaveCount(0);
     await page.screenshot({ path: '.tmp/onboarding-t09-overview-light.png' });
     await expect(page.getByText('此检查不会录音，也不会自动发送会议内容。')).toBeVisible();
@@ -125,8 +127,7 @@ test.describe('未知进度版本', () => {
 test.describe('权限与语音配置', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'model-load-failed' });
   test('[permissions] 设备选择保存到原偏好，离开权限页停止电平', async ({ page, electronApp }) => {
-    await page.getByRole('button', { name: '开始设置', exact: true }).click();
-    await page.getByRole('navigation', { name: '初始设置步骤' }).getByRole('button', { name: /权限与设备/ }).click();
+    await enterOnboardingStep(page, '权限与设备');
     await page.getByLabel('输入设备', { exact: true }).selectOption('fixture-input');
     await page.getByRole('button', { name: '保存设备', exact: true }).click();
     expect(await page.evaluate(() => localStorage.getItem('preferredInputDeviceId'))).toBe('fixture-input');
@@ -136,8 +137,7 @@ test.describe('权限与语音配置', () => {
     await expect.poll(() => electronApp.evaluate(() => (globalThis as any).__onboardingE2ECounters.audioStops)).toBeGreaterThan(0);
   });
   test('[speech] 文件存在但加载失败不允许继续，明确显示重试', async ({ page }) => {
-    await page.getByRole('button', { name: '开始设置', exact: true }).click();
-    await page.getByRole('navigation', { name: '初始设置步骤' }).getByRole('button', { name: /语音识别/ }).click();
+    await enterOnboardingStep(page, '语音识别');
     await page.getByRole('button', { name: '检查模型', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('模型加载失败');
     await expect(page.getByRole('button', { name: '重试', exact: true })).toBeVisible();
@@ -147,9 +147,15 @@ test.describe('权限与语音配置', () => {
 
 test.describe('AI 配置', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'ready' });
+  test('[navigation] 已配置时直接显示首页，可从提示卡主动重开向导', async ({ page }) => {
+    await expect(page.locator('#launcher-container')).toBeVisible();
+    await expect(page.getByTestId('onboarding-flow')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '开始设置', exact: true })).toHaveCount(0);
+    await page.getByRole('button', { name: '继续设置', exact: true }).click();
+    await expect(page.getByTestId('onboarding-flow')).toBeVisible();
+  });
   test('[ai] 未保存字段离开确认，开通说明返回不验证', async ({ page, electronApp }) => {
-    await page.getByRole('button', { name: '开始设置', exact: true }).click();
-    await page.getByRole('navigation', { name: '初始设置步骤' }).getByRole('button', { name: /AI 提供商/ }).click();
+    await enterOnboardingStep(page, 'AI 提供商');
     await page.getByRole('button', { name: '我还没有账号或密钥', exact: true }).click();
     await electronApp.evaluate(({ shell }) => {
       (globalThis as any).__onboardingExternalTargets = [];
@@ -251,7 +257,7 @@ test.describe('Codex 验证边界', () => {
     await expect(page.getByText('尚未检测程序', { exact: true })).toBeVisible();
     await page.getByRole('button', { name: '验证当前配置', exact: true }).click();
     await expect(page.getByRole('alert')).toContainText('引导暂不能验证此配置');
-    await expect(page.getByRole('button', { name: '继续', exact: true })).toBeDisabled();
+    await expect(page.getByTestId('onboarding-primary')).toBeEnabled();
   });
 });
 
@@ -318,7 +324,7 @@ test.describe('原设置与页面尺寸', () => {
     await expect(page.getByLabel('AI API Key', { exact: true })).toHaveValue('');
   });
   test('[navigation] P2–P5 与开通页在四种尺寸主题组合下可滚动且页脚可达', async ({ page, electronApp }) => {
-    await page.getByRole('button', { name: '开始设置', exact: true }).click();
+    await enterOnboardingStep(page, '设置概览');
     for (const [width, height, theme] of [[1200, 800, 'light'], [1200, 800, 'dark'], [600, 400, 'light'], [600, 400, 'dark']] as const) {
       await electronApp.evaluate(({ BrowserWindow }, size) => { const win = BrowserWindow.getAllWindows().find(w => w.webContents.getURL().includes('window=launcher'))!; win.setMinimumSize(400, 300); win.setContentSize(size.width, size.height); }, { width, height });
       await page.evaluate(theme => document.documentElement.setAttribute('data-theme', theme), theme);
@@ -357,8 +363,8 @@ test.describe('保留历史 Whisper', () => {
 });
 
 
-test.describe('T13 首次设置完整验收', () => {
-  test.use({ onboardingMode: 'fresh', onboardingScenario: 'ready' });
+test.describe('T13 首次设置欢迎与恢复', () => {
+  test.use({ onboardingMode: 'fresh', onboardingScenario: 'missing-services' });
   test('[navigation] P0/P1/P6 四种尺寸主题和减少动画均可操作', async ({ page, electronApp }) => {
     const capture = async (name: string) => {
       for (const [width, height, theme] of [[1200, 800, 'light'], [1200, 800, 'dark'], [600, 400, 'light'], [600, 400, 'dark']] as const) {
@@ -377,6 +383,10 @@ test.describe('T13 首次设置完整验收', () => {
     await expect(page.getByRole('heading', { name: /开始前/ })).toBeVisible(); await capture('overview');
     await page.getByRole('button', { name: '稍后继续', exact: true }).click(); await capture('resume');
   });
+});
+
+test.describe('T13 已配置用户主动打开向导', () => {
+  test.use({ onboardingMode: 'fresh', onboardingScenario: 'ready' });
   test('[ai] 缺少模型或程序路径时聚焦对应字段，不调用验证', async ({ page, electronApp }) => {
     await enterOnboardingStep(page, 'AI 提供商'); await page.getByLabel('聊天默认模型', { exact: true }).fill('');
     await page.getByRole('button', { name: '保存并验证', exact: true }).click();
@@ -388,7 +398,7 @@ test.describe('T13 首次设置完整验收', () => {
     expect(await electronApp.evaluate(() => (globalThis as any).__onboardingE2ECounters.validations)).toBe(0);
   });
   test('[meeting] 仅用 Tab/Enter 完成设置导航、进入会议、关闭提示和结束会议', async ({ page, electronApp }) => {
-    await tabTo(page, page.getByRole('button', { name: '开始设置', exact: true })); await page.keyboard.press('Enter');
+    await tabTo(page, page.getByRole('button', { name: '继续设置', exact: true })); await page.keyboard.press('Enter');
     for (const label of ['权限与设备', '语音识别', 'AI 提供商', '开始会议']) {
       const step = page.getByRole('navigation').getByRole('button', { name: new RegExp(label) });
       await tabTo(page, step); await page.keyboard.press('Enter');

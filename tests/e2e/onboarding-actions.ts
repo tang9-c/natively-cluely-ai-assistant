@@ -1,6 +1,8 @@
 import type { ElectronApplication, Page } from '@playwright/test';
 export async function enterOnboardingStep(page: Page, label: string) {
-  await page.getByRole('button', { name: '开始设置', exact: true }).click();
+  const welcome = page.getByRole('button', { name: '开始设置', exact: true });
+  const resume = page.getByRole('complementary', { name: '初始设置提示' }).getByRole('button', { name: '继续设置', exact: true });
+  await welcome.or(resume).click();
   await page.getByRole('navigation', { name: '初始设置步骤' }).getByRole('button', { name: new RegExp(label) }).click();
 }
 /** Fixed scripts in the isolated main test process; never adds a renderer state-writing IPC. */

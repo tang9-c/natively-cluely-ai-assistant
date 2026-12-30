@@ -106,11 +106,12 @@ test.describe('下载中跨页', () => {
 });
 test.describe('P5 保存失败', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'defer-save-failed' });
-  test('[meeting] 稍后开始保存失败时留在摘要', async ({ page }) => {
+  test('[meeting] 稍后开始保存失败仍可返回首页并看到提示', async ({ page }) => {
     await enterOnboardingStep(page, '开始会议');
     await page.getByRole('button', { name: '稍后开始', exact: true }).click();
+    await expect(page.locator('#launcher-container')).toBeVisible();
     await expect(page.getByRole('alert')).toContainText('未能读取或保存');
-    await expect(page.getByRole('heading', { name: '设置检查', exact: true })).toBeVisible();
+    await expect(page.getByTestId('onboarding-flow')).toHaveCount(0);
     const state = await page.evaluate(() => window.electronAPI.getOnboardingState()); if (!state.success) throw new Error(state.errorCode);
     expect(state.snapshot.progress.deferredAt).toBeUndefined();
   });

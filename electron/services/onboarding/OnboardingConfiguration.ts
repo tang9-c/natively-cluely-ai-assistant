@@ -92,7 +92,7 @@ export function readOnboardingConfiguration(sources: ConfigurationSources, targe
             credentialFile: provider === 'google' && raw.googleServiceAccountPath ? fileMetadata([raw.googleServiceAccountPath]) : undefined,
             runtimeVersion: local ? sources.runtimeVersion ?? process.versions.electron ?? process.versions.node : undefined,
             metadata, credentialVersions: key ? versions([key]) : [] });
-        const missing = provider === 'none' || (!local && (!key || !raw[key] || !cm.getCredentialVersion(key)));
+        const missing = provider === 'none' || (!local && (!key || !raw[key]));
         return { status: 'missing', provider, modelId, configured: local || !!(key && raw[key]), configIdentity: identity,
             qcloudKeyConfigured: !!raw.nativelyApiKey, languageKey: cm.getSttLanguage(),
             ...(missing ? { errorCode: 'credentials_missing' as const } : {}) };
@@ -103,6 +103,9 @@ export function readOnboardingConfiguration(sources: ConfigurationSources, targe
         : /^(doubao-|volc\.|ep-)/.test(modelId) ? 'doubao' : /^claude-/.test(modelId) ? 'claude'
         : /^(gemini-|models\/)/.test(modelId) ? 'gemini' : /^(gpt-|o1-|o3-)/.test(modelId) ? 'openai'
         : /^(llama-|mixtral-|gemma-)/.test(modelId) ? 'groq' : 'custom';
+    const custom = provider === 'custom'
+        ? [...(raw.customProviders ?? []), ...(raw.curlProviders ?? [])].find(item => item.id === modelId)
+        : undefined;
     const keys: Record<string, keyof StoredCredentials> = { doubao: 'doubaoLlmApiKey', natively: 'nativelyApiKey',
         claude: 'claudeApiKey', gemini: 'geminiApiKey', openai: 'openaiApiKey', groq: 'groqApiKey' };
     const key = keys[provider];
@@ -112,11 +115,11 @@ export function readOnboardingConfiguration(sources: ConfigurationSources, targe
         transcriptAllowed: sm.get('providerDataScopes')?.transcript !== false,
         codex: codex ? { enabled: sm.get('codexCliEnabled'), path: sm.get('codexCliPath'), model: sm.get('codexCliModel'),
             timeoutMs: sm.get('codexCliTimeoutMs'), sandboxMode: sm.get('codexCliSandboxMode') } : undefined });
-    return { status: 'missing', provider, modelId, configured: key ? !!raw[key] : codex ? sm.get('codexCliEnabled') === true : !!raw.customProviders?.length || !!raw.curlProviders?.length, configIdentity,
+    return { status: 'missing', provider, modelId, configured: key ? !!raw[key] : codex ? sm.get('codexCliEnabled') === true : !!custom, configIdentity,
         qcloudKeyConfigured: !!raw.nativelyApiKey,
-        modelName: provider === 'custom' ? [...(raw.customProviders ?? []), ...(raw.curlProviders ?? [])].find(provider => provider.id === modelId)?.name : undefined,
+        modelName: custom?.name,
         ...(sm.get('providerDataScopes')?.transcript === false ? { errorCode: 'scope_denied' as const }
-            : key && (!raw[key] || !cm.getCredentialVersion(key)) ? { errorCode: 'credentials_missing' as const } : {}) };
+            : key && !raw[key] ? { errorCode: 'credentials_missing' as const } : {}) };
 }
 
 /** Created after app ready; initialization waits for the Launcher's legacy evidence in T07. */

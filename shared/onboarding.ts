@@ -23,6 +23,7 @@ export interface ValidationReceipt {
     checkedAt: number;
     depth: 'model_load' | 'credential_access' | 'model_response';
     result: 'passed' | 'failed';
+    errorCode?: 'authentication_failed';
 }
 export interface OnboardingProgress {
     version: 1;
@@ -100,7 +101,7 @@ export interface AudioTestState {
 export interface StartDecision { allowed: boolean; recoveryStep?: OnboardingStep }
 
 export function requiresFirstRunGate(progress: OnboardingProgress): boolean {
-    return progress.origin === 'fresh' && progress.configurationCompletedAt === undefined;
+    return progress.origin === 'fresh' && progress.configurationCompletedAt === undefined && progress.firstMeetingEnteredAt === undefined;
 }
 export function isReceiptCurrent(receipt: ValidationReceipt, revision: number, identity: string): boolean {
     return receipt.result === 'passed' && (receipt.target !== 'ai' || receipt.depth === 'model_response')
@@ -110,7 +111,7 @@ export function isReceiptCurrent(receipt: ValidationReceipt, revision: number, i
 // Saved settings can start a meeting without creating a wizard validation receipt.
 export function canUseSavedService(check: OnboardingCheck): boolean {
     if (!check.configured || check.status === 'checking' || check.messageKey === 'onboarding.language_unsupported') return false;
-    return !check.errorCode || ['unsupported_check', 'model_unavailable', 'network_error', 'timeout'].includes(check.errorCode);
+    return !check.errorCode || ['unsupported_check', 'model_unavailable', 'network_error', 'timeout', 'authentication_failed'].includes(check.errorCode);
 }
 
 export function derivePreparationDecision(snapshot: OnboardingSnapshot, purpose: 'validation' | 'meeting' = 'validation'): StartDecision {
