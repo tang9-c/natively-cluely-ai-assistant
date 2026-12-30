@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.7.37]
+
+### Added
+
+- Prepare R2 live meeting suggestions for General, Sales, FDE, and custom modes using the selected QCLOUD model.
+
+### Fixed
+
+- Record an R2 card in meeting history once it is fully readable in either overlay theme.
+- Cancel pending R2 suggestions when switching away from QCLOUD or resetting the meeting overlay.
+- Let meeting capture check permissions and devices at startup without waiting on first-run setup progress.
+- Preserve the current first-run form during navigation and restore focus to the destination heading.
+
 ## [2.7.36]
 
 ### Fixed
