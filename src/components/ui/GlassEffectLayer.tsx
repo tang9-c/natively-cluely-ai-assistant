@@ -74,7 +74,7 @@ const GlassEffectLayer: React.FC<GlassEffectLayerProps> = ({
     const ringBase: CSSProperties = {
         position: 'absolute',
         inset: 0,
-        zIndex: 5,
+        zIndex: -1,
         pointerEvents: 'none',
         borderRadius: `${cornerRadius}px`,
         padding: '1.5px',

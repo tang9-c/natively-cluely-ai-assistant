@@ -865,6 +865,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         : getOverlayAppearance(overlayOpacity, isLightTheme ? 'light' : 'dark'),
     [overlayOpacity, isLightTheme, isGlassTheme],
   );
+  const { backdropFilter, WebkitBackdropFilter, ...shellStyle } = appearance.shellStyle;
   const overlayPanelClass = 'overlay-text-primary';
   const subtleSurfaceClass = 'overlay-subtle-surface';
   const codeBlockClass = 'overlay-code-block-surface';
@@ -4155,9 +4156,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
             <motion.div
               ref={shellRef}
               data-overlay-interactive="true"
-              className={`relative max-w-full backdrop-blur-2xl border rounded-[24px] ${isModeDropdownOpen ? 'overflow-visible' : 'overflow-hidden'} flex flex-col draggable-area overlay-shell-surface ${overlayPanelClass}`}
+              className={`relative max-w-full border rounded-[24px] ${isModeDropdownOpen ? 'overflow-visible' : 'overflow-hidden'} flex flex-col draggable-area overlay-shell-surface ${overlayPanelClass}`}
               style={{
-                ...appearance.shellStyle,
+                ...shellStyle,
                 width: shellWidth,
                 // Removed will-change: 'width' — Framer Motion animates shellWidth
                 // using transform (translateX), not CSS width, so this hint created
@@ -4165,6 +4166,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
                 // meeting's layout, blocking correct compositing on remount.
               }}
             >
+              {/* Chromium treats descendants of a backdrop filter as visually compromised. */}
+              <div aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 rounded-[inherit] overlay-shell-backdrop"
+                style={{ backdropFilter, WebkitBackdropFilter }} />
               {isGlassTheme && <GlassEffectLayer parentRef={shellRef} cornerRadius={24} />}
 
               <div className="relative no-drag flex flex-wrap items-center justify-center gap-1.5 px-4 pt-3 pb-1">
