@@ -1,6 +1,6 @@
 # CueUp R2 实施验证记录
 
-早期验证基线为 `2c71647c`。2.7.37 构建候选为打包应用开启 R2，正式发布前须完成三平台发行包核对。
+早期验证基线为 `2c71647c`。2.7.37 打包候选已开启 R2，三平台构建与产物核对完成，尚未正式发布。
 
 一秒时延目标已结束。以下筛查及复筛数据仅作历史记录。当前仍按 3 秒有效期丢弃过期请求与回执。
 
@@ -16,7 +16,7 @@
 - [x] General、Sales、FDE、自定义模式的 BM25 和混合检索八组功能回归通过。逐组验证一次生成、模式切换、资料隔离、权限收紧及切出 QCLOUD 后停止自动发送。
 - [x] 上轮本地准备 P95 复测通过。模拟传输经过 QCLOUD 的实际请求组装与发送边界，逐组核对模型、实际检索路径、一次发送和禁止重定向。
 - [x] 使用当前 QCLOUD（`lite32k`）完成四类模式的短合成回放。总计 20 次实际请求。[合成冒烟](#qcloud-合成冒烟)
-- [ ] 同一候选提交完成 Apple Silicon、Intel Mac、Windows x64 三平台包体验收。见[三平台发行包清单](#三平台发行包验证还缺的证据)。
+- [x] 同一候选提交完成 Apple Silicon、Intel Mac、Windows x64 三平台构建、包内运行时冒烟和产物核对。见[三平台发行包清单](#三平台发行包核对)。
 
 整合后断网源码回归通过 526 项，主进程与渲染端类型检查通过。默认 E2E 首轮通过 166 项，含两种悬浮窗的卡片回执、遮挡与过期检查。首次设置相关的 5 项失败已修正，并全部定向复测通过。广告轮播按夹具条件跳过 1 项，既有业务数据源用例仍排除。修正后生产渲染 44/44、系统音频 21/21 验证通过。发布工作流本地检查 9/9 通过。实际云端请求为 0。
 
@@ -78,19 +78,27 @@ General、Sales、FDE、自定义模式各用一段包含明确提问和无需�
 
 真实会议整段盲评转为发布后可选验证，用于观察实际接话质量。Sales 投标澄清保留为历史回归。[盲评准备包](2026-12-28-cueup-r2-blind-review/README.md)
 
-### 三平台发行包验证还缺的证据
+### 三平台发行包核对
 
 - [x] 八组离线回归和 QCLOUD 合成冒烟通过。三个手动工作流均以开启 R2 的 2.7.37 候选 `75a5398b6d2b81be2bb20397f15e5fb32c8cd387` 构建。现有 2.7.36 发行包来自 `5e96767d`。
-- [ ] 用同一候选 SHA 和版本取得 Apple Silicon、Intel Mac、Windows x64 三份安装包和验证报告。逐平台检查安装、架构、更新清单、附件大小及 SHA-256。[发布汇总](../../.github/workflows/release-publish.yml)
-- [ ] 逐平台核对包内运行时冒烟结果，并验证安装、启动、会中触发 R2 和卡片回执。四类模式的行为复用离线回归和合成冒烟结果。[包内冒烟](../../scripts/smoke-packaged-runtime.mjs)
+- [x] 从同一候选取得三平台安装包、更新清单和运行时报告，核对架构、版本、附件大小、SHA-256 及更新清单的 SHA-512。[发布汇总](../../.github/workflows/release-publish.yml)
+- [x] 三平台包内运行时冒烟通过。四类模式的 R2 行为见离线回归和合成冒烟结果。[包内冒烟](../../scripts/smoke-packaged-runtime.mjs)
+- [ ] 实机逐平台验证交互安装、启动、会中触发 R2 和卡片回执。
 
 | 平台 | 构建及产物核对 |
 | --- | --- |
 | Apple Silicon | 构建、包内运行时冒烟和签名检查通过。核对 DMG、ZIP、arm64 和 `latest-mac.yml` 中两份产物的版本、大小及 SHA-512。ZIP 内应用版本为 2.7.37，且包含已开启的 R2 入口。[构建](https://github.com/tang9-c/natively-cluely-ai-assistant/actions/runs/52731390085) |
-| Intel Mac | 打包、x64 架构及 DMG／ZIP 签名检查通过。包内冒烟报告工作线程超时，日志未标出具体工作线程。工作流未上传产物，发行包和更新清单待核对。[构建](https://github.com/tang9-c/natively-cluely-ai-assistant/actions/runs/52731394406) |
+| Intel Mac | 首轮包内冒烟报告工作线程超时。原 SHA 仅重跑失败作业一次，架构、签名和包内运行时冒烟均通过。`CueUp-2.7.37.dmg` 为 326,957,370 字节，`CueUp-2.7.37-mac.zip` 为 312,061,120 字节，均与 `latest-mac.yml` 中的版本、大小及 SHA-512 一致。ZIP 内应用为 x64，版本 2.7.37，已开启 R2。[第二次尝试](https://github.com/tang9-c/natively-cluely-ai-assistant/actions/runs/52731394406/attempts/2) |
 | Windows x64 | 构建和包内运行时冒烟通过。安装包 `CueUp-Setup-2.7.37.exe` 为 272,295,117 字节，与 `latest.yml` 中的版本、文件路径、大小和两处 SHA-512 一致。便携版归档名为 `CueUp 2.7.37.exe`。[构建](https://github.com/tang9-c/natively-cluely-ai-assistant/actions/runs/52731399222) |
 
-已下载的两个 GitHub Actions 归档均与 GitHub 提供的 SHA-256 一致。Apple Silicon DMG 的 SHA-256 为 `bcf7121d2ad029ed4eb40347ee4d39df5856050c39721bd692406ad578a6c837`，Windows 安装包为 `ce120232c3eb952dffe27b01737116ea8e7ff95ad76ebf6165a74ac01ead0754`。以上为构建和包内运行时报告，本轮未实机逐平台运行安装流程。
+三个 GitHub Actions 归档均与 GitHub 提供的 SHA-256 一致。
+
+| 产物 | SHA-256 |
+| --- | --- |
+| Apple Silicon DMG | `bcf7121d2ad029ed4eb40347ee4d39df5856050c39721bd692406ad578a6c837` |
+| Intel Mac DMG | `e0ec93c48c1e66eac0e130b776d5502922b38c54a059908fc8b955db6ea84939` |
+| Intel Mac ZIP | `4012166122f2da3d52693e0dd82e51ed592c506ac600dc5315442eeb3ae511e4` |
+| Windows x64 安装包 | `ce120232c3eb952dffe27b01737116ea8e7ff95ad76ebf6165a74ac01ead0754` |
 
 ## 复用模式资料范围后的离线回归
 
@@ -322,7 +330,7 @@ General、Sales、FDE、自定义模式各自的 BM25 与混合检索组合共 8
 ## 切换前仍缺的证据
 
 - 资料沿用 `ModesManager` 的当前模式范围和文档类型筛选，出站沿用所选模型的 `transcript` 与 `reference_files` 数据权限。资料版本通过 SQLite `content_version` 核对，模型权限关闭、文件删除或改版后旧资料不可发送、展示或确认。会中自动建议统一由 R2 生成，主动提问沿用通用的「我该怎么说」入口。
-- 待完成项见本页的 [QCLOUD 合成冒烟](#qcloud-合成冒烟)与[三平台发行包清单](#三平台发行包验证还缺的证据)。
+- 当前结果见本页的 [QCLOUD 合成冒烟](#qcloud-合成冒烟)与[三平台发行包清单](#三平台发行包核对)。
 - 离线 Electron 夹具已覆盖禁存中途切换、长会（1805 条定稿触发压缩）重开和超过 4 MB 的当前模式资料的整链路回放，末行输出 `R2_OFFLINE_PASS`。
 - 本地仅作无输出类型检查、源码测试和离线验证。构建及打包留给明确授权后的手动 GitHub Actions。
 
