@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.7.38]
+
+### Changed
+
+- Simplify first-run speech setup. Existing Whisper users can switch to a supported speech provider or configure AI first while keeping their saved speech settings.
+
+### Fixed
+
+- Show `lite32k` as the default QCLOUD chat model, consistent with the model sent in requests.
+- Require a QCLOUD API key before saving the speech provider and leaving the setup step. Reuse an existing shared key when available.
+
 ## [2.7.37]
 
 ### Added
