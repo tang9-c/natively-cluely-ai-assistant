@@ -22,7 +22,7 @@ export default function OnboardingFlow({ snapshot, pending, saving, error, confi
   const [deviceNames, setDeviceNames] = useState({ input: '系统默认', output: '系统默认' });
   const [provisioning, setProvisioning] = useState(false);
   const startLock = useRef(false);
-  const download = useRef<{ modelId: string; revision: number; provider: string } | null>(null);
+  const download = useRef<{ modelId: string; revision: number } | null>(null);
   useEffect(() => {
     const api = window.electronAPI;
     const complete = async (event: { modelId: string }) => {
@@ -30,19 +30,19 @@ export default function OnboardingFlow({ snapshot, pending, saving, error, confi
       if (!operation || event.modelId !== operation.modelId) return;
       download.current = null;
       const current = await refresh();
-      if (!current.success || current.snapshot.progress.configRevision.stt !== operation.revision || current.snapshot.checks.stt.provider !== operation.provider) return;
+      if (!current.success || current.snapshot.progress.configRevision.stt !== operation.revision || current.snapshot.checks.stt.provider !== 'local-sensevoice') return;
       const result = await api.validateOnboardingService({ target: 'stt', expectedRevision: operation.revision });
       if (!result.success) setLocalError(onboardingErrorText(result.errorCode));
       await refresh();
     };
     const failed = (event: { modelId: string }) => { if (event.modelId === download.current?.modelId) download.current = null; };
-    const offComplete = api.onLocalSenseVoiceDownloadComplete(complete), offWhisperComplete = api.onLocalWhisperDownloadComplete(complete);
-    const offError = api.onLocalSenseVoiceDownloadError(failed), offWhisperError = api.onLocalWhisperDownloadError(failed);
-    return () => { offComplete(); offError(); offWhisperComplete(); offWhisperError(); };
+    const offComplete = api.onLocalSenseVoiceDownloadComplete(complete);
+    const offError = api.onLocalSenseVoiceDownloadError(failed);
+    return () => { offComplete(); offError(); };
   }, [refresh]);
-  const beginDownload = async (modelId: string, revision: number, provider: string) => {
-    download.current = { modelId, revision, provider };
-    try { const result = await (provider === 'local-whisper' ? window.electronAPI.localWhisperStartDownload(modelId) : window.electronAPI.localSenseVoiceStartDownload(modelId)); if (!result.success) download.current = null; return result.success; }
+  const beginDownload = async (modelId: string, revision: number) => {
+    download.current = { modelId, revision };
+    try { const result = await window.electronAPI.localSenseVoiceStartDownload(modelId); if (!result.success) download.current = null; return result.success; }
     catch { download.current = null; return false; }
   };
   const step = snapshot.progress.lastStep, index = steps.indexOf(step);
@@ -75,11 +75,13 @@ export default function OnboardingFlow({ snapshot, pending, saving, error, confi
     const off = api.onMeetingRetentionChanged(setRetention);
     return () => { active = false; off(); window.removeEventListener('focus', read); };
   }, [step, snapshot.devices.inputDeviceId, snapshot.devices.outputDeviceId]);
-  const downloadRunning = snapshot.downloads.some(d => d.modelId === snapshot.checks.stt.modelId && d.status === 'running');
+  const stt = snapshot.checks.stt;
+  const canConfigureAiFirst = stt.provider === 'local-whisper'
+    || stt.provider === 'local-sensevoice' && snapshot.downloads.some(d => d.modelId === stt.modelId && d.status === 'running');
   const serviceReady = (target: 'stt' | 'ai') => canUseSavedService(snapshot.checks[target]) || ['verified', 'previously_verified'].includes(snapshot.checks[target].status) && !snapshot.checks[target].errorCode;
   const permissionsReady = decision.recoveryStep !== 'permissions';
   const nextStep = step === 'permissions' ? 'speech' : step === 'speech' ? 'ai' : step === 'ai' ? 'ready' : null;
-  const stepBlocked = step === 'permissions' ? !permissionsReady : step === 'speech' ? !serviceReady('stt') && !downloadRunning : step === 'ai' ? !serviceReady('ai') : false;
+  const stepBlocked = step === 'permissions' ? !permissionsReady : step === 'speech' ? !serviceReady('stt') && !canConfigureAiFirst : step === 'ai' ? !serviceReady('ai') : false;
   const busy = pending || starting;
   const pageError = confirmLeave ? localError : error || localError;
   const primaryBusy = step === 'ready' ? starting : busy;
@@ -128,7 +130,7 @@ export default function OnboardingFlow({ snapshot, pending, saving, error, confi
           <button disabled={pending || index === 0} onClick={() => void onNavigate(steps[Math.max(0, index - 1)])} className="flex items-center gap-1 rounded-lg px-2 py-2 text-xs text-text-secondary disabled:opacity-30"><ArrowLeft size={14} />上一步</button>
           {!(step === 'ai' && provisioning) && <button data-testid="onboarding-primary" disabled={primaryBusy || stepBlocked} onClick={() => void (step === 'ready' ? start() : onNavigate(nextStep ?? next))}
             className="flex items-center justify-center gap-2 rounded-lg bg-button-primary-bg hover:bg-button-primary-hover disabled:bg-button-primary-disabled-bg disabled:text-button-primary-disabled-text px-4 py-2.5 text-xs font-semibold text-button-primary-text focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent-primary disabled:opacity-100">
-            {primaryBusy ? '正在处理…' : step === 'ready' ? snapshot.meeting.isActive ? '返回当前会议' : '开始会议' : step === 'speech' && downloadRunning ? '先配置 AI' : nextStep ? '继续' : step === 'overview' ? '继续设置' : '继续设置'}<ArrowRight size={14} /></button>}
+            {primaryBusy ? '正在处理…' : step === 'ready' ? snapshot.meeting.isActive ? '返回当前会议' : '开始会议' : step === 'speech' && canConfigureAiFirst ? '先配置 AI' : nextStep ? '继续' : step === 'overview' ? '继续设置' : '继续设置'}<ArrowRight size={14} /></button>}
         </footer>
       </div>
     </div>

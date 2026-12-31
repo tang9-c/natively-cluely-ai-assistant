@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { deriveFirstRunStartDecision } from '../../shared/onboarding';
 import type { OnboardingProgressAction, OnboardingSnapshot, OnboardingStep, OnboardingStateResult } from '../../shared/onboarding';
-export interface OnboardingFormGuard { isDirty(): boolean; save(signal?: AbortSignal): Promise<boolean>; discard(): void }
+export interface OnboardingFormGuard { isDirty(): boolean; save(signal?: AbortSignal): Promise<boolean>; discard(): void; saveError?: string }
 export async function resolveOnboardingLeave(choice: 'save' | 'discard' | 'stay', guard?: OnboardingFormGuard): Promise<boolean> {
   if (choice === 'stay') return false;
   if (!guard || !guard.isDirty()) return true;
@@ -186,11 +186,19 @@ export function useOnboarding(enabled: boolean) {
     registerFormGuard: (form: OnboardingFormGuard) => { guard.current = form; return () => { if (guard.current === form) guard.current = undefined; }; },
     resolveLeave: async (choice: 'save' | 'discard' | 'stay') => {
       if (resolvingLeave.current) return;
+      const form = guard.current;
+      if (choice === 'save' && form?.saveError && form.isDirty()) {
+        setError(form.saveError);
+        return;
+      }
       resolvingLeave.current = true; setSaving(true);
       try {
-        if (!await resolveOnboardingLeave(choice, guard.current)) {
+        if (!await resolveOnboardingLeave(choice, form)) {
           if (choice === 'save') setError('未能确认保存结果。请重试，或放弃未保存的修改后离开。');
-          if (choice === 'stay') { pendingLeave.current = null; setConfirmLeave(false); }
+          if (choice === 'stay') {
+            pendingLeave.current = null; setConfirmLeave(false);
+            setError(current => current === form?.saveError ? null : current);
+          }
           return;
         }
       } finally { resolvingLeave.current = false; setSaving(false); }

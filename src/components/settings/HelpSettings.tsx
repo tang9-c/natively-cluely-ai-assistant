@@ -1041,7 +1041,7 @@ export const HelpSettings: React.FC = () => {
                             <div className="p-4 rounded-xl border bg-bg-item-surface border-border-subtle space-y-2">
                                 <h5 className="font-semibold text-sm text-text-primary">本地 Whisper · 麦克风与系统音频</h5>
                                 <p className="text-xs opacity-90 leading-relaxed text-text-secondary">
-                                    本地 Whisper 是保留的兼容路径，不是当前推荐的本地语音主力。已有配置时仍可分别为麦克风通道和系统音频通道选择模型；语言或模型不兼容时按提示更换，不能把语言选择当作模型已具备该能力。初始设置沿用已有每通道配置，高级修改返回原设置。
+                                    本地 Whisper 是保留的兼容路径，不是当前推荐的本地语音主力。已有配置时仍可分别为麦克风通道和系统音频通道选择模型；语言或模型不兼容时按提示更换，不能把语言选择当作模型已具备该能力。初始设置会提示切换语音提供商，也可先配置 AI。
                                 </p>
                             </div>
 

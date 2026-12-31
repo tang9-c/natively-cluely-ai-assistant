@@ -370,46 +370,69 @@ test.describe('原设置与页面尺寸', () => {
   });
 });
 
-test.describe('保留历史 Whisper', () => {
+test.describe('旧版 Whisper 向导迁移', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'whisper-current' });
-  test('[speech] Whisper 专用目录中选择、保存并继续', async ({ page }) => {
+  test('[speech] 旧 Whisper 配置提示切换，保存 SenseVoice 后可继续', async ({ page }) => {
     await enterOnboardingStep(page, '语音识别');
-    await expect(page.getByLabel('语音提供商')).toHaveValue('local-whisper');
-    const model = page.getByLabel('当前 Whisper 模型');
-    await expect(model).toHaveValue('fixture-whisper-current');
-    await expect(model.locator('option:not([disabled])')).toHaveText([
-      'Whisper 当前模型 · 75 MB', 'Whisper 备用模型 · 150 MB', 'Whisper 待下载模型 · 250 MB',
-    ]);
-    await model.selectOption('fixture-whisper-alternative');
+    await expect(page.getByRole('status')).toContainText('当前使用旧版 Whisper。请选择其他语音提供商');
+    const provider = page.getByLabel('语音提供商', { exact: true });
+    await expect(provider).toHaveValue('');
+    await expect(provider.locator('option:not([disabled])')).toHaveText(['本地 SenseVoice', 'Doubao AUC', 'QCLOUD API']);
+    await expect(page.getByLabel('当前 Whisper 模型')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '下载模型', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '检查模型', exact: true })).toHaveCount(0);
+
+    await provider.selectOption('local-sensevoice');
     await page.getByRole('button', { name: '检查模型', exact: true }).click();
     await expect(page.getByText('本次检查通过', { exact: false })).toBeVisible();
-    const state = await page.evaluate(() => window.electronAPI.getOnboardingState()); if (!state.success) throw new Error(state.errorCode);
-    expect(state.snapshot.checks.stt).toMatchObject({ provider: 'local-whisper', modelId: 'fixture-whisper-alternative' });
-    await page.getByTestId('onboarding-primary').click();
+    const state = await page.evaluate(() => window.electronAPI.getOnboardingState());
+    if (!state.success) throw new Error(state.errorCode);
+    expect(state.snapshot.checks.stt.provider).toBe('local-sensevoice');
+    await page.getByRole('button', { name: '继续', exact: true }).click();
     await expect(page.getByRole('heading', { name: '连接 AI，让它帮助你理解会议' })).toBeVisible();
     await page.getByRole('button', { name: '上一步', exact: true }).click();
-    await expect(model).toHaveValue('fixture-whisper-alternative');
-  });
-
-  test('[speech] 无效旧模型可换成正确模型并在下载检查后继续', async ({ page, electronApp }) => {
-    expect((await page.evaluate(() => window.electronAPI.localWhisperSetModel('fixture-embedding'))).success).toBe(true);
-    await enterOnboardingStep(page, '语音识别');
-    const model = page.getByLabel('当前 Whisper 模型');
-    await expect(model).toHaveValue('');
-    await expect(page.getByRole('button', { name: '检查模型', exact: true })).toBeDisabled();
-    await model.selectOption('fixture-whisper-download');
-    await page.getByRole('button', { name: '下载模型', exact: true }).click();
-    await expect(page.getByRole('progressbar', { name: '模型下载进度' })).toBeVisible();
-    await expect(page.getByTestId('onboarding-primary')).toHaveText('先配置 AI');
-    await onboardingScript(electronApp, 'download-complete');
-    await expect(page.getByText('本次检查通过', { exact: false })).toBeVisible();
-    await expect(page.getByRole('button', { name: '检查模型', exact: true })).toBeVisible();
-    await expect(model).toHaveValue('fixture-whisper-download');
-    await page.getByTestId('onboarding-primary').click();
-    await expect(page.getByRole('heading', { name: '连接 AI，让它帮助你理解会议' })).toBeVisible();
+    await expect(provider).toHaveValue('local-sensevoice');
+    await expect(provider.locator('option[value="local-whisper"]')).toHaveCount(0);
   });
 });
 
+test('[speech] 无效旧 Whisper 配置可先配置 AI 并保留现有设置', async ({ page }) => {
+  const wrongModel = 'csukuangfj/speaker-embedding-models';
+  expect((await page.evaluate(() => window.electronAPI.setSttProvider('local-whisper'))).success).toBe(true);
+  expect((await page.evaluate(id => window.electronAPI.localWhisperSetModel(id), wrongModel)).success).toBe(true);
+  const state = await page.evaluate(() => window.electronAPI.getOnboardingState());
+  if (!state.success) throw new Error(state.errorCode);
+  expect(state.snapshot.checks.stt).toMatchObject({ provider: 'local-whisper', modelId: wrongModel, errorCode: 'model_missing' });
+
+  await enterOnboardingStep(page, '语音识别');
+  await expect(page.getByRole('status')).toContainText('也可以先配置 AI');
+  await expect(page.getByLabel('当前 Whisper 模型')).toHaveCount(0);
+  await page.getByRole('button', { name: '先配置 AI', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '连接 AI，让它帮助你理解会议' })).toBeVisible();
+  const after = await page.evaluate(() => window.electronAPI.getOnboardingState());
+  if (!after.success) throw new Error(after.errorCode);
+  expect(after.snapshot.checks.stt).toMatchObject({ provider: 'local-whisper', modelId: wrongModel });
+});
+
+test('[speech] 缺少 QCLOUD 密钥时保存并离开会提示，放弃修改后可先配置 AI', async ({ page }) => {
+  expect((await page.evaluate(() => window.electronAPI.setSttProvider('local-whisper'))).success).toBe(true);
+  const before = await page.evaluate(() => window.electronAPI.getOnboardingState());
+  if (!before.success) throw new Error(before.errorCode);
+  expect(before.snapshot.checks.stt).toMatchObject({ provider: 'local-whisper', qcloudKeyConfigured: false });
+
+  await enterOnboardingStep(page, '语音识别');
+  await page.getByLabel('语音提供商', { exact: true }).selectOption('qcloud-stt');
+  await expect(page.getByLabel('QCLOUD API Key', { exact: true })).toHaveValue('');
+  await page.getByRole('button', { name: '先配置 AI', exact: true }).click();
+  const dialog = page.getByRole('alertdialog');
+  await dialog.getByRole('button', { name: '保存并离开', exact: true }).click();
+  await expect(dialog.getByRole('alert')).toHaveText('请填写 QCLOUD API Key。');
+  expect(await page.evaluate(() => window.electronAPI.getSttProvider())).toBe('local-whisper');
+
+  await dialog.getByRole('button', { name: '放弃修改', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '连接 AI，让它帮助你理解会议' })).toBeVisible();
+  expect(await page.evaluate(() => window.electronAPI.getSttProvider())).toBe('local-whisper');
+});
 
 test.describe('T13 首次设置欢迎与恢复', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'missing-services' });
