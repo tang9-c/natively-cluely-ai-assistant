@@ -1,12 +1,12 @@
 # CueUp R2 实施验证记录
 
-早期验证基线为 `2c71647c`。2.7.37 打包候选已开启 R2，三平台构建与产物核对完成，尚未正式发布。
+CueUp 2.7.37 已正式发布并设为 GitHub Latest，R2 随此版本启用。[正式发布核验](#正式发布核验)
 
 一秒时延目标已结束。以下筛查及复筛数据仅作历史记录。当前仍按 3 秒有效期丢弃过期请求与回执。
 
-## 当前启用前验收（QCLOUD）
+## 启用前验收（QCLOUD）
 
-2.7.37 本地验收基线为 `b8103007b476fb4e2c958cd946db4dab6c1306c1`，包含远端首次设置修复（整合提交 `0f000185`）、版本与发布说明（`5beaaa94`）及整合后发现的首次设置回归修正。该基线仍关闭 R2 发布开关。卡片回执修复提交为 `55993815`，正式启动和会中重置的代码基线为 `fe5175de`。
+早期验证基线为 `2c71647c`。2.7.37 本地验收基线为 `b8103007b476fb4e2c958cd946db4dab6c1306c1`，包含远端首次设置修复（整合提交 `0f000185`）、版本与发布说明（`5beaaa94`）及整合后发现的首次设置回归修正。该基线仍关闭 R2 发布开关。卡片回执修复提交为 `55993815`，正式启动和会中重置的代码基线为 `fe5175de`。
 
 本轮按当前保存的模型配置验收 QCLOUD（`natively`，`lite32k`）。General、Sales、FDE、自定义模式都覆盖 BM25 和混合检索。OpenAI 发送前复核缺口保留为独立待办，留待扩大模型支持范围时处理。
 
@@ -66,7 +66,7 @@
 
 表中单位为毫秒。
 
-## 正式启用仍缺的材料与验证
+## QCLOUD 与发行包验收
 
 ### QCLOUD 合成冒烟
 
@@ -93,18 +93,40 @@ General、Sales、FDE、自定义模式各用一段包含明确提问和无需�
 
 三个 GitHub Actions 归档均与 GitHub 提供的 SHA-256 一致。
 
-| 产物 | SHA-256 |
-| --- | --- |
-| Apple Silicon DMG | `bcf7121d2ad029ed4eb40347ee4d39df5856050c39721bd692406ad578a6c837` |
-| Intel Mac DMG | `e0ec93c48c1e66eac0e130b776d5502922b38c54a059908fc8b955db6ea84939` |
-| Intel Mac ZIP | `4012166122f2da3d52693e0dd82e51ed592c506ac600dc5315442eeb3ae511e4` |
-| Windows x64 安装包 | `ce120232c3eb952dffe27b01737116ea8e7ff95ad76ebf6165a74ac01ead0754` |
+## 正式发布核验
+
+GitHub 记录的发布时间为 `2026-12-31 00:24:04 UTC`。发布后确认 CueUp 2.7.37 为 Latest，公开 Git 标签 `v2.7.37-sha-75a5398` 解析到 `75a5398b6d2b81be2bb20397f15e5fb32c8cd387`。该提交将 `R2_RELEASE_ENABLED` 设为 `true`。[CueUp 2.7.37 正式版](https://github.com/tang9-c/natively-cluely-ai-assistant/releases/tag/v2.7.37-sha-75a5398)
+
+通过公开地址下载 14 个附件并计算 SHA-256。附件大小及 SHA-256 均与对应构建产物一致。
+
+| 公开附件 | 大小（字节） | SHA-256 |
+| --- | ---: | --- |
+| `CueUp-2.7.37-arm64.dmg` | 322,167,932 | `bcf7121d2ad029ed4eb40347ee4d39df5856050c39721bd692406ad578a6c837` |
+| `CueUp-2.7.37-arm64.dmg.blockmap` | 339,357 | `c844bbc829377736583ea376194b8ad2a054e8bdb98d088dc28652fe6b3960cc` |
+| `CueUp-2.7.37-arm64-mac.zip` | 307,237,445 | `420f94050c3d0712f085c119667b12404b8755293684ffc87dfe7300f7162ed6` |
+| `CueUp-2.7.37-arm64-mac.zip.blockmap` | 309,951 | `6f1263f6aa148969b3ca429667eb576448bb7bd6031c3456d907bd9ed4f4ebc5` |
+| `CueUp-2.7.37.dmg` | 326,957,370 | `e0ec93c48c1e66eac0e130b776d5502922b38c54a059908fc8b955db6ea84939` |
+| `CueUp-2.7.37.dmg.blockmap` | 340,228 | `d39f08cd81453f39b1908a70661aa1588317cee266a4533abf9686b4770c1ebd` |
+| `CueUp-2.7.37-mac.zip` | 312,061,120 | `4012166122f2da3d52693e0dd82e51ed592c506ac600dc5315442eeb3ae511e4` |
+| `CueUp-2.7.37-mac.zip.blockmap` | 317,216 | `f9d2271669a25864552df16215d016b9357b57a8eb975939363c0ed0c102bec1` |
+| `OPEN-UNSIGNED-CUEUP-MAC.sh` | 712 | `dbe354af3d4ef3af24174e920a1198ba53347b6cf939560659d57c76d93e02e4` |
+| `INSTALL-UNSIGNED-MACOS.txt` | 595 | `b0eeda2281edaff805ad3658e54ecb592622de839c23b5966c730d705ffb52b9` |
+| `CueUp.2.7.37.exe` | 272,050,287 | `da1e4fc40c6805a1231899f9c3d81941d79f5593eebfb97ba3ba8d675d572dd0` |
+| `CueUp-Setup-2.7.37.exe` | 272,295,117 | `ce120232c3eb952dffe27b01737116ea8e7ff95ad76ebf6165a74ac01ead0754` |
+| `CueUp-Setup-2.7.37.exe.blockmap` | 283,467 | `19bad5e0655f5e7bf9a29d22d865afe5ba2af26f820c62c3ab590cf415f5b346` |
+| `latest.yml` | 342 | `b51d4cdf375f0da1361cc70a8cd9728711672391dfd731e6f4cd71bc978a6b94` |
+
+Windows 复核中，公开下载的 `latest.yml` 与草稿中的文件逐字节一致。版本为 `2.7.37`，顶层 `path` 和 `files[0].url` 均为 `CueUp-Setup-2.7.37.exe`。`files[0].size` 为 272,295,117 字节，与公开下载的安装包一致。顶层和文件条目的 SHA-512 均匹配该安装包。
+
+```text
+TjtZfCMDd1gOutBd/XN/rZlJr/1YdZ0dA5EizBiRpbozLdRQek7iYgTz1nthN53NwLAzptzx2qIPxUw66JycfQ==
+```
 
 ## 复用模式资料范围后的离线回归
 
 General、Sales、FDE、自定义模式各自的 BM25 与混合检索组合共 8 组，全部通过。覆盖索引未就绪时的纯转录降级、模式切换、资料范围隔离、模型资料权限开关及单次生成。定向用例另覆盖资料删除和版本失效，并用 SQLite 验证排队后关闭资料权限会拦截发送。资料回执记录并校验实际文件版本，历史数字版本回执仍可核对。
 
-禁网源码回归 874 项全部通过，主进程和渲染端无输出类型检查通过。隔离 Electron 回放的 6 条展示回执与 SQLite 逐条匹配，含超过 4 MB 的模式资料。R2 正式入口仍未启用。真实会议盲评和发行包验收仍待执行。
+禁网源码回归 874 项全部通过，主进程和渲染端无输出类型检查通过。隔离 Electron 回放的 6 条展示回执与 SQLite 逐条匹配，含超过 4 MB 的模式资料。该轮回归时，R2 正式入口尚未启用，真实会议盲评和发行包验收仍待执行。
 
 ## 精简本地检查后的离线回归
 
