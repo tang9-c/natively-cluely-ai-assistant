@@ -1,4 +1,5 @@
 import type { MeetingAudioStatus, MeetingStateEvent } from '../../shared/meetingAudio';
+import type { WhisperModelInfo } from '../../electron/audio/whisper/types';
 import type { OnboardingAPI, MeetingStartResult } from '../../shared/onboarding';
 import type { AudioTestResult, AudioTestState } from '../../shared/onboarding';
 import type { MeetingEditRequest, MeetingEditResult, MeetingSummaryRetryResult } from '../../shared/meetingEdits';
@@ -762,6 +763,12 @@ export interface ElectronAPI extends OnboardingAPI {
   onLocalModelsDownloadProgress: (callback: (data: { modelId: string; progress: number }) => void) => () => void
   onLocalModelsDownloadComplete: (callback: (data: { modelId: string }) => void) => () => void
   onLocalModelsDownloadError: (callback: (data: { modelId: string; error: string }) => void) => () => void
+  // @ipc-channel local-whisper-get-models
+  localWhisperGetModels: () => Promise<{ models: WhisperModelInfo[]; activeModelId: string }>
+  // @ipc-channel local-whisper-start-download
+  localWhisperStartDownload: (modelId: string) => Promise<{ success: boolean; error?: string }>
+  onLocalWhisperDownloadComplete: (callback: (data: { modelId: string }) => void) => () => void
+  onLocalWhisperDownloadError: (callback: (data: { modelId: string; error: string }) => void) => () => void
   localWhisperSetModel: (modelId: string) => Promise<{ success: boolean; error?: string }>
   // @ipc-channel local-whisper-get-channel-config
   localWhisperGetChannelConfig: () => Promise<{ enabled: boolean; micModelId: string; systemModelId: string; globalModelId: string }>

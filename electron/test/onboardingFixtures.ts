@@ -14,14 +14,16 @@ export function createOnboardingFixture(scenario: string, environment: { e2e: bo
   const captureState = { permissionDenied: scenario === 'permission-denied' };
   const outputs = [{ id: 'fixture-output', name: '测试扬声器' }];
   let modelAvailable = !['missing-services', 'download-error'].includes(scenario);
+  let whisperDownloadAvailable = false;
   let changed = 0;
   const configured: Record<string, boolean> = { stt: scenario !== 'missing-services', ai: !['missing-services', 'save-failed'].includes(scenario) };
   const selected = { stt: scenario === 'whisper-current' ? 'local-whisper' : 'local-sensevoice', ai: scenario === 'codex-unsupported' ? 'codex' : 'doubao' };
-  const models = { stt: 'fixture-sensevoice', ai: scenario === 'codex-unsupported' ? 'codex-cli:gpt-5.4' : 'fixture-ai' };
+  const models = { stt: selected.stt === 'local-whisper' ? 'fixture-whisper-current' : 'fixture-sensevoice', ai: scenario === 'codex-unsupported' ? 'codex-cli:gpt-5.4' : 'fixture-ai' };
   const readConfiguration = (target: ValidationTarget): OnboardingCheck => ({ configured: configured[target], status: 'missing', provider: selected[target],
     qcloudKeyConfigured: (selected.stt === 'qcloud-stt' && configured.stt) || (selected.ai === 'natively' && configured.ai),
     modelId: models[target], configIdentity: `fixture-${target}${changed ? `-${changed}` : ''}`,
-    ...(target === 'stt' && selected.stt.startsWith('local-') && !modelAvailable ? { errorCode: 'model_missing' as const } : {}),
+    ...(target === 'stt' && (selected.stt === 'local-sensevoice' && !modelAvailable
+      || selected.stt === 'local-whisper' && models.stt === 'fixture-whisper-download' && !whisperDownloadAvailable) ? { errorCode: 'model_missing' as const } : {}),
     ...(target === 'stt' && scenario === 'language-unsupported' ? { errorCode: 'unsupported_check' as const, messageKey: 'onboarding.language_unsupported' } : {}),
     ...(target === 'ai' && scenario === 'scope-denied' ? { errorCode: 'scope_denied' as const } : {}) });
   return {
@@ -39,8 +41,16 @@ export function createOnboardingFixture(scenario: string, environment: { e2e: bo
       if (patch.modelId) models[target] = patch.modelId;
       configured[target] = true; changed++; return true;
     },
-    completeDownload: () => { modelAvailable = true; },
-    modelCatalog: () => ({ models: [{ id: models.stt, name: 'SenseVoice 测试模型', sizeMb: 250, status: modelAvailable ? 'available' : 'missing' }, ...(scenario === 'whisper-current' ? [{ id: 'fixture-whisper-alternative', name: 'Whisper 备用模型', sizeMb: 150, status: 'available' }] : [])], activeModelId: models.stt }),
+    completeDownload: (modelId: string) => {
+      if (modelId === 'fixture-whisper-download') whisperDownloadAvailable = true;
+      else modelAvailable = true;
+    },
+    modelCatalog: () => ({ models: [{ id: models.stt, name: 'SenseVoice 测试模型', sizeMb: 250, status: modelAvailable ? 'available' : 'missing' }], activeModelId: models.stt }),
+    whisperCatalog: () => ({ models: [
+      { id: 'fixture-whisper-current', name: 'Whisper 当前模型', sizeMb: 75, status: 'available' },
+      { id: 'fixture-whisper-alternative', name: 'Whisper 备用模型', sizeMb: 150, status: 'available' },
+      { id: 'fixture-whisper-download', name: 'Whisper 待下载模型', sizeMb: 250, status: whisperDownloadAvailable ? 'available' : 'missing' },
+    ], activeModelId: models.stt }),
     readChecks: async (selection: OnboardingDeviceSelection = {}): Promise<OnboardingSnapshot['checks']> => {
       counters.reads++;
       return { microphone: permissions.microphone === 'denied' ? { status: 'failed', errorCode: 'permission_denied' } : { status: 'verified', evidenceSource: 'runtime' },

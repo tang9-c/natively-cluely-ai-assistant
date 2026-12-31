@@ -36,13 +36,13 @@ export default function OnboardingFlow({ snapshot, pending, saving, error, confi
       await refresh();
     };
     const failed = (event: { modelId: string }) => { if (event.modelId === download.current?.modelId) download.current = null; };
-    const offComplete = api.onLocalSenseVoiceDownloadComplete(complete), offWhisperComplete = api.onLocalModelsDownloadComplete(complete);
-    const offError = api.onLocalSenseVoiceDownloadError(failed), offWhisperError = api.onLocalModelsDownloadError(failed);
+    const offComplete = api.onLocalSenseVoiceDownloadComplete(complete), offWhisperComplete = api.onLocalWhisperDownloadComplete(complete);
+    const offError = api.onLocalSenseVoiceDownloadError(failed), offWhisperError = api.onLocalWhisperDownloadError(failed);
     return () => { offComplete(); offError(); offWhisperComplete(); offWhisperError(); };
   }, [refresh]);
   const beginDownload = async (modelId: string, revision: number, provider: string) => {
     download.current = { modelId, revision, provider };
-    try { const result = await (provider === 'local-whisper' ? window.electronAPI.localModelsStartDownload(modelId) : window.electronAPI.localSenseVoiceStartDownload(modelId)); if (!result.success) download.current = null; return result.success; }
+    try { const result = await (provider === 'local-whisper' ? window.electronAPI.localWhisperStartDownload(modelId) : window.electronAPI.localSenseVoiceStartDownload(modelId)); if (!result.success) download.current = null; return result.success; }
     catch { download.current = null; return false; }
   };
   const step = snapshot.progress.lastStep, index = steps.indexOf(step);

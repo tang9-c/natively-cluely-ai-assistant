@@ -9,7 +9,8 @@ test('legacy QCLOUD selection has the correct labels, saved key state and distin
   await expect(page.getByTestId('onboarding-flow')).not.toContainText('natively');
   await page.getByRole('navigation', { name: '初始设置步骤' }).getByRole('button', { name: /AI 提供商/ }).click();
   await expect(page.getByLabel('AI 提供商', { exact: true }).locator('option:checked')).toHaveText('QCLOUD API');
-  await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('QCLOUD API');
+  await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('lite32k');
+  await expect(page.getByLabel('聊天默认模型', { exact: true })).not.toBeEditable();
   await expect(page.getByText('密钥已保存', { exact: false })).toBeVisible();
   await expect(page.getByRole('button', { name: '保存并验证', exact: true })).toBeVisible();
   await expect(page.getByText('引导暂不能验证此配置，原服务仍然保留。')).toHaveCount(0);
@@ -25,7 +26,7 @@ test('legacy QCLOUD selection has the correct labels, saved key state and distin
   await expect.poll(() => electronApp.evaluate(() => (globalThis as any).__qcloudExternalTargets)).toEqual(['https://aigw.feigenbaum.com.cn/']);
   await page.screenshot({ path: testInfo.outputPath('qcloud-provisioning.png') });
   await page.getByRole('button', { name: '我已准备好，返回填写', exact: true }).click();
-  await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('QCLOUD API');
+  await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('lite32k');
   const state = await page.evaluate(() => window.electronAPI.getOnboardingState());
   expect(state.success && state.snapshot.progress.validationReceipts.ai).toBeUndefined();
 });
@@ -34,7 +35,7 @@ test('fresh users can choose QCLOUD, save a QCLOUD key, and get an honest offlin
   await page.getByRole('button', { name: '开始设置', exact: true }).click();
   await page.getByRole('navigation', { name: '初始设置步骤' }).getByRole('button', { name: /AI 提供商/ }).click();
   await page.getByLabel('AI 提供商', { exact: true }).selectOption('natively');
-  await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('QCLOUD API');
+  await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('lite32k');
   await page.getByRole('button', { name: '保存并验证', exact: true }).click();
   await expect(page.getByLabel('QCLOUD API Key', { exact: true })).toBeFocused();
   await expect(page.getByRole('alert')).toContainText('请填写 QCLOUD API Key');
@@ -47,6 +48,10 @@ test('fresh users can choose QCLOUD, save a QCLOUD key, and get an honest offlin
   const state = await page.evaluate(() => window.electronAPI.getOnboardingState());
   expect(state.success && state.snapshot.progress.validationReceipts.ai?.result).toBe('failed');
   expect(state.success && state.snapshot.progress.validationReceipts.ai?.provider).toBe('natively');
+  await page.getByTestId('onboarding-primary').click();
+  await expect(page.getByRole('navigation', { name: '初始设置步骤' }).locator('[aria-current="step"]')).toContainText('开始会议');
+  await page.getByRole('button', { name: '上一步', exact: true }).click();
+  await expect(page.getByLabel('聊天默认模型', { exact: true })).toHaveValue('lite32k');
 });
 
 test('other service provisioning cannot silently fall through to Doubao', async ({ page }) => {

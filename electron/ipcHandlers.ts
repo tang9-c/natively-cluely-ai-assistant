@@ -2926,6 +2926,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   );
 
   safeHandle('local-whisper-get-models', async () => {
+    if (appState.onboardingFixture) return appState.onboardingFixture.whisperCatalog();
     try {
       const { getAvailableModels } = require('./audio/whisper/modelManager');
       const models = getAvailableModels();
@@ -2991,6 +2992,7 @@ export function initializeIpcHandlers(appState: AppState): void {
   });
 
   safeHandle('local-whisper-start-download', async (event, modelId: string) => {
+    if (appState.onboardingFixture) { appState.onboardingService?.updateDownload({ modelId, status: 'running', progress: 42 }); return { success: true }; }
     if (activeWhisperDownloads.has(modelId)) {
       return { success: false, error: 'already-downloading' };
     }

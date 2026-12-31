@@ -372,14 +372,41 @@ test.describe('原设置与页面尺寸', () => {
 
 test.describe('保留历史 Whisper', () => {
   test.use({ onboardingMode: 'fresh', onboardingScenario: 'whisper-current' });
-  test('[speech] 沿用历史服务，明确保存后更换当前模型并加载验证', async ({ page }) => {
+  test('[speech] Whisper 专用目录中选择、保存并继续', async ({ page }) => {
     await enterOnboardingStep(page, '语音识别');
     await expect(page.getByLabel('语音提供商')).toHaveValue('local-whisper');
-    await page.getByLabel('当前 Whisper 模型').selectOption('fixture-whisper-alternative');
+    const model = page.getByLabel('当前 Whisper 模型');
+    await expect(model).toHaveValue('fixture-whisper-current');
+    await expect(model.locator('option:not([disabled])')).toHaveText([
+      'Whisper 当前模型 · 75 MB', 'Whisper 备用模型 · 150 MB', 'Whisper 待下载模型 · 250 MB',
+    ]);
+    await model.selectOption('fixture-whisper-alternative');
     await page.getByRole('button', { name: '检查模型', exact: true }).click();
     await expect(page.getByText('本次检查通过', { exact: false })).toBeVisible();
     const state = await page.evaluate(() => window.electronAPI.getOnboardingState()); if (!state.success) throw new Error(state.errorCode);
-    expect(state.snapshot.checks.stt.provider).toBe('local-whisper'); expect(state.snapshot.checks.stt.modelId).toBe('fixture-whisper-alternative');
+    expect(state.snapshot.checks.stt).toMatchObject({ provider: 'local-whisper', modelId: 'fixture-whisper-alternative' });
+    await page.getByTestId('onboarding-primary').click();
+    await expect(page.getByRole('heading', { name: '连接 AI，让它帮助你理解会议' })).toBeVisible();
+    await page.getByRole('button', { name: '上一步', exact: true }).click();
+    await expect(model).toHaveValue('fixture-whisper-alternative');
+  });
+
+  test('[speech] 无效旧模型可换成正确模型并在下载检查后继续', async ({ page, electronApp }) => {
+    expect((await page.evaluate(() => window.electronAPI.localWhisperSetModel('fixture-embedding'))).success).toBe(true);
+    await enterOnboardingStep(page, '语音识别');
+    const model = page.getByLabel('当前 Whisper 模型');
+    await expect(model).toHaveValue('');
+    await expect(page.getByRole('button', { name: '检查模型', exact: true })).toBeDisabled();
+    await model.selectOption('fixture-whisper-download');
+    await page.getByRole('button', { name: '下载模型', exact: true }).click();
+    await expect(page.getByRole('progressbar', { name: '模型下载进度' })).toBeVisible();
+    await expect(page.getByTestId('onboarding-primary')).toHaveText('先配置 AI');
+    await onboardingScript(electronApp, 'download-complete');
+    await expect(page.getByText('本次检查通过', { exact: false })).toBeVisible();
+    await expect(page.getByRole('button', { name: '检查模型', exact: true })).toBeVisible();
+    await expect(model).toHaveValue('fixture-whisper-download');
+    await page.getByTestId('onboarding-primary').click();
+    await expect(page.getByRole('heading', { name: '连接 AI，让它帮助你理解会议' })).toBeVisible();
   });
 });
 

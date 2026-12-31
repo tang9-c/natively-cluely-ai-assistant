@@ -16,10 +16,10 @@ export async function onboardingScript(electronApp: ElectronApplication, script:
     if (script === 'restore-permissions') { state.onboardingFixture.permissions.microphone = 'granted'; state.onboardingFixture.permissions.screen = 'granted'; state.onboardingFixture.captureState.permissionDenied = false; }
     if (script === 'unplug-input') state.onboardingFixture.devices.splice(0);
     if (script === 'download-complete') {
-      const modelId = service.getSnapshot().checks.stt.modelId;
-      state.onboardingFixture.completeDownload();
+      const { modelId, provider } = service.getSnapshot().checks.stt;
+      state.onboardingFixture.completeDownload(modelId);
       service.updateDownload({ modelId, status: 'completed' });
-      state.broadcast('local-sensevoice-download-complete', { modelId });
+      state.broadcast(provider === 'local-whisper' ? 'local-whisper-download-complete' : 'local-sensevoice-download-complete', { modelId });
     }
     if (script === 'transcript' || script === 'audio-started') service.recordMeetingEvent({
       kind: script === 'transcript' ? 'transcript' : 'audio-started', generation: service.getSnapshot().meeting.generation, synthetic: true, hasNonEmptyText: true,

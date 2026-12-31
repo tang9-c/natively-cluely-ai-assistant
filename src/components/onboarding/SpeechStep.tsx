@@ -24,9 +24,11 @@ export default function SpeechStep({ snapshot, refresh, registerFormGuard, onOpe
   const [languages, setLanguages] = useState<Record<string, { label?: string; name?: string; group?: string }>>({});
   const [saved, setSaved] = useState({ provider: initialProvider, language: '' });
   const [key, setKey] = useState(''), [changingKey, setChangingKey] = useState(false);
-  const [model, setModel] = useState<{ id: string; name: string; sizeMb: number; status: string } | null>(null);
-  const [catalog, setCatalog] = useState<NonNullable<typeof model>[]>([]);
+  const [catalog, setCatalog] = useState<{ id: string; name: string; sizeMb: number; status: string }[]>([]);
   const [whisperId, setWhisperId] = useState(check.modelId || ''), [savedWhisperId, setSavedWhisperId] = useState(check.modelId || '');
+  const model = provider === 'local-whisper'
+    ? catalog.find(item => item.id === whisperId)
+    : catalog.find(item => item.id === check.modelId) ?? catalog[0];
   const [perChannel, setPerChannel] = useState(false);
   const [pending, setPending] = useState(false), [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -52,16 +54,27 @@ export default function SpeechStep({ snapshot, refresh, registerFormGuard, onOpe
   }, [api]);
   useEffect(() => {
     let active = true;
-    const read = async () => {
-      const result = provider === 'local-sensevoice' ? await api.localSenseVoiceGetModels() : provider === 'local-whisper' ? await api.localModelsGetList() : null;
-      if (active) { setCatalog(result?.models ?? []); setModel(result?.models.find(m => m.id === check.modelId) ?? result?.models[0] ?? null); }
-      if (provider === 'local-whisper') {
-        const config = await api.localWhisperGetChannelConfig();
-        if (active) { setWhisperId(config.globalModelId); setSavedWhisperId(config.globalModelId); setPerChannel(config.enabled); }
+    if (provider !== 'local-whisper' && provider !== 'local-sensevoice') return;
+    const whisper = provider === 'local-whisper';
+    const read = async (readConfig: boolean) => {
+      try {
+        const [result, config] = await Promise.all([
+          whisper ? api.localWhisperGetModels() : api.localSenseVoiceGetModels(),
+          whisper && readConfig ? api.localWhisperGetChannelConfig() : undefined,
+        ]);
+        if (!active) return;
+        setCatalog(result.models);
+        if (config) {
+          const id = config.globalModelId || check.modelId || '';
+          setWhisperId(id); setSavedWhisperId(id); setPerChannel(config.enabled);
+        }
+      } catch {
+        if (active) setError('无法读取模型目录，请重试。');
       }
     };
-    void read().catch(() => { if (active) setError('无法读取模型目录，请重试。'); });
-    const off = api.onLocalSenseVoiceDownloadComplete(() => { void read(); });
+    const onComplete = whisper ? api.onLocalWhisperDownloadComplete : api.onLocalSenseVoiceDownloadComplete;
+    void read(true);
+    const off = onComplete(() => { void read(false); });
     return () => { active = false; off(); };
   }, [provider, check.modelId, api]);
   const save = async (signal?: AbortSignal): Promise<boolean> => {
@@ -122,14 +135,15 @@ export default function SpeechStep({ snapshot, refresh, registerFormGuard, onOpe
         <option value="qcloud-stt">{getSpeechProviderLabel('qcloud-stt')}</option>{!['local-sensevoice', 'doubao-auc', 'qcloud-stt', 'none'].includes(originalProvider) && <option value={originalProvider}>当前提供商 · {getSpeechProviderLabel(originalProvider)}</option>}
       </select></label>
       {local ? <div className="space-y-3 rounded-xl border border-border-muted p-4">
-        {provider === 'local-whisper' && <label className="block text-sm">当前 Whisper 模型<select aria-label="当前 Whisper 模型" disabled={perChannel} className={control} value={whisperId} onChange={event => { setWhisperId(event.target.value); setModel(catalog.find(m => m.id === event.target.value) ?? null); }}>
+        {provider === 'local-whisper' && <label className="block text-sm">当前 Whisper 模型<select aria-label="当前 Whisper 模型" disabled={perChannel} className={control} value={model?.id ?? ''} onChange={event => { setWhisperId(event.target.value); setStatus(null); setError(null); }}>
+          <option value="" disabled>请选择 Whisper 模型</option>
           {catalog.map(m => <option key={m.id} value={m.id}>{m.name} · {m.sizeMb} MB</option>)}
         </select>{perChannel && <span className="mt-2 block text-xs text-text-secondary">沿用现有每通道模型；高级修改可返回原设置。</span>}</label>}
         <h2 className="text-sm font-medium">{model?.name ?? provider}{model?.sizeMb ? ` · 约 ${model.sizeMb} MB` : ''}</h2>
         <p className="text-xs text-text-secondary">本地识别，音频无需为转写上传云端。文件准备后检查运行时能否加载，不录音。</p>
         {downloading ? <div role="status"><progress aria-label="模型下载进度" value={downloading.progress ?? 0} max={100} className="w-full" /><p className="text-xs">正在下载 {downloading.progress ?? 0}% · 可先配置 AI</p></div>
           : model?.status === 'missing' ? <button className={button} onClick={() => void download()}>下载模型</button>
-          : <button className={button} onClick={() => void validate()}>检查模型</button>}
+          : <button className={button} disabled={provider === 'local-whisper' && !model && !perChannel} onClick={() => void validate()}>检查模型</button>}
         <p className="text-xs text-text-secondary">下载模型包含完成后的加载检查；切页后下载继续。</p>
         {(error || downloadError) && !downloading && local && <button className={button} onClick={() => void download(true)}>重新下载</button>}
       </div> : <div className="space-y-3 rounded-xl border border-border-muted p-4">
@@ -146,7 +160,7 @@ export default function SpeechStep({ snapshot, refresh, registerFormGuard, onOpe
       <button disabled={validationBusy} className={button} onClick={() => void validate()}>验证已保存的语音服务</button>
       {!canValidateSaved && <p className="text-xs text-status-info">会中只能验证已保存且未改动的云端配置。修改配置或检查本地模型，请结束会议后继续。</p>}
     </div>}
-    <p className={`text-xs ${pending || currentCheck && check.status === 'previously_verified' ? 'text-status-info' : currentCheck && check.status === 'verified' ? 'text-status-success' : 'text-text-secondary'}`}>{pending ? snapshot.meeting.isActive ? '正在验证已保存的语音服务…' : '正在保存并检查…' : !currentCheck ? '配置已更改，保存后重新检查。' : status ?? (check.status === 'verified' ? '本次检查通过' : check.status === 'previously_verified' ? '上次检查通过，沿用历史回执' : check.configured ? '已保存，尚未验证语音服务' : '尚未配置')}{currentCheck && check.depth ? ` · ${check.depth === 'model_load' ? '模型加载' : '凭据访问'}` : ''}</p>
+    <p className={`text-xs ${pending || currentCheck && check.status === 'previously_verified' ? 'text-status-info' : currentCheck && check.status === 'verified' ? 'text-status-success' : 'text-text-secondary'}`}>{pending ? snapshot.meeting.isActive ? '正在验证已保存的语音服务…' : '正在保存并检查…' : !currentCheck ? '配置已更改，保存后重新检查。' : check.status === 'verified' ? '本次检查通过' : check.status === 'previously_verified' ? '上次检查通过，沿用历史回执' : status ?? (check.configured ? '已保存，尚未验证语音服务' : '尚未配置')}{currentCheck && check.depth ? ` · ${check.depth === 'model_load' ? '模型加载' : '凭据访问'}` : ''}</p>
     {(error || downloadError || checkError) && <p id="onboarding-speech-error" role="alert" className={`text-xs ${!error && !downloadError && checkError === 'unsupported_check' ? 'text-status-warning' : 'text-status-error'}`}>{error ?? (downloadError ? onboardingErrorText(downloadError.errorCode) : check.messageKey === 'onboarding.language_unsupported' ? '当前语音服务不支持所选语言，请更改语言或服务。' : onboardingErrorText(checkError))}</p>}
     {(error || downloadError || currentCheck && check.status === 'failed') && <button disabled={downloadError ? busy : validationBusy} className={button} onClick={() => void (downloadError ? download() : validate())}>重试</button>}
     {checkError === 'unsupported_check' && <button className={button} onClick={() => onOpenSettings(getSpeechSettingsTab(provider))}>返回原语音设置</button>}
